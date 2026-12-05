@@ -19,10 +19,12 @@ This file tracks known open issues that should not be lost during refactors.
   - final level: 60s
   - chain cap: 100s
   - session creation is now inside the timeout and accepts abort
-  - filter prompts use `tools:{}` (about 35.7k vs 40.6k input)
+  - filter prompts use `tools:{}`
+  - filter system prompt now overrides OpenCode base prompt instead of merging it
+  - probe input dropped from ~35.7k to ~6.4k tokens
 - Still needed:
-  - persistent filter session or direct provider API
-  - smaller filter prompt / batching
+  - observe real poll latency after the prompt override
+  - persistent filter session or direct provider API if needed
   - avoid concurrent free-provider calls with member/summary jobs
 
 ### Rolling summary refresh
@@ -82,16 +84,17 @@ Measured:
 ```text
 normal OpenCode run                  ~40.5k input tokens
 filter with tools:{}                 ~35.7k input tokens
-MCP disabled, no tools:{}            ~40.5k input tokens
+filter system override + tools:{}    ~6.4k input tokens
 ```
 
 Conclusions:
 
 - MCP is not the main source of the 40k context.
 - `tools:{}` removes tool schemas and is worth keeping for the filter.
-- The remaining baseline is OpenCode system/agent context.
-- Truly removing it requires a persistent filter session or a direct
-  OpenAI-compatible provider call.
+- The remaining baseline was OpenCode system/agent context.
+- Passing the filter instructions as the session system prompt removes that
+  baseline; a measured probe is now ~6.4k input tokens.
+- Persistent sessions or direct provider calls are optional optimizations now.
 - Direct provider mode already exists as `filter.mode=external`, but needs an
   explicit baseUrl/model/apiKeyEnv; provider credentials must not be copied into
   the repository.
