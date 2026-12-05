@@ -53,12 +53,16 @@ export class FallbackLlmClient implements LlmClient {
     }
   }
 
-  async complete(messages: LlmMessage[], signal?: AbortSignal): Promise<LlmCompletion> {
+  async complete(
+    messages: LlmMessage[],
+    signal?: AbortSignal,
+    options?: { sessionKey?: string },
+  ): Promise<LlmCompletion> {
     const now = Date.now();
     if (this.failures < this.blockAfter || now >= this.blockedUntil) {
       try {
         const completion = await this.withTimeout(
-          this.options.primary.complete(messages, signal),
+          this.options.primary.complete(messages, signal, options),
           this.primaryTimeoutMs,
           `${this.label} primary`,
         );
@@ -78,7 +82,7 @@ export class FallbackLlmClient implements LlmClient {
       }
     }
     return this.withTimeout(
-      this.options.fallback.complete(messages, signal),
+      this.options.fallback.complete(messages, signal, options),
       this.fallbackTimeoutMs,
       `${this.label} fallback`,
     );

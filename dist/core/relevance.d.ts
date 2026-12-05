@@ -20,7 +20,9 @@ export interface LlmCompletion {
     model: string;
 }
 export interface LlmClient {
-    complete(messages: LlmMessage[], signal?: AbortSignal): Promise<LlmCompletion>;
+    complete(messages: LlmMessage[], signal?: AbortSignal, options?: {
+        sessionKey?: string;
+    }): Promise<LlmCompletion>;
 }
 export interface OpenAiCompatibleOptions {
     baseUrl: string;

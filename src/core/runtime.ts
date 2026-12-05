@@ -5107,6 +5107,7 @@ function createFilterClient(options: RuntimeOptions, logger: Logger): LlmClient 
         ...(model ? { model } : {}),
         tools: {},
         systemMode: "override",
+        persistentSession: true,
         timeoutMs,
         logger: logger.child(scope),
       });

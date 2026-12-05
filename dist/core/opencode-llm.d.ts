@@ -13,14 +13,20 @@ export interface OpenCodeLlmOptions {
     timeoutMs?: number;
     tools?: Record<string, boolean>;
     systemMode?: "merge" | "override";
+    persistentSession?: boolean;
     logger?: Logger;
 }
 export declare class OpenCodeLlmClient implements LlmClient {
     private readonly options;
     private readonly logger;
     private resolvedModel?;
+    private readonly persistentSessions;
     constructor(options: OpenCodeLlmOptions);
-    complete(messages: LlmMessage[], signal?: AbortSignal): Promise<LlmCompletion>;
+    complete(messages: LlmMessage[], signal?: AbortSignal, options?: {
+        sessionKey?: string;
+    }): Promise<LlmCompletion>;
+    private findExistingFilterSession;
+    private clearFilterSession;
     private deleteFilterSession;
     private resolveModel;
 }

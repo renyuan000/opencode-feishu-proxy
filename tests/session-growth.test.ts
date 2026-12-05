@@ -43,6 +43,8 @@ class Bridge implements OpenCodeBridge {
   created: string[] = [];
   deleted: string[] = [];
   archived: string[] = [];
+  cleared: string[] = [];
+  prompts: string[] = [];
   getClient(): any {
     return { project: { list: async () => ({ data: [] }) }, experimental: { session: { list: async () => ({ data: [] }) } } };
   }
@@ -51,8 +53,9 @@ class Bridge implements OpenCodeBridge {
     this.created.push(input.title);
     return id;
   }
-  async prompt() { return "{}"; }
+  async prompt(id: string) { this.prompts.push(id); return "{}"; }
   async deleteSession(id: string) { this.deleted.push(id); }
+  async clearSessionMessages(id: string) { this.cleared.push(id); }
   async archiveSession(id: string) { this.archived.push(id); }
   async getSession() { return { id: "x", title: "x", directory: "/tmp/x" }; }
 }
@@ -107,6 +110,22 @@ test("filter client deletes its session every time", async () => {
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("persistent filter client reuses one session per chat and clears messages", async () => {
+  const bridge = new Bridge();
+  const client = new OpenCodeLlmClient({
+    bridge,
+    directory: "/tmp/x",
+    titlePrefix: "atme",
+    persistentSession: true,
+  });
+  await client.complete([{ role: "user", content: "a" }], undefined, { sessionKey: "oc_1" });
+  await client.complete([{ role: "user", content: "b" }], undefined, { sessionKey: "oc_1" });
+  await client.complete([{ role: "user", content: "c" }], undefined, { sessionKey: "oc_2" });
+  assert.equal(bridge.created.length, 2);
+  assert.deepEqual(bridge.cleared, ["ses_1", "ses_1", "ses_1", "ses_2"]);
+  assert.equal(bridge.deleted.length, 0);
 });
 
 test("coordinator is reused and children are capped per task", async () => {

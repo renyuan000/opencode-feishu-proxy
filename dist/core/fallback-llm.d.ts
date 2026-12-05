@@ -21,5 +21,7 @@ export declare class FallbackLlmClient implements LlmClient {
     private readonly label;
     constructor(options: FallbackLlmOptions);
     private withTimeout;
-    complete(messages: LlmMessage[], signal?: AbortSignal): Promise<LlmCompletion>;
+    complete(messages: LlmMessage[], signal?: AbortSignal, options?: {
+        sessionKey?: string;
+    }): Promise<LlmCompletion>;
 }

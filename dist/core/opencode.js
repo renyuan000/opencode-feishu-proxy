@@ -225,6 +225,30 @@ export class HttpOpenCodeBridge {
             });
         }
     }
+    async clearSessionMessages(sessionId, directory) {
+        const sessionClient = this.client.session;
+        for (let attempt = 1; attempt <= 5; attempt += 1) {
+            const listed = await sessionClient.messages({
+                sessionID: sessionId,
+                ...(directory ? { directory } : {}),
+            });
+            if (listed?.error)
+                throw new Error(`list session messages failed: ${formatError(listed.error)}`);
+            const messages = Array.isArray(listed?.data) ? listed.data : [];
+            if (messages.length === 0)
+                return;
+            for (const message of messages) {
+                const messageID = message?.info?.id;
+                if (!messageID)
+                    continue;
+                const deleted = await sessionClient.deleteMessage({ sessionID: sessionId, messageID });
+                if (deleted?.error)
+                    throw new Error(`delete session message failed: ${formatError(deleted.error)}`);
+            }
+            await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        throw new Error("session messages were not cleared");
+    }
 }
 export class InjectedOpenCodeBridge {
     client;
@@ -392,6 +416,30 @@ export class InjectedOpenCodeBridge {
                 error: toErrorMessage(error),
             });
         }
+    }
+    async clearSessionMessages(sessionId, directory) {
+        const sessionClient = this.client.session;
+        for (let attempt = 1; attempt <= 5; attempt += 1) {
+            const listed = await sessionClient.messages({
+                sessionID: sessionId,
+                ...(directory ? { directory } : {}),
+            });
+            if (listed?.error)
+                throw new Error(`list session messages failed: ${formatError(listed.error)}`);
+            const messages = Array.isArray(listed?.data) ? listed.data : [];
+            if (messages.length === 0)
+                return;
+            for (const message of messages) {
+                const messageID = message?.info?.id;
+                if (!messageID)
+                    continue;
+                const deleted = await sessionClient.deleteMessage({ sessionID: sessionId, messageID });
+                if (deleted?.error)
+                    throw new Error(`delete session message failed: ${formatError(deleted.error)}`);
+            }
+            await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        throw new Error("session messages were not cleared");
     }
 }
 export function repoById(repos, id) {

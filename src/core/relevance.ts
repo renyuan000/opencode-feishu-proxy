@@ -38,7 +38,11 @@ export interface LlmCompletion {
 }
 
 export interface LlmClient {
-  complete(messages: LlmMessage[], signal?: AbortSignal): Promise<LlmCompletion>;
+  complete(
+    messages: LlmMessage[],
+    signal?: AbortSignal,
+    options?: { sessionKey?: string },
+  ): Promise<LlmCompletion>;
 }
 
 export interface OpenAiCompatibleOptions {
@@ -480,7 +484,9 @@ export class RelevanceService {
     let lastError: unknown;
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
-        const completion = await this.options.llm.complete(prompt, signal);
+        const completion = await this.options.llm.complete(prompt, signal, {
+          sessionKey: batch[0]?.chat.id ?? "unknown",
+        });
         const parsed = parseClassification(completion.text, batch, this.options);
         for (const item of parsed.items) {
           const prefilter = prefilterSignals.get(item.messageId);

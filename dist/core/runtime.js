@@ -4537,6 +4537,7 @@ function createFilterClient(options, logger) {
             ...(model ? { model } : {}),
             tools: {},
             systemMode: "override",
+            persistentSession: true,
             timeoutMs,
             logger: logger.child(scope),
         });

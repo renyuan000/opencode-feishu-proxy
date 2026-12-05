@@ -36,11 +36,11 @@ export class FallbackLlmClient {
                 clearTimeout(timer);
         }
     }
-    async complete(messages, signal) {
+    async complete(messages, signal, options) {
         const now = Date.now();
         if (this.failures < this.blockAfter || now >= this.blockedUntil) {
             try {
-                const completion = await this.withTimeout(this.options.primary.complete(messages, signal), this.primaryTimeoutMs, `${this.label} primary`);
+                const completion = await this.withTimeout(this.options.primary.complete(messages, signal, options), this.primaryTimeoutMs, `${this.label} primary`);
                 this.failures = 0;
                 this.blockedUntil = 0;
                 return completion;
@@ -57,7 +57,7 @@ export class FallbackLlmClient {
                 });
             }
         }
-        return this.withTimeout(this.options.fallback.complete(messages, signal), this.fallbackTimeoutMs, `${this.label} fallback`);
+        return this.withTimeout(this.options.fallback.complete(messages, signal, options), this.fallbackTimeoutMs, `${this.label} fallback`);
     }
 }
 //# sourceMappingURL=fallback-llm.js.map

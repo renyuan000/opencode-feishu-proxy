@@ -4,16 +4,21 @@ export class OpenCodeLlmClient {
     options;
     logger;
     resolvedModel;
+    persistentSessions = new Map();
     constructor(options) {
         this.options = options;
         this.logger = options.logger ?? createLogger({ scope: "opencode-llm" });
     }
-    async complete(messages, signal) {
+    async complete(messages, signal, options) {
         const system = messages.find((message) => message.role === "system")?.content ?? "";
         const user = messages.find((message) => message.role === "user")?.content ?? "";
-        const title = `${this.options.titlePrefix}:filter:${Date.now()}`;
+        const persistentKey = this.options.persistentSession
+            ? options?.sessionKey ?? "default"
+            : undefined;
         const model = this.options.model ?? (await this.resolveModel());
         const modelLabel = model ? `${model.providerID}/${model.modelID}` : "opencode/default";
+        const modelToken = model ? `${model.providerID}-${model.modelID}` : "default";
+        const title = `${this.options.titlePrefix}:filter:${modelToken}:${persistentKey ?? Date.now()}`;
         const timeoutMs = this.options.timeoutMs ?? 60_000;
         const controller = new AbortController();
         const timer = setTimeout(() => {
@@ -24,21 +29,49 @@ export class OpenCodeLlmClient {
         const onAbort = () => controller.abort(signal?.reason);
         signal?.addEventListener("abort", onAbort, { once: true });
         let sessionId;
+        let createdSession = false;
         try {
-            sessionId = await this.options.bridge.createSession({
-                directory: this.options.directory,
-                title,
-                ...(this.options.agent ? { agent: this.options.agent } : {}),
-                ...(model ? { model } : {}),
-                permission: [
-                    { permission: "edit", pattern: "*", action: "deny" },
-                    { permission: "bash", pattern: "*", action: "deny" },
-                    { permission: "webfetch", pattern: "*", action: "deny" },
-                    { permission: "websearch", pattern: "*", action: "deny" },
-                    { permission: "external_directory", pattern: "*", action: "deny" },
-                ],
-                signal: controller.signal,
-            });
+            if (persistentKey)
+                sessionId = this.persistentSessions.get(persistentKey);
+            if (!sessionId && persistentKey) {
+                sessionId = await this.findExistingFilterSession(title);
+                if (sessionId)
+                    this.persistentSessions.set(persistentKey, sessionId);
+            }
+            if (sessionId) {
+                try {
+                    await this.clearFilterSession(sessionId);
+                }
+                catch (error) {
+                    this.persistentSessions.delete(persistentKey);
+                    this.logger.warn("failed to prepare persistent filter session; recreating", {
+                        sessionId,
+                        sessionKey: persistentKey,
+                        error: toErrorMessage(error),
+                    });
+                    await this.deleteFilterSession(sessionId).catch(() => { });
+                    sessionId = undefined;
+                }
+            }
+            if (!sessionId) {
+                createdSession = true;
+                sessionId = await this.options.bridge.createSession({
+                    directory: this.options.directory,
+                    title,
+                    ...(this.options.agent ? { agent: this.options.agent } : {}),
+                    ...(model ? { model } : {}),
+                    permission: [
+                        { permission: "edit", pattern: "*", action: "deny" },
+                        { permission: "bash", pattern: "*", action: "deny" },
+                        { permission: "webfetch", pattern: "*", action: "deny" },
+                        { permission: "websearch", pattern: "*", action: "deny" },
+                        { permission: "external_directory", pattern: "*", action: "deny" },
+                    ],
+                    signal: controller.signal,
+                });
+                if (persistentKey)
+                    this.persistentSessions.set(persistentKey, sessionId);
+            }
             const input = {
                 directory: this.options.directory,
                 title,
@@ -74,14 +107,67 @@ export class OpenCodeLlmClient {
             clearTimeout(timer);
             signal?.removeEventListener("abort", onAbort);
             if (sessionId) {
-                await this.deleteFilterSession(sessionId).catch((error) => {
-                    this.logger.warn("failed to delete filter session", {
-                        sessionId,
-                        error: toErrorMessage(error),
+                const activeSessionId = sessionId;
+                if (persistentKey) {
+                    await this.clearFilterSession(activeSessionId).catch(async (error) => {
+                        this.persistentSessions.delete(persistentKey);
+                        this.logger.warn("failed to clear persistent filter session", {
+                            sessionId: activeSessionId,
+                            sessionKey: persistentKey,
+                            createdSession,
+                            error: toErrorMessage(error),
+                        });
+                        await this.deleteFilterSession(activeSessionId).catch(() => { });
                     });
-                });
+                }
+                else {
+                    await this.deleteFilterSession(activeSessionId).catch((error) => {
+                        this.logger.warn("failed to delete filter session", {
+                            sessionId: activeSessionId,
+                            error: toErrorMessage(error),
+                        });
+                    });
+                }
             }
         }
+    }
+    async findExistingFilterSession(title) {
+        try {
+            const client = this.options.bridge.getClient();
+            const result = await client.session?.list({ directory: this.options.directory });
+            const sessions = Array.isArray(result?.data) ? result.data : Array.isArray(result) ? result : [];
+            const match = sessions
+                .filter((session) => String(session.title ?? "") === title)
+                .sort((a, b) => (b.time?.updated ?? 0) - (a.time?.updated ?? 0))[0];
+            if (match?.id) {
+                this.logger.info("reusing persistent filter session", { sessionId: match.id, title });
+                return match.id;
+            }
+        }
+        catch (error) {
+            this.logger.debug("failed to find persistent filter session", {
+                error: toErrorMessage(error),
+            });
+        }
+        return undefined;
+    }
+    async clearFilterSession(sessionId) {
+        if (!this.options.bridge.clearSessionMessages) {
+            throw new Error("clearSessionMessages is not supported by bridge");
+        }
+        let lastError;
+        for (let attempt = 1; attempt <= 3; attempt += 1) {
+            try {
+                await this.options.bridge.clearSessionMessages(sessionId, this.options.directory);
+                return;
+            }
+            catch (error) {
+                lastError = error;
+                if (attempt < 3)
+                    await new Promise((resolve) => setTimeout(resolve, 100));
+            }
+        }
+        throw lastError;
     }
     async deleteFilterSession(sessionId) {
         let lastError;

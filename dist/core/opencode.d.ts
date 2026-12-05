@@ -60,6 +60,7 @@ export interface OpenCodeBridge {
     }>, directory?: string): Promise<void>;
     promptWithUsage?(sessionId: string, input: SessionPromptInput): Promise<PromptResult>;
     deleteSession(sessionId: string): Promise<void>;
+    clearSessionMessages?(sessionId: string, directory?: string): Promise<void>;
     getClient(): OpencodeClient;
     getInfo?(): {
         baseUrl: string;
@@ -116,6 +117,7 @@ export declare class HttpOpenCodeBridge implements OpenCodeBridge {
     archiveSession(sessionId: string, directory?: string): Promise<void>;
     listChildren(sessionId: string, directory?: string): Promise<SessionInfo[]>;
     deleteSession(sessionId: string): Promise<void>;
+    clearSessionMessages(sessionId: string, directory?: string): Promise<void>;
 }
 export declare class InjectedOpenCodeBridge implements OpenCodeBridge {
     private readonly client;
@@ -147,6 +149,7 @@ export declare class InjectedOpenCodeBridge implements OpenCodeBridge {
     archiveSession(sessionId: string, directory?: string): Promise<void>;
     listChildren(sessionId: string, directory?: string): Promise<SessionInfo[]>;
     deleteSession(sessionId: string): Promise<void>;
+    clearSessionMessages(sessionId: string, directory?: string): Promise<void>;
 }
 export interface ExecutorOptions {
     bridge: OpenCodeBridge;
