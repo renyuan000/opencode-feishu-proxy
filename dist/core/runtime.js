@@ -4566,6 +4566,7 @@ function createFilterClient(options, logger) {
                 fallback: client,
                 logger: logger.child(`filter-fallback-${index + 1}`),
                 label: `filter level ${index + 1}`,
+                blockAfter: 1,
                 primaryTimeoutMs: primaryTimeout,
                 fallbackTimeoutMs: 100_000,
             });
