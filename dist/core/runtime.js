@@ -4536,6 +4536,7 @@ function createFilterClient(options, logger) {
             agent: "compaction",
             ...(model ? { model } : {}),
             tools: {},
+            systemMode: "override",
             timeoutMs,
             logger: logger.child(scope),
         });

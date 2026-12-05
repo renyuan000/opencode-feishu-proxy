@@ -27,6 +27,7 @@ export interface SessionPromptInput extends SessionCreateInput {
   text: string;
   attachments?: PromptAttachment[];
   tools?: Record<string, boolean>;
+  system?: string;
   signal?: AbortSignal;
 }
 
@@ -158,6 +159,7 @@ export class HttpOpenCodeBridge implements OpenCodeBridge {
         ? { model: { providerID: input.model.providerID, modelID: input.model.modelID } }
         : {}),
       ...(input.tools ? { tools: input.tools } : {}),
+      ...(input.system ? { system: input.system } : {}),
       parts: [
         { type: "text", text: input.text },
         ...(input.attachments ?? []).map((attachment) => ({
@@ -192,6 +194,7 @@ export class HttpOpenCodeBridge implements OpenCodeBridge {
         ? { model: { providerID: input.model.providerID, modelID: input.model.modelID } }
         : {}),
       ...(input.tools ? { tools: input.tools } : {}),
+      ...(input.system ? { system: input.system } : {}),
       parts: [
         { type: "text", text: input.text },
         ...(input.attachments ?? []).map((attachment) => ({

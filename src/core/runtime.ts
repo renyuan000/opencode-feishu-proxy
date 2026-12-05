@@ -5106,6 +5106,7 @@ function createFilterClient(options: RuntimeOptions, logger: Logger): LlmClient 
         agent: "compaction",
         ...(model ? { model } : {}),
         tools: {},
+        systemMode: "override",
         timeoutMs,
         logger: logger.child(scope),
       });

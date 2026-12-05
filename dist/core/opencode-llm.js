@@ -42,7 +42,10 @@ export class OpenCodeLlmClient {
             const input = {
                 directory: this.options.directory,
                 title,
-                text: system ? `${system}\n\n${user}` : user,
+                ...(this.options.agent ? { agent: this.options.agent } : {}),
+                ...(model ? { model } : {}),
+                text: this.options.systemMode === "override" ? user : system ? `${system}\n\n${user}` : user,
+                ...(this.options.systemMode === "override" && system ? { system } : {}),
                 ...(this.options.tools ? { tools: this.options.tools } : {}),
                 signal: controller.signal,
             };

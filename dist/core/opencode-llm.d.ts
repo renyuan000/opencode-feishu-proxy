@@ -12,6 +12,7 @@ export interface OpenCodeLlmOptions {
     };
     timeoutMs?: number;
     tools?: Record<string, boolean>;
+    systemMode?: "merge" | "override";
     logger?: Logger;
 }
 export declare class OpenCodeLlmClient implements LlmClient {

@@ -28,6 +28,7 @@ export interface SessionPromptInput extends SessionCreateInput {
     text: string;
     attachments?: PromptAttachment[];
     tools?: Record<string, boolean>;
+    system?: string;
     signal?: AbortSignal;
 }
 export interface PromptAttachment {
