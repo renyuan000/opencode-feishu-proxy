@@ -48,6 +48,13 @@ This file tracks known open issues that should not be lost during refactors.
 - Remaining: annotation mapping is still model-dependent; add a focused vision
   eval set for screenshots with boxes/arrows.
 
+### Owner low-risk direct replies
+
+- Direct `@owner` questions can auto-reply when they are short,
+  high-confidence, non-task, and contain no commitment/deadline language.
+- `fastReply` is enabled by default for this path; `fyi`/task/noise never
+  auto-reply. Attachments are handled by the separate forced-detail path.
+
 ### Owner direct mentions with attachments
 
 - A direct owner mention that contains an image/file must not be skipped just

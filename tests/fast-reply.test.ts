@@ -37,6 +37,18 @@ test("fast reply refuses commitments and tasks", () => {
   );
 });
 
+test("fast reply only applies to direct questions", () => {
+  assert.equal(
+    isFastReplyEligible({
+      text: "这个字段是什么意思？",
+      confidence: 0.99,
+      actionability: "fyi",
+      policy,
+    }),
+    false,
+  );
+});
+
 test("fast reply is opt-in", () => {
   assert.equal(
     isFastReplyEligible({

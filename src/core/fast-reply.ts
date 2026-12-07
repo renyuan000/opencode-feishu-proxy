@@ -16,7 +16,7 @@ const COMMITMENT_PATTERN =
 
 export function isFastReplyEligible(input: FastReplyInput): boolean {
   if (!input.policy.enabled) return false;
-  if (input.actionability === "task" || input.actionability === "noise") return false;
+  if (input.actionability !== "question") return false;
   if (input.text.trim().length > input.policy.maxChars) return false;
   if ((input.confidence ?? 0) < input.policy.minConfidence) return false;
   if (COMMITMENT_PATTERN.test(input.text)) return false;

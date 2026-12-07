@@ -119,9 +119,9 @@ export class MeMentionFlow {
       confidence: classification?.confidence,
       actionability: classification?.actionability,
       policy: this.options.config.reply.fastReply ?? {
-        enabled: false,
+        enabled: true,
         maxChars: 160,
-        minConfidence: 0.85,
+        minConfidence: 0.9,
       },
     });
     const forceAutoReply = hasAttachments;

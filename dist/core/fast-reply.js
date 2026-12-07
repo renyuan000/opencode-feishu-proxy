@@ -2,7 +2,7 @@ const COMMITMENT_PATTERN = /(承诺|保证|一定|肯定|没问题|我来|我去
 export function isFastReplyEligible(input) {
     if (!input.policy.enabled)
         return false;
-    if (input.actionability === "task" || input.actionability === "noise")
+    if (input.actionability !== "question")
         return false;
     if (input.text.trim().length > input.policy.maxChars)
         return false;
