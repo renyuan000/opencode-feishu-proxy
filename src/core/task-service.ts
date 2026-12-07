@@ -122,7 +122,10 @@ export class TaskService {
       );
       verification = await this.verifyAnalysis(task, analysis, controller.signal);
       analysis.verification = verification;
-      const isReport = analysis.deliverable === "report" || Boolean(analysis.report?.trim());
+      const isReport =
+        analysis.deliverable === "report" ||
+        Boolean(analysis.report?.trim()) ||
+        this.isReportTask(task);
       if (isReport) {
         analysis.needsInfo = false;
       } else if (verification.drift === "major") {
@@ -208,7 +211,7 @@ export class TaskService {
       await this.options.tasks.save(current);
       return;
     }
-    if (analysis.deliverable === "report" || analysis.report?.trim()) {
+    if (analysis.deliverable === "report" || analysis.report?.trim() || this.isReportTask(task)) {
       task.state = "done";
       task.lastAnalyzedAt = Date.now();
       task.updatedAt = Date.now();
@@ -596,6 +599,15 @@ ${truncate(this.formatReport(analysis), 3800)}`,
     );
   }
 
+  private isReportTask(task: TaskRecord): boolean {
+    const text = `${task.title}\n${task.excerpt}`;
+    const reportWords =
+      /(分析|评估|梳理|盘点|对比|调研|总结|报告|review|analy[sz]e|assess|survey|comparison|report)/i;
+    const executeWords =
+      /(修复|修改|开发|实现|添加|删除|重构|部署|上线|fix|implement|add|remove|refactor|deploy)/i;
+    return reportWords.test(text) && !executeWords.test(text);
+  }
+
   private formatReport(analysis: TaskAnalysis): string {
     if (analysis.report?.trim()) return analysis.report.trim();
     const sections: string[] = [];
@@ -604,7 +616,6 @@ ${truncate(this.formatReport(analysis), 3800)}`,
     if (analysis.checked?.length) sections.push(`已核实：\n${analysis.checked.map((item) => `- ${item}`).join("\n")}`);
     if (analysis.risks.length > 0) sections.push(`风险/缺口：\n${analysis.risks.map((item) => `- ${item}`).join("\n")}`);
     if (analysis.assumptions?.length) sections.push(`假设：\n${analysis.assumptions.map((item) => `- ${item}`).join("\n")}`);
-    if (analysis.openQuestions.length > 0) sections.push(`待确认：\n${analysis.openQuestions.map((item) => `- ${item}`).join("\n")}`);
     if (analysis.acceptanceCriteria.length > 0) sections.push(`验收/判断标准：\n${analysis.acceptanceCriteria.map((item) => `- ${item}`).join("\n")}`);
     return sections.join("\n\n");
   }
