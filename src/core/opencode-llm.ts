@@ -21,6 +21,7 @@ export interface OpenCodeLlmOptions {
   tools?: Record<string, boolean>;
   systemMode?: "merge" | "override";
   persistentSession?: boolean;
+  discardOnTimeout?: boolean;
   sessionHistoryMessages?: number;
   sessionStore?: FilterSessionStore;
   logger?: Logger;
@@ -162,7 +163,16 @@ export class OpenCodeLlmClient implements LlmClient {
       signal?.removeEventListener("abort", onAbort);
       if (sessionId) {
         const activeSessionId = sessionId;
-        if (persistentKey) {
+        if (timedOut && this.options.discardOnTimeout) {
+          this.persistentSessions.delete(persistentKey!);
+          if (registryKey) this.options.sessionStore?.delete(registryKey);
+          await this.deleteFilterSession(activeSessionId).catch((error) => {
+            this.logger.warn("failed to discard timed-out filter session", {
+              sessionId: activeSessionId,
+              error: toErrorMessage(error),
+            });
+          });
+        } else if (persistentKey) {
           await this.clearFilterSession(activeSessionId).catch(async (error) => {
             if (timedOut) {
               this.logger.info("keeping timed-out filter session for recovery", {

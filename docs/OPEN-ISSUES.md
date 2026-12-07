@@ -82,6 +82,12 @@ This file tracks known open issues that should not be lost during refactors.
   `ownerAction`/`ownerAttention`; they can still be context for a later
   non-mention supplement.
 
+### Filter final timeout isolation
+
+- A timed-out final filter session is now discarded instead of kept for reuse;
+  a busy/stuck final session can otherwise poison the next poll.
+- Primary levels keep the existing timeout/recovery behavior.
+
 ### Filter output parse failures
 
 - A malformed model response previously surfaced as `model_error`

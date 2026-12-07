@@ -20,6 +20,7 @@ export interface OpenCodeLlmOptions {
     tools?: Record<string, boolean>;
     systemMode?: "merge" | "override";
     persistentSession?: boolean;
+    discardOnTimeout?: boolean;
     sessionHistoryMessages?: number;
     sessionStore?: FilterSessionStore;
     logger?: Logger;

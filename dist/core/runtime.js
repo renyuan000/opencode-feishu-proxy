@@ -4685,7 +4685,7 @@ function createFilterClient(options, logger, sessions) {
     const { config, secrets } = options.loaded;
     if (config.filter.mode === "opencode") {
         const directory = config.project.worktree ?? config.repos[0]?.path ?? process.cwd();
-        const makeClient = (model, timeoutMs, scope, persistent = true) => new OpenCodeLlmClient({
+        const makeClient = (model, timeoutMs, scope, persistent = true, discardOnTimeout = false) => new OpenCodeLlmClient({
             bridge: options.bridge,
             directory,
             titlePrefix: config.opencode.sessionTitlePrefix,
@@ -4694,6 +4694,7 @@ function createFilterClient(options, logger, sessions) {
             tools: {},
             systemMode: "override",
             persistentSession: persistent,
+            discardOnTimeout,
             ...(persistent ? { sessionStore: sessions } : {}),
             timeoutMs,
             logger: logger.child(scope),
@@ -4716,7 +4717,7 @@ function createFilterClient(options, logger, sessions) {
         }
         const primaryTimeout = Math.min(config.filter.timeoutMs, config.filter.primaryTimeoutMs ?? 10_000);
         const finalTimeout = Math.min(config.filter.timeoutMs, 60_000);
-        let client = makeClient(unique.at(-1), finalTimeout, "filter-final", true);
+        let client = makeClient(unique.at(-1), finalTimeout, "filter-final", true, true);
         for (let index = unique.length - 2; index >= 0; index -= 1) {
             const model = unique[index];
             client = new FallbackLlmClient({

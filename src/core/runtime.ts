@@ -5261,6 +5261,7 @@ function createFilterClient(
       timeoutMs: number,
       scope: string,
       persistent = true,
+      discardOnTimeout = false,
     ): LlmClient =>
       new OpenCodeLlmClient({
         bridge: options.bridge,
@@ -5271,6 +5272,7 @@ function createFilterClient(
         tools: {},
         systemMode: "override",
         persistentSession: persistent,
+        discardOnTimeout,
         ...(persistent ? { sessionStore: sessions } : {}),
         timeoutMs,
         logger: logger.child(scope),
@@ -5305,7 +5307,7 @@ function createFilterClient(
       config.filter.primaryTimeoutMs ?? 10_000,
     );
     const finalTimeout = Math.min(config.filter.timeoutMs, 60_000);
-    let client = makeClient(unique.at(-1), finalTimeout, "filter-final", true);
+    let client = makeClient(unique.at(-1), finalTimeout, "filter-final", true, true);
     for (let index = unique.length - 2; index >= 0; index -= 1) {
       const model = unique[index]!;
       client = new FallbackLlmClient({
