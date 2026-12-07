@@ -1,6 +1,12 @@
 import type { Logger } from "./logger.js";
 import type { OpenCodeBridge } from "./opencode.js";
 import type { LlmClient, LlmCompletion, LlmMessage } from "./relevance.js";
+import type { SessionMeta, SessionRecord } from "./session-store.js";
+export interface FilterSessionStore {
+    get(key: string): SessionRecord | undefined;
+    set(key: string, sessionId: string, directory: string, meta?: SessionMeta): void;
+    delete(key: string): void;
+}
 export interface OpenCodeLlmOptions {
     bridge: OpenCodeBridge;
     directory: string;
@@ -14,6 +20,7 @@ export interface OpenCodeLlmOptions {
     tools?: Record<string, boolean>;
     systemMode?: "merge" | "override";
     persistentSession?: boolean;
+    sessionStore?: FilterSessionStore;
     logger?: Logger;
 }
 export declare class OpenCodeLlmClient implements LlmClient {
@@ -25,7 +32,6 @@ export declare class OpenCodeLlmClient implements LlmClient {
     complete(messages: LlmMessage[], signal?: AbortSignal, options?: {
         sessionKey?: string;
     }): Promise<LlmCompletion>;
-    private findExistingFilterSession;
     private clearFilterSession;
     private deleteFilterSession;
     private resolveModel;

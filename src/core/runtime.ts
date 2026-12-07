@@ -723,7 +723,7 @@ export class ProxyRuntime {
       ],
       exclude: this.config.filter.profile.excludeKeywords,
     };
-    const filterLlm = options.llm ?? createFilterClient(options, this.logger);
+    const filterLlm = options.llm ?? createFilterClient(options, this.logger, this.sessions);
     const coreLlm = options.llm ?? createCoreClient(options, this.logger);
     this.llm = filterLlm;
     this.coreLlm = coreLlm;
@@ -5089,7 +5089,11 @@ function createCoreClient(options: RuntimeOptions, logger: Logger): LlmClient {
   });
 }
 
-function createFilterClient(options: RuntimeOptions, logger: Logger): LlmClient {
+function createFilterClient(
+  options: RuntimeOptions,
+  logger: Logger,
+  sessions: ScopedSessions,
+): LlmClient {
   if (options.llm) return options.llm;
   const { config, secrets } = options.loaded;
   if (config.filter.mode === "opencode") {
@@ -5098,6 +5102,7 @@ function createFilterClient(options: RuntimeOptions, logger: Logger): LlmClient 
       model: { providerID: string; modelID: string } | undefined,
       timeoutMs: number,
       scope: string,
+      persistent = false,
     ): LlmClient =>
       new OpenCodeLlmClient({
         bridge: options.bridge,
@@ -5107,7 +5112,8 @@ function createFilterClient(options: RuntimeOptions, logger: Logger): LlmClient 
         ...(model ? { model } : {}),
         tools: {},
         systemMode: "override",
-        persistentSession: true,
+        persistentSession: persistent,
+        ...(persistent ? { sessionStore: sessions } : {}),
         timeoutMs,
         logger: logger.child(scope),
       });
@@ -5134,11 +5140,11 @@ function createFilterClient(options: RuntimeOptions, logger: Logger): LlmClient 
       models: unique.map((model) => `${model.providerID}/${model.modelID}`),
     });
     if (unique.length === 1) {
-      return makeClient(unique[0], config.filter.timeoutMs, "filter");
+      return makeClient(unique[0], config.filter.timeoutMs, "filter", true);
     }
     const primaryTimeout = Math.min(config.filter.timeoutMs, 15_000);
     const finalTimeout = Math.min(config.filter.timeoutMs, 60_000);
-    let client = makeClient(unique.at(-1), finalTimeout, "filter-final");
+    let client = makeClient(unique.at(-1), finalTimeout, "filter-final", true);
     for (let index = unique.length - 2; index >= 0; index -= 1) {
       const model = unique[index]!;
       client = new FallbackLlmClient({

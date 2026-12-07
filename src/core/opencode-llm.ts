@@ -2,7 +2,14 @@ import type { Logger } from "./logger.js";
 import { createLogger } from "./logger.js";
 import type { OpenCodeBridge } from "./opencode.js";
 import type { LlmClient, LlmCompletion, LlmMessage } from "./relevance.js";
+import type { SessionMeta, SessionRecord } from "./session-store.js";
 import { toErrorMessage } from "./util.js";
+
+export interface FilterSessionStore {
+  get(key: string): SessionRecord | undefined;
+  set(key: string, sessionId: string, directory: string, meta?: SessionMeta): void;
+  delete(key: string): void;
+}
 
 export interface OpenCodeLlmOptions {
   bridge: OpenCodeBridge;
@@ -14,6 +21,7 @@ export interface OpenCodeLlmOptions {
   tools?: Record<string, boolean>;
   systemMode?: "merge" | "override";
   persistentSession?: boolean;
+  sessionStore?: FilterSessionStore;
   logger?: Logger;
 }
 
@@ -39,6 +47,7 @@ export class OpenCodeLlmClient implements LlmClient {
     const model = this.options.model ?? (await this.resolveModel());
     const modelLabel = model ? `${model.providerID}/${model.modelID}` : "opencode/default";
     const modelToken = model ? `${model.providerID}-${model.modelID}` : "default";
+    const registryKey = persistentKey ? `filter:${modelToken}:${persistentKey}` : undefined;
     const title = `${this.options.titlePrefix}:filter:${modelToken}:${persistentKey ?? Date.now()}`;
     const timeoutMs = this.options.timeoutMs ?? 60_000;
     const controller = new AbortController();
@@ -53,15 +62,26 @@ export class OpenCodeLlmClient implements LlmClient {
     let createdSession = false;
     try {
       if (persistentKey) sessionId = this.persistentSessions.get(persistentKey);
-      if (!sessionId && persistentKey) {
-        sessionId = await this.findExistingFilterSession(title);
-        if (sessionId) this.persistentSessions.set(persistentKey, sessionId);
+      if (!sessionId && registryKey) {
+        const record = this.options.sessionStore?.get(registryKey);
+        if (
+          record?.sessionId &&
+          (!record.directory || record.directory === this.options.directory)
+        ) {
+          sessionId = record.sessionId;
+          this.persistentSessions.set(persistentKey!, sessionId);
+          this.logger.info("reusing persistent filter session", {
+            sessionId,
+            registryKey,
+          });
+        }
       }
       if (sessionId) {
         try {
           await this.clearFilterSession(sessionId);
         } catch (error) {
           this.persistentSessions.delete(persistentKey!);
+          if (registryKey) this.options.sessionStore?.delete(registryKey);
           this.logger.warn("failed to prepare persistent filter session; recreating", {
             sessionId,
             sessionKey: persistentKey,
@@ -87,7 +107,16 @@ export class OpenCodeLlmClient implements LlmClient {
           ],
           signal: controller.signal,
         });
-        if (persistentKey) this.persistentSessions.set(persistentKey, sessionId);
+        if (persistentKey) {
+          this.persistentSessions.set(persistentKey, sessionId);
+          if (registryKey) {
+            this.options.sessionStore?.set(registryKey, sessionId, this.options.directory, {
+              kind: "filter",
+              chatId: persistentKey,
+              modelKey: modelToken,
+            });
+          }
+        }
       }
       const input = {
         directory: this.options.directory,
@@ -126,6 +155,7 @@ export class OpenCodeLlmClient implements LlmClient {
         if (persistentKey) {
           await this.clearFilterSession(activeSessionId).catch(async (error) => {
             this.persistentSessions.delete(persistentKey);
+            if (registryKey) this.options.sessionStore?.delete(registryKey);
             this.logger.warn("failed to clear persistent filter session", {
               sessionId: activeSessionId,
               sessionKey: persistentKey,
@@ -144,30 +174,6 @@ export class OpenCodeLlmClient implements LlmClient {
         }
       }
     }
-  }
-
-  private async findExistingFilterSession(title: string): Promise<string | undefined> {
-    try {
-      const client = this.options.bridge.getClient() as unknown as {
-        session?: {
-          list(input?: Record<string, unknown>): Promise<any>;
-        };
-      };
-      const result = await client.session?.list({ directory: this.options.directory });
-      const sessions = Array.isArray(result?.data) ? result.data : Array.isArray(result) ? result : [];
-      const match = sessions
-        .filter((session: any) => String(session.title ?? "") === title)
-        .sort((a: any, b: any) => (b.time?.updated ?? 0) - (a.time?.updated ?? 0))[0];
-      if (match?.id) {
-        this.logger.info("reusing persistent filter session", { sessionId: match.id, title });
-        return match.id;
-      }
-    } catch (error) {
-      this.logger.debug("failed to find persistent filter session", {
-        error: toErrorMessage(error),
-      });
-    }
-    return undefined;
   }
 
   private async clearFilterSession(sessionId: string): Promise<void> {

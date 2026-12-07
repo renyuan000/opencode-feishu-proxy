@@ -9,6 +9,7 @@ import type { LoadedConfig } from "../src/core/config.js";
 import type { PlatformAdapter } from "../src/core/ports.js";
 import type { ApprovalView, CapabilitySet, IncomingMessage, OutboundMessage, OutboundTarget } from "../src/core/types.js";
 import type { OpenCodeBridge } from "../src/core/opencode.js";
+import type { SessionMeta, SessionRecord } from "../src/core/session-store.js";
 
 function config(stateDir: string): LoadedConfig {
   return {
@@ -110,6 +111,48 @@ test("filter client deletes its session every time", async () => {
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("persistent filter client rehydrates from the session registry", async () => {
+  const bridge = new Bridge();
+  const records = new Map<string, SessionRecord>();
+  const store = {
+    get: (key: string) => records.get(key),
+    set: (key: string, sessionId: string, directory: string, meta?: SessionMeta) => {
+      const now = Date.now();
+      records.set(key, {
+        sessionId,
+        directory,
+        updatedAt: now,
+        createdAt: now,
+        ...meta,
+        kind: meta?.kind ?? "filter",
+      });
+    },
+    delete: (key: string) => { records.delete(key); },
+  };
+  const first = new OpenCodeLlmClient({
+    bridge,
+    directory: "/tmp/x",
+    titlePrefix: "atme",
+    persistentSession: true,
+    sessionStore: store,
+  });
+  await first.complete([{ role: "user", content: "a" }], undefined, { sessionKey: "oc_1" });
+  assert.equal(bridge.created.length, 1);
+  const key = [...records.keys()][0]!;
+  assert.equal(records.get(key)?.kind, "filter");
+  assert.equal(records.get(key)?.chatId, "oc_1");
+  const second = new OpenCodeLlmClient({
+    bridge,
+    directory: "/tmp/x",
+    titlePrefix: "atme",
+    persistentSession: true,
+    sessionStore: store,
+  });
+  await second.complete([{ role: "user", content: "b" }], undefined, { sessionKey: "oc_1" });
+  assert.equal(bridge.created.length, 1);
+  assert.equal(bridge.cleared.at(-1), "ses_1");
 });
 
 test("persistent filter client reuses one session per chat and clears messages", async () => {

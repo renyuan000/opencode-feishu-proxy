@@ -22,9 +22,15 @@ This file tracks known open issues that should not be lost during refactors.
   - filter prompts use `tools:{}`
   - filter system prompt now overrides OpenCode base prompt instead of merging it
   - probe input dropped from ~35.7k to ~6.4k tokens
+  - the final filter model now keeps one persistent session per chat/model;
+    its session ID is stored in the existing per-chat `sessions.json`
+    (`kind=filter`) instead of a new file
+  - free/paid levels remain ephemeral so timeout/busy sessions cannot poison
+    the final model; message history is cleared before and after each run
+  - the final session is reused after restart through `ScopedSessions`
 - Still needed:
-  - observe real poll latency after the prompt override
-  - persistent filter session or direct provider API if needed
+  - observe real poll latency and provider cache usage after the prompt override
+  - clean up legacy one-off `atme:filter:<timestamp>` sessions
   - avoid concurrent free-provider calls with member/summary jobs
 
 ### Rolling summary refresh

@@ -5,7 +5,7 @@ import { type MemoryInput, type MemoryQuery, type MemoryRecord, type MemoryKind 
 import { EvidenceStore, type EvidenceRecord } from "./evidence-store.js";
 import { TaskStore } from "./task-store.js";
 import { type PendingCard } from "./pending-store.js";
-import { type SessionKind, type SessionRecord } from "./session-store.js";
+import { type SessionKind, type SessionMeta, type SessionRecord } from "./session-store.js";
 import { type SentReplyRecord } from "./sent-reply-store.js";
 import { type CursorRecord } from "./cursor.js";
 import { type BoundProject } from "./project-store.js";
@@ -163,15 +163,7 @@ export declare class ScopedSessions {
     load(): Promise<void>;
     private store;
     get(key: string): SessionRecord | undefined;
-    set(key: string, sessionId: string, directory: string, meta?: {
-        kind?: SessionKind;
-        taskId?: string;
-        conversationId?: string;
-        contextKey?: string;
-        createdAt?: number;
-        archivedAt?: number;
-        chatId?: string;
-    }): void;
+    set(key: string, sessionId: string, directory: string, meta?: SessionMeta): void;
     list(kind?: SessionKind): Array<[string, SessionRecord]>;
     delete(key: string): void;
     findByTask(taskId: string, kind?: SessionKind): Array<[string, SessionRecord]>;

@@ -8,7 +8,7 @@ import { MemoryStore, type MemoryInput, type MemoryQuery, type MemoryRecord, typ
 import { EvidenceStore, type EvidenceRecord } from "./evidence-store.js";
 import { TaskStore } from "./task-store.js";
 import { PendingStore, type PendingCard } from "./pending-store.js";
-import { SessionStore, type SessionKind, type SessionRecord } from "./session-store.js";
+import { SessionStore, type SessionKind, type SessionMeta, type SessionRecord } from "./session-store.js";
 import { SentReplyStore, type SentReplyRecord } from "./sent-reply-store.js";
 import { CursorStore, type CursorRecord } from "./cursor.js";
 import { ProjectStore, type BoundProject } from "./project-store.js";
@@ -633,7 +633,7 @@ export class ScopedSessions {
     key: string,
     sessionId: string,
     directory: string,
-    meta?: { kind?: SessionKind; taskId?: string; conversationId?: string; contextKey?: string; createdAt?: number; archivedAt?: number; chatId?: string },
+    meta?: SessionMeta,
   ): void {
     const existingChatId = this.get(key)?.chatId;
     const chatId =

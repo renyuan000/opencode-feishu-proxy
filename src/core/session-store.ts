@@ -2,7 +2,7 @@ import { createLogger } from "./logger.js";
 import type { Logger } from "./logger.js";
 import { readJsonFile, writeJsonAtomic, toErrorMessage } from "./util.js";
 
-export type SessionKind = "coordinator" | "group" | "worker" | "child";
+export type SessionKind = "coordinator" | "group" | "worker" | "child" | "filter";
 
 export interface SessionMeta {
   kind?: SessionKind;
@@ -65,7 +65,8 @@ export class SessionStore {
               value.kind === "coordinator" ||
               value.kind === "group" ||
               value.kind === "worker" ||
-              value.kind === "child"
+              value.kind === "child" ||
+              value.kind === "filter"
                 ? value.kind
                 : "coordinator",
             ...(typeof value.taskId === "string" ? { taskId: value.taskId } : {}),

@@ -1,5 +1,5 @@
 import type { Logger } from "./logger.js";
-export type SessionKind = "coordinator" | "group" | "worker" | "child";
+export type SessionKind = "coordinator" | "group" | "worker" | "child" | "filter";
 export interface SessionMeta {
     kind?: SessionKind;
     taskId?: string;

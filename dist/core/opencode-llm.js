@@ -18,6 +18,7 @@ export class OpenCodeLlmClient {
         const model = this.options.model ?? (await this.resolveModel());
         const modelLabel = model ? `${model.providerID}/${model.modelID}` : "opencode/default";
         const modelToken = model ? `${model.providerID}-${model.modelID}` : "default";
+        const registryKey = persistentKey ? `filter:${modelToken}:${persistentKey}` : undefined;
         const title = `${this.options.titlePrefix}:filter:${modelToken}:${persistentKey ?? Date.now()}`;
         const timeoutMs = this.options.timeoutMs ?? 60_000;
         const controller = new AbortController();
@@ -33,10 +34,17 @@ export class OpenCodeLlmClient {
         try {
             if (persistentKey)
                 sessionId = this.persistentSessions.get(persistentKey);
-            if (!sessionId && persistentKey) {
-                sessionId = await this.findExistingFilterSession(title);
-                if (sessionId)
+            if (!sessionId && registryKey) {
+                const record = this.options.sessionStore?.get(registryKey);
+                if (record?.sessionId &&
+                    (!record.directory || record.directory === this.options.directory)) {
+                    sessionId = record.sessionId;
                     this.persistentSessions.set(persistentKey, sessionId);
+                    this.logger.info("reusing persistent filter session", {
+                        sessionId,
+                        registryKey,
+                    });
+                }
             }
             if (sessionId) {
                 try {
@@ -44,6 +52,8 @@ export class OpenCodeLlmClient {
                 }
                 catch (error) {
                     this.persistentSessions.delete(persistentKey);
+                    if (registryKey)
+                        this.options.sessionStore?.delete(registryKey);
                     this.logger.warn("failed to prepare persistent filter session; recreating", {
                         sessionId,
                         sessionKey: persistentKey,
@@ -69,8 +79,16 @@ export class OpenCodeLlmClient {
                     ],
                     signal: controller.signal,
                 });
-                if (persistentKey)
+                if (persistentKey) {
                     this.persistentSessions.set(persistentKey, sessionId);
+                    if (registryKey) {
+                        this.options.sessionStore?.set(registryKey, sessionId, this.options.directory, {
+                            kind: "filter",
+                            chatId: persistentKey,
+                            modelKey: modelToken,
+                        });
+                    }
+                }
             }
             const input = {
                 directory: this.options.directory,
@@ -111,6 +129,8 @@ export class OpenCodeLlmClient {
                 if (persistentKey) {
                     await this.clearFilterSession(activeSessionId).catch(async (error) => {
                         this.persistentSessions.delete(persistentKey);
+                        if (registryKey)
+                            this.options.sessionStore?.delete(registryKey);
                         this.logger.warn("failed to clear persistent filter session", {
                             sessionId: activeSessionId,
                             sessionKey: persistentKey,
@@ -130,26 +150,6 @@ export class OpenCodeLlmClient {
                 }
             }
         }
-    }
-    async findExistingFilterSession(title) {
-        try {
-            const client = this.options.bridge.getClient();
-            const result = await client.session?.list({ directory: this.options.directory });
-            const sessions = Array.isArray(result?.data) ? result.data : Array.isArray(result) ? result : [];
-            const match = sessions
-                .filter((session) => String(session.title ?? "") === title)
-                .sort((a, b) => (b.time?.updated ?? 0) - (a.time?.updated ?? 0))[0];
-            if (match?.id) {
-                this.logger.info("reusing persistent filter session", { sessionId: match.id, title });
-                return match.id;
-            }
-        }
-        catch (error) {
-            this.logger.debug("failed to find persistent filter session", {
-                error: toErrorMessage(error),
-            });
-        }
-        return undefined;
     }
     async clearFilterSession(sessionId) {
         if (!this.options.bridge.clearSessionMessages) {

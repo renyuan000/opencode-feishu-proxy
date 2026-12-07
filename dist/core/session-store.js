@@ -29,7 +29,8 @@ export class SessionStore {
                         kind: value.kind === "coordinator" ||
                             value.kind === "group" ||
                             value.kind === "worker" ||
-                            value.kind === "child"
+                            value.kind === "child" ||
+                            value.kind === "filter"
                             ? value.kind
                             : "coordinator",
                         ...(typeof value.taskId === "string" ? { taskId: value.taskId } : {}),
