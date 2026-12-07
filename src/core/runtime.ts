@@ -4448,10 +4448,31 @@ export class ProxyRuntime {
     if (!(await this.approvalService.isAuthorizedActor(action.actor))) {
       return { ok: false, toast: "无权操作" };
     }
+    const original = action.messageId
+      ? this.notificationService.getNotificationView(action.messageId)
+      : undefined;
     const result = action.action === "filter_retry"
       ? await this.scanService.retryFilterBatch(action.taskId)
       : await this.scanService.skipFilterBatch(action.taskId);
-    return { ok: true, toast: result };
+    let card: unknown | undefined;
+    if (original) {
+      const updated: NotificationView = {
+        ...original,
+        sections: original.sections.map((section) => {
+          if (!section.actions?.some((item) => item.taskId === action.taskId)) return section;
+          return {
+            ...section,
+            detail: [section.detail, `处理结果：${result}`].filter(Boolean).join("\n"),
+            actions: [],
+          };
+        }),
+        footer: `${original.footer ? `${original.footer}\n` : ""}处理结果：${result}`,
+      };
+      this.notificationService.setNotificationView(action.messageId!, updated);
+      const rendered = this.options.platform.renderNotification?.(updated);
+      if (rendered?.kind === "card") card = rendered.card;
+    }
+    return { ok: true, toast: result, ...(card ? { card } : {}) };
   }
 
   private async onTaskNoticeAction(action: PlatformAction): Promise<PlatformActionResult> {

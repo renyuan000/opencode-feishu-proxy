@@ -337,12 +337,14 @@ export class RelevanceService {
         const prompt = buildPrompt(this.options.profile, batch, this.options.maxCharsPerMessage, this.options.meOpenId, this.options.botOpenId, history, projectContext, keywordSignals, prefilterSignals);
         let lastError;
         let lastCompletionText = "";
+        let lastCompletionModel = "";
         for (let attempt = 1; attempt <= 2; attempt++) {
             try {
                 const completion = await this.options.llm.complete(prompt, signal, {
                     sessionKey: batch[0]?.chat.id ?? "unknown",
                 });
                 lastCompletionText = completion.text;
+                lastCompletionModel = completion.model;
                 const parsed = parseClassification(completion.text, batch, this.options);
                 for (const item of parsed.items) {
                     const prefilter = prefilterSignals.get(item.messageId);
@@ -372,11 +374,16 @@ export class RelevanceService {
                 };
             }
             catch (error) {
+                const kind = error?.kind;
                 lastError = error;
-                if (error?.kind === "output_parse") {
+                if (kind === "output_parse") {
+                    const wrapped = new Error(toErrorMessage(error));
+                    Object.assign(wrapped, { kind, model: lastCompletionModel });
+                    lastError = wrapped;
                     this.logger.warn("filter output parse failed", {
                         size: batch.length,
                         sample: truncate(lastCompletionText, 500),
+                        model: lastCompletionModel,
                         error: toErrorMessage(error),
                     });
                 }
