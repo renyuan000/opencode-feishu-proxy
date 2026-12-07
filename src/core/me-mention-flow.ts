@@ -124,7 +124,8 @@ export class MeMentionFlow {
         minConfidence: 0.85,
       },
     });
-    if (autoReply || fastReply) {
+    const forceAutoReply = hasAttachments;
+    if (autoReply || fastReply || forceAutoReply) {
       try {
         const reply =
           depth === "ack"
