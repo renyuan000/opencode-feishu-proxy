@@ -17,6 +17,13 @@ export interface AttachmentRef {
     name?: string;
     size?: number;
 }
+export interface DocumentRef {
+    messageId: string;
+    name?: string;
+    path: string;
+    chars: number;
+    text?: string;
+}
 export interface IncomingMessage {
     platform: Platform;
     messageId: string;
@@ -32,6 +39,7 @@ export interface IncomingMessage {
     messageLink?: string;
     rawType: string;
     attachments?: AttachmentRef[];
+    documents?: DocumentRef[];
 }
 export type Actionability = "task" | "question" | "fyi" | "noise";
 export type AnalysisLayer = "web_ui" | "web_api" | "service" | "pg" | "kafka" | "engine" | "protocol" | "performance" | "deploy" | "unknown";

@@ -8,6 +8,7 @@ import type { IncomingMessage, TaskRecord } from "./types.js";
 import { formatLocalTime, truncate, truncateMiddle } from "./util.js";
 import { inspectUntrusted, type SecurityReview } from "./security.js";
 import type { ArchivedMessage } from "./message-archive.js";
+import type { DocumentStore } from "./document-store.js";
 
 export interface ContextServiceOptions {
   config: AppConfig;
@@ -16,6 +17,7 @@ export interface ContextServiceOptions {
   tasks: TaskStore;
   groupContext: GroupContextStore;
   evidence: EvidenceStore;
+  documentStore?: DocumentStore;
   archiveFor?(chatId: string): {
     find(chatId: string, messageIds: string[]): ArchivedMessage[];
     recent(chatId: string, limit: number, since?: number): ArchivedMessage[];
@@ -571,7 +573,8 @@ export class ContextService {
     for (const item of [...recent, ...contextRecent]) {
       const hasFile = (item.attachments ?? []).some((attachment) => attachment.kind === "file");
       if (!hasFile && !/^\[文件/u.test(item.text.trim())) continue;
-      const text = item.text.trim();
+      const stored = await this.options.documentStore?.load(task.chatId, item.messageId);
+      const text = stored?.trim() || item.text.trim();
       if (text.length < 200) continue;
       const existing = documentSources.get(item.messageId);
       if (!existing || existing.text.length < text.length) {

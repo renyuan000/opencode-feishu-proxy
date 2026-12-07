@@ -7,6 +7,7 @@ import type { PlatformAdapter } from "./ports.js";
 import type { RelevanceService } from "./relevance.js";
 import type { TaskService } from "./task-service.js";
 import type { Classification, IncomingMessage, NotificationView } from "./types.js";
+import type { DocumentStore } from "./document-store.js";
 export interface ScanServiceOptions {
     config: AppConfig;
     logger: Logger;
@@ -35,6 +36,7 @@ export interface ScanServiceOptions {
     chatLabelFor?(chatId: string): Promise<string | undefined>;
     logPath?: string;
     stateDir?: string;
+    documentStore?: DocumentStore;
 }
 export declare class ScanService {
     private readonly options;
@@ -56,6 +58,7 @@ export declare class ScanService {
     handlePolledBatch(messages: IncomingMessage[]): Promise<void>;
     private skipIrrelevantFile;
     private enrichFile;
+    private enrichedFileText;
     private enrichFiles;
     private rememberAttention;
     sendAttentionNotice(message: IncomingMessage, classification: Classification): Promise<boolean>;

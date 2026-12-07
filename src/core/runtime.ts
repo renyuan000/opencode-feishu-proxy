@@ -98,6 +98,7 @@ import { ScopedDocumentCache } from "./document-cache.js";
 import { ScopedDocumentRefs } from "./document-ref-store.js";
 import { JobStore } from "./job-store.js";
 import { ScopedGroupKnowledge, type GroupKnowledge } from "./group-knowledge.js";
+import { DocumentStore } from "./document-store.js";
 import { ScopedMemberProfiles } from "./member-profile.js";
 import { MemberProfileService } from "./member-profile-service.js";
 import { GroupKnowledgeService } from "./group-knowledge-service.js";
@@ -319,6 +320,7 @@ export class ProxyRuntime {
   private readonly filterEnabled: boolean;
   private readonly projectStore: ScopedProjects;
   private readonly chatContext: ScopedChatContext;
+  private readonly documentStore: DocumentStore;
   private readonly evidence: ScopedEvidence;
   private readonly groupContext: ScopedGroupContext;
   private readonly contextService: ContextService;
@@ -434,6 +436,10 @@ export class ProxyRuntime {
       this.logger.child("outbound"),
     );
     this.cursors = new ScopedCursors(this.groupState, this.logger.child("cursor"));
+    this.documentStore = new DocumentStore(
+      (chatId) => join(this.groupState.dirFor(chatId), "documents"),
+      this.logger.child("documents"),
+    );
     this.sessions = new ScopedSessions(this.groupState, this.logger.child("sessions"));
     this.taskLinks = new ScopedTaskLinks(this.groupState, this.logger.child("task-links"));
     this.taskEvents = new ScopedTaskEvents(
@@ -589,6 +595,7 @@ export class ProxyRuntime {
       tasks: this.tasks as unknown as TaskStore,
       groupContext: this.groupContext as unknown as GroupContextStore,
       evidence: this.evidence as unknown as EvidenceStore,
+      documentStore: this.documentStore,
       archiveFor: (chatId) => this.messageArchives.forChat(chatId),
       groupProfileFor: (chatId) => this.groupKnowledge.get(chatId),
       memberProfileFor: (chatId, userId) => this.memberProfiles.forChat(chatId).get(userId),
@@ -1294,6 +1301,7 @@ export class ProxyRuntime {
       logger: this.logger.child("scan"),
       logPath: resolveLogFile(this.config),
       stateDir: this.stateDir,
+      documentStore: this.documentStore,
       relevance: () => this.relevance,
       platform: this.options.platform,
       ownerOpenId: () => this.ownerOpenId(),

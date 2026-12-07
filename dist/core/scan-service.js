@@ -282,11 +282,12 @@ export class ScanService {
         }
         return false;
     }
-    async enrichFile(message, allowNearDuplicate = false) {
+    async enrichFile(message, _allowNearDuplicate = false) {
         const files = (message.attachments ?? []).filter((item) => item.kind === "file" && item.key);
         if (files.length === 0 || !this.options.platform.fetchResource) {
             return message;
         }
+        const documents = [];
         const parts = [];
         for (const file of files.slice(0, 2)) {
             try {
@@ -294,8 +295,21 @@ export class ScanService {
                 if (resource.data.length > 8 * 1024 * 1024)
                     continue;
                 const text = await extractDocumentText(resource.data, resource.mime, file.name);
-                if (text)
+                if (!text)
+                    continue;
+                if (this.options.documentStore) {
+                    const stored = await this.options.documentStore.save(message.chat.id, file.messageId ?? message.messageId, file.name, text);
+                    documents.push({
+                        messageId: stored.messageId,
+                        ...(stored.name ? { name: stored.name } : {}),
+                        path: stored.path,
+                        chars: stored.chars,
+                        text,
+                    });
+                }
+                else {
                     parts.push(`[文件 ${file.name ?? ""}]\n${clip(text, 8000, file.name ?? "文件")}`);
+                }
             }
             catch (error) {
                 this.options.logger.warn("failed to analyze scanned file", {
@@ -304,7 +318,15 @@ export class ScanService {
                 });
             }
         }
+        if (documents.length > 0)
+            return { ...message, documents };
         return parts.length > 0 ? { ...message, text: `${message.text}\n\n${parts.join("\n\n")}` } : message;
+    }
+    enrichedFileText(message) {
+        return (message.documents
+            ?.map((document) => document.text)
+            .filter((text) => Boolean(text))
+            .join("\n") ?? message.text);
     }
     async enrichFiles(messages, allowNearDuplicate = false) {
         return Promise.all(messages.map((message) => this.enrichFile(message, allowNearDuplicate)));
@@ -391,7 +413,7 @@ export class ScanService {
         if (message.sender.id === this.options.ownerOpenId())
             return;
         const enriched = await this.enrichFile(message, true);
-        if (await this.skipIrrelevantFile(message, enriched.text))
+        if (await this.skipIrrelevantFile(message, this.enrichedFileText(enriched)))
             return;
         if (this.isImageOnly(enriched)) {
             await this.rememberImageContext(enriched);
@@ -442,7 +464,7 @@ export class ScanService {
         const enrichedAll = await this.enrichFiles(messages, true);
         const accepted = [];
         for (const message of enrichedAll) {
-            if (await this.skipIrrelevantFile(message, message.text))
+            if (await this.skipIrrelevantFile(message, this.enrichedFileText(message)))
                 continue;
             if (this.isImageOnly(message)) {
                 await this.rememberImageContext(message);

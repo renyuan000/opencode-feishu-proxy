@@ -53,6 +53,7 @@ export declare class ProxyRuntime {
     private readonly filterEnabled;
     private readonly projectStore;
     private readonly chatContext;
+    private readonly documentStore;
     private readonly evidence;
     private readonly groupContext;
     private readonly contextService;

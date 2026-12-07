@@ -64,6 +64,17 @@ This file tracks known open issues that should not be lost during refactors.
 - `groupContext` is still loaded/flushed and `ContextService` still declares it, but it is no longer a fact source.
 - Decide whether to remove the compatibility file path entirely or keep read-only migration.
 
+## P1 Documents / context hygiene
+
+- Extracted document text must not live in `chat-context.json`.
+- New flow: scan extracts the document and writes it under
+  `groups/<chat>/documents/`; chat context keeps only the message/attachment
+  reference.
+- Analysis loads recent document text from the document store and combines it
+  with the workspace project directories.
+- Legacy `chat-context.json` entries may still contain old full document text.
+  A one-time migration/trim is still needed; do not delete raw messages.
+
 ## P1 Multilingual
 
 - Full i18n is not implemented; see `docs/I18N-BACKLOG.md`.

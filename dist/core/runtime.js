@@ -45,6 +45,7 @@ import { ScopedDocumentCache } from "./document-cache.js";
 import { ScopedDocumentRefs } from "./document-ref-store.js";
 import { JobStore } from "./job-store.js";
 import { ScopedGroupKnowledge } from "./group-knowledge.js";
+import { DocumentStore } from "./document-store.js";
 import { ScopedMemberProfiles } from "./member-profile.js";
 import { MemberProfileService } from "./member-profile-service.js";
 import { GroupKnowledgeService } from "./group-knowledge-service.js";
@@ -214,6 +215,7 @@ export class ProxyRuntime {
     filterEnabled;
     projectStore;
     chatContext;
+    documentStore;
     evidence;
     groupContext;
     contextService;
@@ -288,6 +290,7 @@ export class ProxyRuntime {
         this.historyMentions = new ScopedDedup(this.groupState, "history-mentions.json", 90 * 24 * 3600 * 1000, 20_000, this.logger.child("history-mentions"));
         this.outbound = new ScopedDedup(this.groupState, "outbound.json", 7 * 24 * 3600 * 1000, 50_000, this.logger.child("outbound"));
         this.cursors = new ScopedCursors(this.groupState, this.logger.child("cursor"));
+        this.documentStore = new DocumentStore((chatId) => join(this.groupState.dirFor(chatId), "documents"), this.logger.child("documents"));
         this.sessions = new ScopedSessions(this.groupState, this.logger.child("sessions"));
         this.taskLinks = new ScopedTaskLinks(this.groupState, this.logger.child("task-links"));
         this.taskEvents = new ScopedTaskEvents(this.groupState, this.logger.child("task-events"), (chatId) => this.taskLinks.database(chatId));
@@ -399,6 +402,7 @@ export class ProxyRuntime {
             tasks: this.tasks,
             groupContext: this.groupContext,
             evidence: this.evidence,
+            documentStore: this.documentStore,
             archiveFor: (chatId) => this.messageArchives.forChat(chatId),
             groupProfileFor: (chatId) => this.groupKnowledge.get(chatId),
             memberProfileFor: (chatId, userId) => this.memberProfiles.forChat(chatId).get(userId),
@@ -1054,6 +1058,7 @@ export class ProxyRuntime {
             logger: this.logger.child("scan"),
             logPath: resolveLogFile(this.config),
             stateDir: this.stateDir,
+            documentStore: this.documentStore,
             relevance: () => this.relevance,
             platform: this.options.platform,
             ownerOpenId: () => this.ownerOpenId(),

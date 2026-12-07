@@ -11,6 +11,7 @@ import type { Classification, IncomingMessage, NotificationView } from "./types.
 import { formatLocalTime, readJsonFile, toErrorMessage, truncate, writeJsonAtomic } from "./util.js";
 import { describeFilterFailure, type FilterFailure } from "./filter-error.js";
 import { OwnerDigestService } from "./owner-digest-service.js";
+import type { DocumentStore } from "./document-store.js";
 
 
 export interface ScanServiceOptions {
@@ -39,6 +40,7 @@ export interface ScanServiceOptions {
   chatLabelFor?(chatId: string): Promise<string | undefined>;
   logPath?: string;
   stateDir?: string;
+  documentStore?: DocumentStore;
 }
 
 interface FailedFilterBatch {
@@ -323,7 +325,7 @@ export class ScanService {
 
   private async enrichFile(
     message: IncomingMessage,
-    allowNearDuplicate = false,
+    _allowNearDuplicate = false,
   ): Promise<IncomingMessage> {
     const files = (message.attachments ?? []).filter(
       (item) => item.kind === "file" && item.key,
@@ -331,6 +333,7 @@ export class ScanService {
     if (files.length === 0 || !this.options.platform.fetchResource) {
       return message;
     }
+    const documents: NonNullable<IncomingMessage["documents"]> = [];
     const parts: string[] = [];
     for (const file of files.slice(0, 2)) {
       try {
@@ -341,7 +344,24 @@ export class ScanService {
         );
         if (resource.data.length > 8 * 1024 * 1024) continue;
         const text = await extractDocumentText(resource.data, resource.mime, file.name);
-        if (text) parts.push(`[文件 ${file.name ?? ""}]\n${clip(text, 8000, file.name ?? "文件")}`);
+        if (!text) continue;
+        if (this.options.documentStore) {
+          const stored = await this.options.documentStore.save(
+            message.chat.id,
+            file.messageId ?? message.messageId,
+            file.name,
+            text,
+          );
+          documents.push({
+            messageId: stored.messageId,
+            ...(stored.name ? { name: stored.name } : {}),
+            path: stored.path,
+            chars: stored.chars,
+            text,
+          });
+        } else {
+          parts.push(`[文件 ${file.name ?? ""}]\n${clip(text, 8000, file.name ?? "文件")}`);
+        }
       } catch (error) {
         this.options.logger.warn("failed to analyze scanned file", {
           messageId: message.messageId,
@@ -349,7 +369,17 @@ export class ScanService {
         });
       }
     }
+    if (documents.length > 0) return { ...message, documents };
     return parts.length > 0 ? { ...message, text: `${message.text}\n\n${parts.join("\n\n")}` } : message;
+  }
+
+  private enrichedFileText(message: IncomingMessage): string {
+    return (
+      message.documents
+        ?.map((document) => document.text)
+        .filter((text): text is string => Boolean(text))
+        .join("\n") ?? message.text
+    );
   }
 
   private async enrichFiles(
@@ -443,7 +473,7 @@ export class ScanService {
   async handleGroupScan(message: IncomingMessage, signal: AbortSignal): Promise<void> {
     if (message.sender.id === this.options.ownerOpenId()) return;
     const enriched = await this.enrichFile(message, true);
-    if (await this.skipIrrelevantFile(message, enriched.text)) return;
+    if (await this.skipIrrelevantFile(message, this.enrichedFileText(enriched))) return;
     if (this.isImageOnly(enriched)) {
       await this.rememberImageContext(enriched);
       await this.options.markProcessed(message);
@@ -499,7 +529,7 @@ export class ScanService {
     const enrichedAll = await this.enrichFiles(messages, true);
     const accepted: IncomingMessage[] = [];
     for (const message of enrichedAll) {
-      if (await this.skipIrrelevantFile(message, message.text)) continue;
+      if (await this.skipIrrelevantFile(message, this.enrichedFileText(message))) continue;
       if (this.isImageOnly(message)) {
         await this.rememberImageContext(message);
         await this.options.markProcessed(message);
