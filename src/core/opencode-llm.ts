@@ -48,8 +48,11 @@ export class OpenCodeLlmClient implements LlmClient {
     const model = this.options.model ?? (await this.resolveModel());
     const modelLabel = model ? `${model.providerID}/${model.modelID}` : "opencode/default";
     const modelToken = model ? `${model.providerID}-${model.modelID}` : "default";
-    const registryKey = persistentKey ? `filter:${modelToken}:${persistentKey}` : undefined;
-    const title = `${this.options.titlePrefix}:filter:${modelToken}:${persistentKey ?? Date.now()}`;
+    const agentToken = this.options.agent ?? "default";
+    const registryKey = persistentKey
+      ? `filter:${agentToken}:${modelToken}:${persistentKey}`
+      : undefined;
+    const title = `${this.options.titlePrefix}:filter:${agentToken}:${modelToken}:${persistentKey ?? Date.now()}`;
     const timeoutMs = this.options.timeoutMs ?? 60_000;
     const controller = new AbortController();
     const timer = setTimeout(() => {

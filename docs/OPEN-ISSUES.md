@@ -40,7 +40,10 @@ This file tracks known open issues that should not be lost during refactors.
 
 - Filter sessions must not use the `compaction` agent; that agent is a
   summarizer and can return a context summary instead of classification JSON.
-- Filter now uses the default agent with `system` override and `tools:{}`.
+- Filter now uses the built-in `explore` agent with `system` override and
+  `tools:{}`; this avoids the default agent's ~40k context and the summarizer's
+  wrong output mode. Filter session keys include the agent name, so changing
+  the agent cannot reuse an old contaminated session.
 - The `compaction` agent remains for summary/core jobs only.
 - Messages whose only mentions are other members are hard-suppressed for
   `ownerAction`/`ownerAttention`; they can still be context for a later
