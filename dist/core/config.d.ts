@@ -637,6 +637,9 @@ export declare const AppConfigSchema: z.ZodObject<{
         maxMessagesPerBatch: z.ZodDefault<z.ZodNumber>;
         maxCharsPerMessage: z.ZodDefault<z.ZodNumber>;
         timeoutMs: z.ZodDefault<z.ZodNumber>;
+        primaryTimeoutMs: z.ZodOptional<z.ZodNumber>;
+        primaryCooldownMs: z.ZodOptional<z.ZodNumber>;
+        primaryBlockAfter: z.ZodOptional<z.ZodNumber>;
         minTaskConfidence: z.ZodDefault<z.ZodNumber>;
         minReviewConfidence: z.ZodDefault<z.ZodNumber>;
         profile: z.ZodDefault<z.ZodObject<{
@@ -683,6 +686,9 @@ export declare const AppConfigSchema: z.ZodObject<{
         baseUrl?: string | undefined;
         apiKey?: string | undefined;
         apiKeyFile?: string | undefined;
+        primaryTimeoutMs?: number | undefined;
+        primaryCooldownMs?: number | undefined;
+        primaryBlockAfter?: number | undefined;
     }, {
         mode?: "opencode" | "external" | undefined;
         enabled?: boolean | undefined;
@@ -695,6 +701,9 @@ export declare const AppConfigSchema: z.ZodObject<{
         maxMessagesPerBatch?: number | undefined;
         maxCharsPerMessage?: number | undefined;
         timeoutMs?: number | undefined;
+        primaryTimeoutMs?: number | undefined;
+        primaryCooldownMs?: number | undefined;
+        primaryBlockAfter?: number | undefined;
         minTaskConfidence?: number | undefined;
         minReviewConfidence?: number | undefined;
         profile?: {
@@ -1306,6 +1315,9 @@ export declare const AppConfigSchema: z.ZodObject<{
         baseUrl?: string | undefined;
         apiKey?: string | undefined;
         apiKeyFile?: string | undefined;
+        primaryTimeoutMs?: number | undefined;
+        primaryCooldownMs?: number | undefined;
+        primaryBlockAfter?: number | undefined;
     };
     project: {
         mode: "auto" | "explicit";
@@ -1690,6 +1702,9 @@ export declare const AppConfigSchema: z.ZodObject<{
         maxMessagesPerBatch?: number | undefined;
         maxCharsPerMessage?: number | undefined;
         timeoutMs?: number | undefined;
+        primaryTimeoutMs?: number | undefined;
+        primaryCooldownMs?: number | undefined;
+        primaryBlockAfter?: number | undefined;
         minTaskConfidence?: number | undefined;
         minReviewConfidence?: number | undefined;
         profile?: {
