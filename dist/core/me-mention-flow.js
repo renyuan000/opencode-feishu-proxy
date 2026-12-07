@@ -51,8 +51,14 @@ export class MeMentionFlow {
             }
         }
         const style = detectReplyStyle(enriched, this.options.config.reply);
-        const depth = detectReplyDepth(enriched, this.options.config.reply);
-        const decision = await this.options.replyService.shouldReplyToMention(enriched, classification);
+        const hasAttachments = (enriched.attachments?.length ?? 0) > 0;
+        const depth = hasAttachments
+            ? "detail"
+            : detectReplyDepth(enriched, this.options.config.reply);
+        let decision = await this.options.replyService.shouldReplyToMention(enriched, classification);
+        if (!decision.reply && hasAttachments) {
+            decision = { reply: true, reason: "owner mention with attachment" };
+        }
         if (!decision.reply) {
             this.options.logger.info("mention skipped by reply necessity", {
                 messageId: message.messageId,

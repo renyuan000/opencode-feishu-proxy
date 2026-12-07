@@ -36,6 +36,13 @@ This file tracks known open issues that should not be lost during refactors.
   - clean up legacy one-off `atme:filter:<timestamp>` sessions
   - avoid concurrent free-provider calls with member/summary jobs
 
+### Owner direct mentions with attachments
+
+- A direct owner mention that contains an image/file must not be skipped just
+  because classification says `fyi`.
+- `MeMentionFlow` now forces a detailed reply for owner mentions with
+  attachments, even when the reply-necessity check declines.
+
 ### Filter agent and @other suppression
 
 - Filter sessions must not use the `compaction` agent; that agent is a
