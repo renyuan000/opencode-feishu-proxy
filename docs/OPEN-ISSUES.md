@@ -82,8 +82,8 @@ This file tracks known open issues that should not be lost during refactors.
 - Current state: classify-one and polling read up to 50 prior messages; the
   filter selects up to 12 short messages (~1200 chars) by structural links
   (reply/quote/thread), recency, then lexical continuity, and keeps original
-  chronological order. The payload carries `reply_to`, `thread_id`, mention
-  roles and `addressed_to_other`.
+  chronological order. The payload carries `message_id`, `context_role`,
+  `reply_to`, `thread_id`, mention roles and `addressed_to_other`.
 - Persistent filter sessions keep the session/model cache stable but clear all
   messages between calls. Recent continuity comes from the explicit history
   selection, not from duplicating prior filter prompts inside the session.

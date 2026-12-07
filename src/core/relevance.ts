@@ -24,6 +24,7 @@ export interface HistoryMessage {
   addressedToOther?: boolean;
   replyToMessageId?: string;
   threadId?: string;
+  contextRole?: "reply" | "thread" | "recent" | "keyword";
 }
 
 export interface LlmMessage {
@@ -555,9 +556,20 @@ export function selectHistory(
   for (const message of current) {
     for (const term of termsOf(message.text)) currentTerms.add(term);
   }
-  const selected = new Set<number>();
-  const add = (index: number): void => {
-    if (selected.size < maxMessages) selected.add(index);
+  const selected = new Map<number, NonNullable<HistoryMessage["contextRole"]>>();
+  const rank: Record<NonNullable<HistoryMessage["contextRole"]>, number> = {
+    reply: 0,
+    thread: 1,
+    recent: 2,
+    keyword: 3,
+  };
+  const add = (index: number, role: NonNullable<HistoryMessage["contextRole"]>): void => {
+    const existing = selected.get(index);
+    if (!existing) {
+      if (selected.size < maxMessages) selected.set(index, role);
+      return;
+    }
+    if (rank[role] < rank[existing]) selected.set(index, role);
   };
   const indexById = new Map<string, number>();
   const byId = new Map<string, HistoryMessage>();
@@ -574,7 +586,7 @@ export function selectHistory(
       seen.add(cursor);
       const index = indexById.get(cursor);
       if (index === undefined) break;
-      add(index);
+      add(index, "reply");
       cursor = byId.get(cursor)?.replyToMessageId;
     }
   };
@@ -583,15 +595,16 @@ export function selectHistory(
     const message = history[index]!;
     if (
       (message.messageId && currentReplyIds.has(message.messageId)) ||
-      (message.replyToMessageId && currentIds.has(message.replyToMessageId)) ||
-      (message.threadId && currentThreads.has(message.threadId))
+      (message.replyToMessageId && currentIds.has(message.replyToMessageId))
     ) {
-      add(index);
+      add(index, "reply");
       addReplyChain(message.replyToMessageId);
+    } else if (message.threadId && currentThreads.has(message.threadId)) {
+      add(index, "thread");
     }
   }
   for (let index = history.length - 1; index >= Math.max(0, history.length - 6); index -= 1) {
-    add(index);
+    add(index, "recent");
   }
   const scored = history
     .map((message, index) => {
@@ -603,18 +616,19 @@ export function selectHistory(
     })
     .filter((item) => item.score > 0 && !selected.has(item.index))
     .sort((a, b) => b.score - a.score || b.index - a.index);
-  for (const item of scored) add(item.index);
+  for (const item of scored) add(item.index, "keyword");
   for (let index = history.length - 1; index >= 0 && selected.size < maxMessages; index -= 1) {
-    add(index);
+    add(index, "recent");
   }
-  const ordered = [...selected].sort((a, b) => a - b);
+  const ordered = [...selected.keys()].sort((a, b) => a - b);
   const result: HistoryMessage[] = [];
   let chars = 0;
   for (let cursor = ordered.length - 1; cursor >= 0; cursor -= 1) {
-    const message = history[ordered[cursor]!]!;
+    const index = ordered[cursor]!;
+    const message = history[index]!;
     const size = Math.min(message.text.length, 160);
     if (result.length > 0 && chars + size > maxChars) continue;
-    result.unshift(message);
+    result.unshift({ ...message, contextRole: selected.get(index) });
     chars += size;
   }
   return result;
@@ -678,7 +692,7 @@ function buildPrompt(
     "不要把“用户不是项目负责人”当作无关理由。",
     "关键词命中是强信号之一，不是唯一依据：没命中也可能相关，命中也可能只是转发、反讽或别人的话题。",
     "必须结合 group_direction、owner_direction、owner_keywords、own_projects、excluded_projects、group_terms、group_responsibility、member_profiles、recent_history 和语义综合判断。",
-    "recent_history 是相关性与时间混合后的上下文；reply/quote/thread、同一事项的连续讨论、关键词和项目连续性优先于单纯时间相邻。",
+    "recent_history 是相关性与时间混合后的上下文；context_role=reply/thread 是强关联，recent 是最近上下文，keyword 只是弱关联；不能把 keyword 关系当成事实链。",
     "@别人是 ownerAction 的强负信号，但对整个上下文块的相关性只是弱负信号；如果同一块里后续 no-@ 补充明确指向 owner 或本群职责，不能仅因前面 @别人 就判无关。",
     "只能引用当前消息和 recent_history 中实际出现的 message_id；引用链缺失时明确说无法确认，不要编造上一轮结论或历史消息。",
     "额外输出 ownership：ours（明确属于 own_projects/owner_direction 的代码或职责）、external（平台/管理平台/其他系统）、unclear（证据不足）。关键词和产品名不能单独决定 ownership。",
@@ -733,9 +747,11 @@ function buildPrompt(
     group_terms: projectContext.terms ?? {},
     group_responsibility: projectContext.responsibility ?? null,
     recent_history: selectHistory(history, messages).map((message) => ({
+      ...(message.messageId ? { message_id: message.messageId } : {}),
       sender: message.sender,
       time: new Date(message.time).toISOString(),
       text: truncate(message.text, Math.min(maxChars, 160)),
+      ...(message.contextRole ? { context_role: message.contextRole } : {}),
       ...(message.mentionMe ? { is_mention_me: true } : {}),
       ...(message.mentionBot ? { is_mention_bot: true } : {}),
       ...(message.addressedToOther ? { addressed_to_other: true } : {}),

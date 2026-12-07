@@ -10,6 +10,7 @@ export interface HistoryMessage {
     addressedToOther?: boolean;
     replyToMessageId?: string;
     threadId?: string;
+    contextRole?: "reply" | "thread" | "recent" | "keyword";
 }
 export interface LlmMessage {
     role: "system" | "user";
