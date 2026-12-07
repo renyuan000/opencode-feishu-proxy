@@ -550,6 +550,26 @@ export function selectHistory(
   const add = (index: number): void => {
     if (selected.size < maxMessages) selected.add(index);
   };
+  const indexById = new Map<string, number>();
+  const byId = new Map<string, HistoryMessage>();
+  for (let index = 0; index < history.length; index += 1) {
+    const message = history[index]!;
+    if (!message.messageId) continue;
+    indexById.set(message.messageId, index);
+    byId.set(message.messageId, message);
+  }
+  const addReplyChain = (messageId: string | undefined): void => {
+    const seen = new Set<string>();
+    let cursor = messageId;
+    while (cursor && !seen.has(cursor)) {
+      seen.add(cursor);
+      const index = indexById.get(cursor);
+      if (index === undefined) break;
+      add(index);
+      cursor = byId.get(cursor)?.replyToMessageId;
+    }
+  };
+  for (const message of current) addReplyChain(message.replyToMessageId);
   for (let index = 0; index < history.length; index += 1) {
     const message = history[index]!;
     if (
@@ -558,6 +578,7 @@ export function selectHistory(
       (message.threadId && currentThreads.has(message.threadId))
     ) {
       add(index);
+      addReplyChain(message.replyToMessageId);
     }
   }
   for (let index = history.length - 1; index >= Math.max(0, history.length - 6); index -= 1) {
@@ -650,6 +671,7 @@ function buildPrompt(
     "必须结合 group_direction、owner_direction、owner_keywords、own_projects、excluded_projects、group_terms、group_responsibility、member_profiles、recent_history 和语义综合判断。",
     "recent_history 是相关性与时间混合后的上下文；reply/quote/thread、同一事项的连续讨论、关键词和项目连续性优先于单纯时间相邻。",
     "@别人是 ownerAction 的强负信号，但对整个上下文块的相关性只是弱负信号；如果同一块里后续 no-@ 补充明确指向 owner 或本群职责，不能仅因前面 @别人 就判无关。",
+    "只能引用当前消息和 recent_history 中实际出现的 message_id；引用链缺失时明确说无法确认，不要编造上一轮结论或历史消息。",
     "额外输出 ownership：ours（明确属于 own_projects/owner_direction 的代码或职责）、external（平台/管理平台/其他系统）、unclear（证据不足）。关键词和产品名不能单独决定 ownership。",
     "结合 group_responsibility 和 recent_history 判断；如果消息只是 @ 别人、且没有指向用户或本群职责的任务/问题/影响，判 relevant=false。",
     "不要仅因为消息出现在项目群、或泛泛提到“更新/进度”，就判为用户相关。",
