@@ -159,7 +159,12 @@ async function installAgents(): Promise<void> {
   const source = join(dirname(fileURLToPath(import.meta.url)), "..", ".opencode", "agents");
   const target = join(homedir(), ".config", "opencode", "agents");
   await mkdir(target, { recursive: true });
-  for (const name of ["atme-analyst.md", "atme-executor.md", "atme-reviewer.md"]) {
+  for (const name of [
+    "atme-filter.md",
+    "atme-analyst.md",
+    "atme-executor.md",
+    "atme-reviewer.md",
+  ]) {
     await copyFile(join(source, name), join(target, name));
   }
   process.stdout.write(`agents installed to ${target}\n`);
