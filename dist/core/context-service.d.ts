@@ -70,6 +70,7 @@ export interface AnalysisContext {
     sourceMessages: string[];
     supplements: string[];
     recentContext: string[];
+    documents: string[];
     pinned: string[];
     memory: string[];
     openTasks: string[];

@@ -5102,7 +5102,7 @@ function createFilterClient(
       model: { providerID: string; modelID: string } | undefined,
       timeoutMs: number,
       scope: string,
-      persistent = false,
+      persistent = true,
     ): LlmClient =>
       new OpenCodeLlmClient({
         bridge: options.bridge,
@@ -5134,7 +5134,7 @@ function createFilterClient(
         ) === index,
     );
     if (unique.length === 0) {
-      return makeClient(undefined, config.filter.timeoutMs, "filter");
+      return makeClient(undefined, config.filter.timeoutMs, "filter", false);
     }
     logger.info("filter model chain", {
       models: unique.map((model) => `${model.providerID}/${model.modelID}`),

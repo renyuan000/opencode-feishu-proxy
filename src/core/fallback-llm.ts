@@ -30,19 +30,24 @@ export class FallbackLlmClient implements LlmClient {
     this.label = options.label ?? "filter";
   }
 
-  private async withTimeout<T>(
-    promise: Promise<T>,
+  private async runWithTimeout<T>(
+    factory: (signal: AbortSignal) => Promise<T>,
     timeoutMs: number,
     label: string,
+    parentSignal?: AbortSignal,
   ): Promise<T> {
+    const controller = new AbortController();
+    const onAbort = (): void => controller.abort(parentSignal?.reason);
+    parentSignal?.addEventListener("abort", onAbort, { once: true });
     let timer: NodeJS.Timeout | undefined;
     try {
       return await Promise.race([
-        promise,
+        factory(controller.signal),
         new Promise<T>((_, reject) => {
           timer = setTimeout(() => {
             const error = new Error(`${label} timed out after ${timeoutMs}ms`);
             Object.assign(error, { kind: "model_timeout", timeoutMs });
+            controller.abort(error);
             reject(error);
           }, timeoutMs);
           timer.unref?.();
@@ -50,6 +55,7 @@ export class FallbackLlmClient implements LlmClient {
       ]);
     } finally {
       if (timer) clearTimeout(timer);
+      parentSignal?.removeEventListener("abort", onAbort);
     }
   }
 
@@ -61,10 +67,11 @@ export class FallbackLlmClient implements LlmClient {
     const now = Date.now();
     if (this.failures < this.blockAfter || now >= this.blockedUntil) {
       try {
-        const completion = await this.withTimeout(
-          this.options.primary.complete(messages, signal, options),
+        const completion = await this.runWithTimeout(
+          (attemptSignal) => this.options.primary.complete(messages, attemptSignal, options),
           this.primaryTimeoutMs,
           `${this.label} primary`,
+          signal,
         );
         this.failures = 0;
         this.blockedUntil = 0;
@@ -81,10 +88,11 @@ export class FallbackLlmClient implements LlmClient {
         });
       }
     }
-    return this.withTimeout(
-      this.options.fallback.complete(messages, signal, options),
+    return this.runWithTimeout(
+      (attemptSignal) => this.options.fallback.complete(messages, attemptSignal, options),
       this.fallbackTimeoutMs,
       `${this.label} fallback`,
+      signal,
     );
   }
 }

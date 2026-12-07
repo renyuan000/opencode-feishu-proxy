@@ -49,6 +49,34 @@ test("falls back after the primary fails and skips it during cooldown", async ()
   assert.equal(fallbackCalls, 3);
 });
 
+test("primary timeout aborts the in-flight request before falling back", async () => {
+  let aborted = false;
+  const primary: LlmClient = {
+    complete(_messages, signal) {
+      return new Promise((_resolve, reject) => {
+        signal?.addEventListener("abort", () => {
+          aborted = true;
+          reject(signal.reason);
+        });
+      });
+    },
+  };
+  const fallback: LlmClient = {
+    async complete() {
+      return completion;
+    },
+  };
+  const client = new FallbackLlmClient({
+    primary,
+    fallback,
+    logger: logger as never,
+    primaryTimeoutMs: 10,
+    fallbackTimeoutMs: 100,
+  });
+  assert.equal((await client.complete([])).text, "ok");
+  assert.equal(aborted, true);
+});
+
 test("primary success resets the failure counter", async () => {
   let primaryCalls = 0;
   let fallbackCalls = 0;

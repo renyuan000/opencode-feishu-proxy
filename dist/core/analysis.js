@@ -16,10 +16,21 @@ export function parseAnalysis(raw, task, fallbackRepo) {
     const repos = Array.isArray(parsed?.repos)
         ? parsed.repos.filter((repo) => typeof repo === "string")
         : [];
+    const deliverable = parsed?.deliverable === "report" ||
+        parsed?.deliverable === "code" ||
+        parsed?.deliverable === "config" ||
+        parsed?.deliverable === "ops" ||
+        parsed?.deliverable === "unknown"
+        ? parsed.deliverable
+        : undefined;
     const result = {
         taskId: task.id,
         version: 1,
         needsInfo: Boolean(parsed?.needs_info),
+        ...(deliverable ? { deliverable } : {}),
+        ...(typeof parsed?.report === "string" && parsed.report.trim()
+            ? { report: parsed.report.trim() }
+            : {}),
         goal: typeof parsed?.goal === "string" ? parsed.goal : task.title,
         scope: stringArray(parsed?.scope),
         outOfScope: stringArray(parsed?.out_of_scope),

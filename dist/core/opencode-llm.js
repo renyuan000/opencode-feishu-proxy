@@ -31,6 +31,7 @@ export class OpenCodeLlmClient {
         signal?.addEventListener("abort", onAbort, { once: true });
         let sessionId;
         let createdSession = false;
+        let timedOut = false;
         try {
             if (persistentKey)
                 sessionId = this.persistentSessions.get(persistentKey);
@@ -114,8 +115,12 @@ export class OpenCodeLlmClient {
         }
         catch (error) {
             const wrapped = new Error(`filter ${modelLabel}: ${toErrorMessage(error)}`);
+            const kind = error?.kind ??
+                signal?.reason?.kind ??
+                "model_error";
+            timedOut = kind === "model_timeout";
             Object.assign(wrapped, {
-                kind: error?.kind ?? "model_error",
+                kind,
                 model: modelLabel,
                 timeoutMs: error?.timeoutMs,
             });
@@ -128,6 +133,15 @@ export class OpenCodeLlmClient {
                 const activeSessionId = sessionId;
                 if (persistentKey) {
                     await this.clearFilterSession(activeSessionId).catch(async (error) => {
+                        if (timedOut) {
+                            this.logger.info("keeping timed-out filter session for recovery", {
+                                sessionId: activeSessionId,
+                                sessionKey: persistentKey,
+                                createdSession,
+                                error: toErrorMessage(error),
+                            });
+                            return;
+                        }
                         this.persistentSessions.delete(persistentKey);
                         if (registryKey)
                             this.options.sessionStore?.delete(registryKey);

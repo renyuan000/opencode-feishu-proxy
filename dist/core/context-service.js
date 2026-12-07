@@ -439,11 +439,28 @@ export class ContextService {
         const archivedRecent = archive && config.context.enabled && config.context.includeInAnalysis
             ? archive.recent(task.chatId, 60)
             : [];
+        const contextRecent = chatContext.recent(chatKey, 60);
         const recent = config.context.enabled && config.context.includeInAnalysis
             ? archivedRecent.length > 0
                 ? archivedRecent
-                : chatContext.recent(chatKey, 60)
+                : contextRecent
             : [];
+        const documentSources = new Map();
+        for (const item of [...recent, ...contextRecent]) {
+            const hasFile = (item.attachments ?? []).some((attachment) => attachment.kind === "file");
+            if (!hasFile && !/^\[文件/u.test(item.text.trim()))
+                continue;
+            const text = item.text.trim();
+            if (text.length < 200)
+                continue;
+            const existing = documentSources.get(item.messageId);
+            if (!existing || existing.text.length < text.length) {
+                documentSources.set(item.messageId, {
+                    text,
+                    ...(item.senderName ? { sender: item.senderName } : {}),
+                });
+            }
+        }
         const replyChain = archive && task.messageIds[0]
             ? archive.replyChain(task.chatId, task.messageIds[0], 5)
             : [];
@@ -475,6 +492,9 @@ export class ContextService {
                 .map((attachment) => attachment.name ?? "未命名文件");
             return `${item.senderName ?? item.senderId}: ${truncateMiddle(item.text, 300)}${files.length > 0 ? ` [附件：${files.join("、")}]` : ""}`;
         });
+        const documents = [...documentSources.values()]
+            .slice(-2)
+            .map((item) => `${item.sender ? `${item.sender}: ` : ""}${truncate(item.text, 8_000)}`);
         const pinned = records.filter((record) => record.pinned).map(format);
         const memoryItems = records.filter((record) => !record.pinned).map(format);
         const openTasks = (await tasks.list())
@@ -491,6 +511,7 @@ export class ContextService {
             sourceMessages,
             supplements,
             recentContext,
+            documents,
             pinned,
             memory: memoryItems,
             openTasks,
@@ -504,6 +525,7 @@ export class ContextService {
                 ...sourceMessages,
                 ...supplements,
                 ...recentContext,
+                ...documents,
                 ...pinned,
                 ...memoryItems,
                 ...openTasks,

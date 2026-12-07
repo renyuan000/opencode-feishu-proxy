@@ -3,6 +3,11 @@
 Status: **native multilingual is not implemented yet**. This file records the
 known hardcoded-language debt so it can be removed systematically.
 
+> TODO (recorded 2026-12-07): minimal i18n skeleton is intentionally deferred.
+> Planned boundary: `app.locale`, `zh-CN`/`en` catalogs, user-facing cards and
+> commands first, prompts externalized afterward. Keep Chinese test fixtures;
+> they simulate real Feishu input.
+
 ## Current state
 
 - Many user-visible strings are hardcoded Chinese.

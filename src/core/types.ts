@@ -207,6 +207,8 @@ export interface TaskAnalysis {
   taskId: string;
   version: number;
   needsInfo: boolean;
+  deliverable?: "report" | "code" | "config" | "ops" | "unknown";
+  report?: string;
   goal: string;
   scope: string[];
   outOfScope: string[];

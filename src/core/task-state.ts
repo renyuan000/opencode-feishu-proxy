@@ -2,7 +2,7 @@ import type { TaskState } from "./types.js";
 
 const transitions: Record<TaskState, readonly TaskState[]> = {
   candidate: ["analyzing", "rejected", "canceled"],
-  analyzing: ["needs_info", "awaiting_approval", "failed", "canceled", "candidate"],
+  analyzing: ["needs_info", "awaiting_approval", "done", "failed", "canceled", "candidate"],
   needs_info: ["analyzing", "canceled", "rejected"],
   awaiting_approval: ["approved", "rejected", "expired", "canceled", "done"],
   approved: ["executing", "canceled", "failed"],

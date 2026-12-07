@@ -4529,7 +4529,7 @@ function createFilterClient(options, logger, sessions) {
     const { config, secrets } = options.loaded;
     if (config.filter.mode === "opencode") {
         const directory = config.project.worktree ?? config.repos[0]?.path ?? process.cwd();
-        const makeClient = (model, timeoutMs, scope, persistent = false) => new OpenCodeLlmClient({
+        const makeClient = (model, timeoutMs, scope, persistent = true) => new OpenCodeLlmClient({
             bridge: options.bridge,
             directory,
             titlePrefix: config.opencode.sessionTitlePrefix,
@@ -4550,7 +4550,7 @@ function createFilterClient(options, logger, sessions) {
         ].filter((model) => Boolean(model?.providerID && model.modelID));
         const unique = models.filter((model, index, all) => all.findIndex((item) => item.providerID === model.providerID && item.modelID === model.modelID) === index);
         if (unique.length === 0) {
-            return makeClient(undefined, config.filter.timeoutMs, "filter");
+            return makeClient(undefined, config.filter.timeoutMs, "filter", false);
         }
         logger.info("filter model chain", {
             models: unique.map((model) => `${model.providerID}/${model.modelID}`),

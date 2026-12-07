@@ -83,6 +83,7 @@ export declare class TaskService {
         ownerDirect?: boolean;
     }): Promise<TaskRecord | undefined>;
     private notifyLongAnalysis;
+    private formatReport;
     private notifyTaskAction;
     private rememberTaskOutcome;
     private buildAnalysis;

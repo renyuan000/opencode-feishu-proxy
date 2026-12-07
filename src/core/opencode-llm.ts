@@ -60,6 +60,7 @@ export class OpenCodeLlmClient implements LlmClient {
     signal?.addEventListener("abort", onAbort, { once: true });
     let sessionId: string | undefined;
     let createdSession = false;
+    let timedOut = false;
     try {
       if (persistentKey) sessionId = this.persistentSessions.get(persistentKey);
       if (!sessionId && registryKey) {
@@ -141,8 +142,13 @@ export class OpenCodeLlmClient implements LlmClient {
       };
     } catch (error) {
       const wrapped = new Error(`filter ${modelLabel}: ${toErrorMessage(error)}`);
+      const kind =
+        (error as { kind?: unknown })?.kind ??
+        (signal?.reason as { kind?: unknown } | undefined)?.kind ??
+        "model_error";
+      timedOut = kind === "model_timeout";
       Object.assign(wrapped, {
-        kind: (error as { kind?: unknown })?.kind ?? "model_error",
+        kind,
         model: modelLabel,
         timeoutMs: (error as { timeoutMs?: unknown })?.timeoutMs,
       });
@@ -154,6 +160,15 @@ export class OpenCodeLlmClient implements LlmClient {
         const activeSessionId = sessionId;
         if (persistentKey) {
           await this.clearFilterSession(activeSessionId).catch(async (error) => {
+            if (timedOut) {
+              this.logger.info("keeping timed-out filter session for recovery", {
+                sessionId: activeSessionId,
+                sessionKey: persistentKey,
+                createdSession,
+                error: toErrorMessage(error),
+              });
+              return;
+            }
             this.persistentSessions.delete(persistentKey);
             if (registryKey) this.options.sessionStore?.delete(registryKey);
             this.logger.warn("failed to clear persistent filter session", {

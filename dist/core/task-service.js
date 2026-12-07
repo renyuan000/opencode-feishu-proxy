@@ -42,13 +42,17 @@ export class TaskService {
                 : undefined);
             verification = await this.verifyAnalysis(task, analysis, controller.signal);
             analysis.verification = verification;
-            if (verification.drift === "major") {
+            const isReport = analysis.deliverable === "report" || Boolean(analysis.report?.trim());
+            if (isReport) {
+                analysis.needsInfo = false;
+            }
+            else if (verification.drift === "major") {
                 analysis.needsInfo = true;
                 analysis.openQuestions = [
                     ...new Set([...analysis.openQuestions, ...verification.reasons]),
                 ];
             }
-            if ((task.actionability ?? "task") === "task") {
+            if (!isReport && (task.actionability ?? "task") === "task") {
                 const missing = [];
                 if (analysis.scope.length === 0)
                     missing.push("缺少任务范围");
@@ -120,6 +124,31 @@ export class TaskService {
             current.lastAnalyzedAt = Date.now();
             current.updatedAt = Date.now();
             await this.options.tasks.save(current);
+            return;
+        }
+        if (analysis.deliverable === "report" || analysis.report?.trim()) {
+            task.state = "done";
+            task.lastAnalyzedAt = Date.now();
+            task.updatedAt = Date.now();
+            await this.options.tasks.save(task);
+            if (run)
+                await this.options.finishTaskRun?.(run.id, task.chatId, "done");
+            await this.options.audit.append({
+                actor: { system: true },
+                action: "analysis_reported",
+                taskId: task.id,
+                details: { deliverable: "report" },
+            });
+            await this.options.publishTaskEvent?.({
+                chatId: task.chatId,
+                taskId: task.id,
+                type: "analysis.completed",
+                payload: { needsInfo: false, deliverable: "report" },
+            });
+            await this.options.sendToApprover(`分析报告：${task.title}
+任务ID：${task.id}
+
+${truncate(this.formatReport(analysis), 3800)}`);
             return;
         }
         task.state = analysis.needsInfo ? "needs_info" : "awaiting_approval";
@@ -460,7 +489,26 @@ export class TaskService {
         return task;
     }
     async notifyLongAnalysis(task) {
-        await this.options.sendToApprover(`任务分析已超过 2 分钟，仍在进行：${task.title}\n任务ID：${task.id}\n完成后会继续发送审批卡。`);
+        await this.options.sendToApprover(`任务分析耗时较长，仍在进行：${task.title}\n任务ID：${task.id}\n完成后会发送结果。`);
+    }
+    formatReport(analysis) {
+        if (analysis.report?.trim())
+            return analysis.report.trim();
+        const sections = [];
+        sections.push(`目标：${analysis.goal}`);
+        if (analysis.scope.length > 0)
+            sections.push(`范围：\n${analysis.scope.map((item) => `- ${item}`).join("\n")}`);
+        if (analysis.checked?.length)
+            sections.push(`已核实：\n${analysis.checked.map((item) => `- ${item}`).join("\n")}`);
+        if (analysis.risks.length > 0)
+            sections.push(`风险/缺口：\n${analysis.risks.map((item) => `- ${item}`).join("\n")}`);
+        if (analysis.assumptions?.length)
+            sections.push(`假设：\n${analysis.assumptions.map((item) => `- ${item}`).join("\n")}`);
+        if (analysis.openQuestions.length > 0)
+            sections.push(`待确认：\n${analysis.openQuestions.map((item) => `- ${item}`).join("\n")}`);
+        if (analysis.acceptanceCriteria.length > 0)
+            sections.push(`验收/判断标准：\n${analysis.acceptanceCriteria.map((item) => `- ${item}`).join("\n")}`);
+        return sections.join("\n\n");
     }
     async notifyTaskAction(input) {
         const group = input.task.chatName?.trim() ||

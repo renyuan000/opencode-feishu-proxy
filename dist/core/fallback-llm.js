@@ -16,15 +16,19 @@ export class FallbackLlmClient {
         this.fallbackTimeoutMs = options.fallbackTimeoutMs ?? 60_000;
         this.label = options.label ?? "filter";
     }
-    async withTimeout(promise, timeoutMs, label) {
+    async runWithTimeout(factory, timeoutMs, label, parentSignal) {
+        const controller = new AbortController();
+        const onAbort = () => controller.abort(parentSignal?.reason);
+        parentSignal?.addEventListener("abort", onAbort, { once: true });
         let timer;
         try {
             return await Promise.race([
-                promise,
+                factory(controller.signal),
                 new Promise((_, reject) => {
                     timer = setTimeout(() => {
                         const error = new Error(`${label} timed out after ${timeoutMs}ms`);
                         Object.assign(error, { kind: "model_timeout", timeoutMs });
+                        controller.abort(error);
                         reject(error);
                     }, timeoutMs);
                     timer.unref?.();
@@ -34,13 +38,14 @@ export class FallbackLlmClient {
         finally {
             if (timer)
                 clearTimeout(timer);
+            parentSignal?.removeEventListener("abort", onAbort);
         }
     }
     async complete(messages, signal, options) {
         const now = Date.now();
         if (this.failures < this.blockAfter || now >= this.blockedUntil) {
             try {
-                const completion = await this.withTimeout(this.options.primary.complete(messages, signal, options), this.primaryTimeoutMs, `${this.label} primary`);
+                const completion = await this.runWithTimeout((attemptSignal) => this.options.primary.complete(messages, attemptSignal, options), this.primaryTimeoutMs, `${this.label} primary`, signal);
                 this.failures = 0;
                 this.blockedUntil = 0;
                 return completion;
@@ -57,7 +62,7 @@ export class FallbackLlmClient {
                 });
             }
         }
-        return this.withTimeout(this.options.fallback.complete(messages, signal, options), this.fallbackTimeoutMs, `${this.label} fallback`);
+        return this.runWithTimeout((attemptSignal) => this.options.fallback.complete(messages, attemptSignal, options), this.fallbackTimeoutMs, `${this.label} fallback`, signal);
     }
 }
 //# sourceMappingURL=fallback-llm.js.map
