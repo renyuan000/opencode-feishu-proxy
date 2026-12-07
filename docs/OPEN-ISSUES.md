@@ -133,7 +133,7 @@ This file tracks known open issues that should not be lost during refactors.
   deliberate token optimization, but it is too weak for blocks where an
   `@someone-else` message is followed by non-mention supplements.
 - Current state: classify-one and polling read up to 50 prior messages; the
-  filter selects up to 20 short messages (~3000 chars) by structural links
+  filter selects up to 20 short messages (~1200 chars) by structural links
   (reply/quote/thread, including cross-chat quote/reply hops), recency, then
   lexical continuity, and keeps original chronological order. The payload
   carries `message_id`, `context_role`, `reply_to`, `thread_id`, mention roles

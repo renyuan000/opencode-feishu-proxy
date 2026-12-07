@@ -591,7 +591,7 @@ export function selectHistory(
   history: HistoryMessage[],
   current: IncomingMessage[],
   maxMessages = 20,
-  maxChars = 3_000,
+  maxChars = 1_200,
 ): HistoryMessage[] {
   if (history.length === 0) return [];
   const currentIds = new Set(current.map((message) => message.messageId));

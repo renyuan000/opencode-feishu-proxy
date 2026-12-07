@@ -396,7 +396,7 @@ export class RelevanceService {
         throw lastError ?? new Error("classification failed");
     }
 }
-export function selectHistory(history, current, maxMessages = 20, maxChars = 3_000) {
+export function selectHistory(history, current, maxMessages = 20, maxChars = 1_200) {
     if (history.length === 0)
         return [];
     const currentIds = new Set(current.map((message) => message.messageId));
