@@ -997,6 +997,7 @@ export class ProxyRuntime {
             llm: coreLlm,
             filterEnabled: this.filterEnabled,
             chatContext: this.chatContext,
+            historyFor: (chatId, messageIds) => this.filterHistoryFor(chatId, messageIds),
             replyOptions: this.replyOptions,
             logger: this.logger.child("intent"),
         });
@@ -1059,6 +1060,7 @@ export class ProxyRuntime {
             logPath: resolveLogFile(this.config),
             stateDir: this.stateDir,
             documentStore: this.documentStore,
+            historyFor: (chatId, messageIds) => this.filterHistoryFor(chatId, messageIds),
             relevance: () => this.relevance,
             platform: this.options.platform,
             ownerOpenId: () => this.ownerOpenId(),
@@ -1164,6 +1166,52 @@ export class ProxyRuntime {
             (await this.resolveSenderLabel(task.requester.id, task.messageIds[0])) ||
             "成员";
         return { chatLabel, senderLabel };
+    }
+    filterHistoryFor(chatId, messageIds) {
+        const archive = this.messageArchives.forChat(chatId);
+        const result = new Map();
+        const current = new Set(messageIds);
+        const ownerId = this.ownerOpenId();
+        const botId = this.config.platforms.feishu.botOpenId;
+        const add = (item) => {
+            if (current.has(item.messageId) || result.has(item.messageId))
+                return;
+            const mentions = item.mentions ?? [];
+            result.set(item.messageId, {
+                messageId: item.messageId,
+                sender: item.senderName ?? item.senderId ?? "成员",
+                text: item.text,
+                time: item.at,
+                ...(mentions.includes(ownerId ?? "") ? { mentionMe: true } : {}),
+                ...(mentions.includes(botId ?? "") ? { mentionBot: true } : {}),
+                ...(mentions.length > 0 && !mentions.includes(ownerId ?? "") && !mentions.includes(botId ?? "")
+                    ? { addressedToOther: true }
+                    : {}),
+                ...(item.replyToMessageId ? { replyToMessageId: item.replyToMessageId } : {}),
+                ...(item.threadId ? { threadId: item.threadId } : {}),
+            });
+        };
+        for (const messageId of messageIds) {
+            const found = archive.find(chatId, [messageId])[0];
+            if (!found)
+                continue;
+            for (const item of archive.replyChain(chatId, messageId, 5))
+                add(item);
+            if (found.threadId) {
+                for (const item of archive.thread(chatId, found.threadId, 20))
+                    add(item);
+            }
+            if (found.quote?.text) {
+                add({
+                    messageId: found.quote.messageId,
+                    senderId: found.quote.senderId,
+                    senderName: found.quote.senderName,
+                    text: found.quote.text,
+                    at: found.quote.at ?? found.at,
+                });
+            }
+        }
+        return [...result.values()].sort((a, b) => a.time - b.time);
     }
     async resolveMessageLink(messageId) {
         try {

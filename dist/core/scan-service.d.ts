@@ -4,7 +4,7 @@ import type { ConcurrentDispatcher } from "./dispatcher.js";
 import type { IntentService } from "./intent-service.js";
 import type { Logger } from "./logger.js";
 import type { PlatformAdapter } from "./ports.js";
-import type { RelevanceService } from "./relevance.js";
+import type { HistoryMessage, RelevanceService } from "./relevance.js";
 import type { TaskService } from "./task-service.js";
 import type { Classification, IncomingMessage, NotificationView } from "./types.js";
 import type { DocumentStore } from "./document-store.js";
@@ -37,6 +37,7 @@ export interface ScanServiceOptions {
     logPath?: string;
     stateDir?: string;
     documentStore?: DocumentStore;
+    historyFor?(chatId: string, messageIds: string[]): HistoryMessage[];
 }
 export declare class ScanService {
     private readonly options;

@@ -5,7 +5,7 @@ import type { IntentService } from "./intent-service.js";
 import type { Logger } from "./logger.js";
 import type { PlatformAdapter } from "./ports.js";
 import { extractDocumentText } from "./document.js";
-import type { RelevanceService } from "./relevance.js";
+import type { HistoryMessage, RelevanceService } from "./relevance.js";
 import type { TaskService } from "./task-service.js";
 import type { Classification, IncomingMessage, NotificationView } from "./types.js";
 import { formatLocalTime, readJsonFile, toErrorMessage, truncate, writeJsonAtomic } from "./util.js";
@@ -41,6 +41,7 @@ export interface ScanServiceOptions {
   logPath?: string;
   stateDir?: string;
   documentStore?: DocumentStore;
+  historyFor?(chatId: string, messageIds: string[]): HistoryMessage[];
 }
 
 interface FailedFilterBatch {
@@ -556,7 +557,18 @@ export class ScanService {
             ...(item.threadId ? { threadId: item.threadId } : {}),
           }))
       : [];
-    const { items, stats } = await this.options.relevance().classify(enriched, signal, history);
+    const extra = first
+      ? this.options.historyFor?.(
+          first.chat.id,
+          enriched.map((message) => message.messageId),
+        ) ?? []
+      : [];
+    const historyById = new Map<string, HistoryMessage>();
+    for (const item of [...history, ...extra]) {
+      historyById.set(item.messageId ?? `${item.time}:${item.text}`, item);
+    }
+    const mergedHistory = [...historyById.values()].sort((a, b) => a.time - b.time);
+    const { items, stats } = await this.options.relevance().classify(enriched, signal, mergedHistory);
     if (stats.totalTokens > this.options.config.budget.maxTokensPerRun) {
       await this.options.sendToApprover(
         `本轮筛选 token 超预算：${stats.totalTokens}/${this.options.config.budget.maxTokensPerRun}，已停止后续批次。`,
@@ -704,7 +716,18 @@ export class ScanService {
             ...(item.threadId ? { threadId: item.threadId } : {}),
           }))
       : [];
-    const { items } = await this.options.relevance().classify(enriched, signal, history);
+    const extra = first
+      ? this.options.historyFor?.(
+          first.chat.id,
+          enriched.map((message) => message.messageId),
+        ) ?? []
+      : [];
+    const historyById = new Map<string, HistoryMessage>();
+    for (const item of [...history, ...extra]) {
+      historyById.set(item.messageId ?? `${item.time}:${item.text}`, item);
+    }
+    const mergedHistory = [...historyById.values()].sort((a, b) => a.time - b.time);
+    const { items } = await this.options.relevance().classify(enriched, signal, mergedHistory);
     await this.ownerDigest.send(enriched, items, { force: true });
     return enriched.length;
   }

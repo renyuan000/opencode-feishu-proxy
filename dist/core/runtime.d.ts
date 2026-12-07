@@ -116,6 +116,7 @@ export declare class ProxyRuntime {
     private ownerName;
     private claimOwner;
     private describeTask;
+    private filterHistoryFor;
     private resolveMessageLink;
     private resolveSenderLabel;
     private sendToOwner;

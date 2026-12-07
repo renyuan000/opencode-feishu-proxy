@@ -1,7 +1,7 @@
 import type { AppConfig } from "./config.js";
 import type { ChatContextStore } from "./chat-context.js";
 import type { Logger } from "./logger.js";
-import type { LlmClient, RelevanceService } from "./relevance.js";
+import type { HistoryMessage, LlmClient, RelevanceService } from "./relevance.js";
 import { buildBotIntentPrompt, parseBotIntent, parseJsonLoose } from "./relevance.js";
 import type { ReplyStyleOptions } from "./reply-style.js";
 import { detectReplyStyle } from "./reply-style.js";
@@ -15,6 +15,7 @@ export interface IntentServiceOptions {
   filterEnabled: boolean;
   chatContext: ChatContextStore;
   replyOptions: ReplyStyleOptions;
+  historyFor?(chatId: string, messageIds: string[]): HistoryMessage[];
   logger: Logger;
 }
 
@@ -53,7 +54,13 @@ export class IntentService {
               ...(item.threadId ? { threadId: item.threadId } : {}),
             }))
         : [];
-      const { items } = await this.options.relevance().classify([message], signal, history);
+      const extra = this.options.historyFor?.(message.chat.id, [message.messageId]) ?? [];
+      const byId = new Map<string, HistoryMessage>();
+      for (const item of [...history, ...extra]) {
+        byId.set(item.messageId ?? `${item.time}:${item.text}`, item);
+      }
+      const merged = [...byId.values()].sort((a, b) => a.time - b.time);
+      const { items } = await this.options.relevance().classify([message], signal, merged);
       return items.find((item) => item.messageId === message.messageId);
     } catch (error) {
       this.options.logger.error("classification failed; falling back to approval", {

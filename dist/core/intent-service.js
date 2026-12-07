@@ -25,7 +25,13 @@ export class IntentService {
                     ...(item.threadId ? { threadId: item.threadId } : {}),
                 }))
                 : [];
-            const { items } = await this.options.relevance().classify([message], signal, history);
+            const extra = this.options.historyFor?.(message.chat.id, [message.messageId]) ?? [];
+            const byId = new Map();
+            for (const item of [...history, ...extra]) {
+                byId.set(item.messageId ?? `${item.time}:${item.text}`, item);
+            }
+            const merged = [...byId.values()].sort((a, b) => a.time - b.time);
+            const { items } = await this.options.relevance().classify([message], signal, merged);
             return items.find((item) => item.messageId === message.messageId);
         }
         catch (error) {
