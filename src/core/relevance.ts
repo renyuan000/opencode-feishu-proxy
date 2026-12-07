@@ -500,6 +500,12 @@ export class RelevanceService {
         for (const item of parsed.items) {
           const prefilter = prefilterSignals.get(item.messageId);
           if (prefilter) item.prefilter = prefilter;
+          if (prefilter?.addressedToOther) {
+            item.ownerAction = false;
+            item.ownerAttention = false;
+            if (item.actionability === "task") item.actionability = "fyi";
+            item.reason = `${item.reason}；消息明确 @ 别人，ownerAction/attention 已抑制`.trim();
+          }
         }
         return {
           items: parsed.items,

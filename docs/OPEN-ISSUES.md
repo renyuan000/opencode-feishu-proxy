@@ -36,6 +36,16 @@ This file tracks known open issues that should not be lost during refactors.
   - clean up legacy one-off `atme:filter:<timestamp>` sessions
   - avoid concurrent free-provider calls with member/summary jobs
 
+### Filter agent and @other suppression
+
+- Filter sessions must not use the `compaction` agent; that agent is a
+  summarizer and can return a context summary instead of classification JSON.
+- Filter now uses the default agent with `system` override and `tools:{}`.
+- The `compaction` agent remains for summary/core jobs only.
+- Messages whose only mentions are other members are hard-suppressed for
+  `ownerAction`/`ownerAttention`; they can still be context for a later
+  non-mention supplement.
+
 ### Filter output parse failures
 
 - A malformed model response previously surfaced as `model_error`
