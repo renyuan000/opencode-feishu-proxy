@@ -508,6 +508,24 @@ export class RelevanceService {
   }
 }
 
+function selectHistory(
+  history: HistoryMessage[],
+  maxMessages = 12,
+  maxChars = 1_200,
+): HistoryMessage[] {
+  const selected: HistoryMessage[] = [];
+  let chars = 0;
+  for (let index = history.length - 1; index >= 0; index -= 1) {
+    if (selected.length >= maxMessages) break;
+    const message = history[index]!;
+    const size = Math.min(message.text.length, 160);
+    if (selected.length > 0 && chars + size > maxChars) break;
+    selected.unshift(message);
+    chars += size;
+  }
+  return selected;
+}
+
 function buildPrompt(
   profile: Profile,
   messages: IncomingMessage[],
@@ -596,6 +614,9 @@ function buildPrompt(
       text: truncate(message.text, maxChars),
       is_mention_me: Boolean(meOpenId) && message.mentions.some((mention) => mention.id === meOpenId),
       is_mention_bot: Boolean(botOpenId) && message.mentions.some((mention) => mention.id === botOpenId),
+      ...(message.replyToMessageId ? { reply_to: message.replyToMessageId } : {}),
+      ...(message.threadId ? { thread_id: message.threadId } : {}),
+      mentions: message.mentions.map((mention) => mention.id),
       keyword_matches: keywordSignals.get(message.messageId) ?? [],
       prefilter: prefilterSignals.get(message.messageId) ?? null,
     })),
@@ -610,7 +631,7 @@ function buildPrompt(
     member_profiles: (projectContext.members ?? []).slice(0, 8),
     group_terms: projectContext.terms ?? {},
     group_responsibility: projectContext.responsibility ?? null,
-    recent_history: history.slice(-4).map((message) => ({
+    recent_history: selectHistory(history).map((message) => ({
       sender: message.sender,
       time: new Date(message.time).toISOString(),
       text: truncate(message.text, Math.min(maxChars, 160)),

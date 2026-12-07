@@ -64,6 +64,18 @@ This file tracks known open issues that should not be lost during refactors.
 - `groupContext` is still loaded/flushed and `ContextService` still declares it, but it is no longer a fact source.
 - Decide whether to remove the compatibility file path entirely or keep read-only migration.
 
+## P1 Mixed-context blocks
+
+- The filter previously used only the last 4 short history messages. That was a
+  deliberate token optimization, but it is too weak for blocks where an
+  `@someone-else` message is followed by non-mention supplements.
+- Current state: filter history is now a dynamic window (up to 12 short
+  messages / ~1200 chars) and the payload carries `reply_to`, `thread_id` and
+  mentions.
+- Still needed: build a block-lite around ambiguous messages using
+  reply/quote/thread first, then same-topic/sender continuity; do not rely on
+  time or message count alone.
+
 ## P1 Documents / context hygiene
 
 - Extracted document text must not live in `chat-context.json`.
