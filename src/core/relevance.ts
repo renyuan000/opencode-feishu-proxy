@@ -488,11 +488,13 @@ export class RelevanceService {
       prefilterSignals,
     );
     let lastError: unknown;
+    let lastCompletionText = "";
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
         const completion = await this.options.llm.complete(prompt, signal, {
           sessionKey: batch[0]?.chat.id ?? "unknown",
         });
+        lastCompletionText = completion.text;
         const parsed = parseClassification(completion.text, batch, this.options);
         for (const item of parsed.items) {
           const prefilter = prefilterSignals.get(item.messageId);
@@ -506,6 +508,13 @@ export class RelevanceService {
         };
       } catch (error) {
         lastError = error;
+        if ((error as { kind?: unknown })?.kind === "output_parse") {
+          this.logger.warn("filter output parse failed", {
+            size: batch.length,
+            sample: truncate(lastCompletionText, 500),
+            error: toErrorMessage(error),
+          });
+        }
         if (/timed out|timeout/i.test(toErrorMessage(error))) break;
         if (attempt < 2) await sleep(500 * attempt);
       }
@@ -844,22 +853,34 @@ function normalizeTaskHint(value: unknown): TaskHint | undefined {
   };
 }
 
+function repairJsonLoose(value: string): string {
+  return value
+    .replace(/([{,]\s*)([A-Za-z_][A-Za-z0-9_]*)(\s*:)/g, '$1"$2"$3')
+    .replace(/,\s*([}\]])/g, "$1");
+}
+
 export function parseJsonLoose(raw: string): any {
   const trimmed = raw.trim();
   const withoutFence = trimmed
     .replace(/^```(?:json)?/i, "")
     .replace(/```$/, "")
     .trim();
-  try {
-    return JSON.parse(withoutFence);
-  } catch {
-    const start = withoutFence.indexOf("{");
-    const end = withoutFence.lastIndexOf("}");
-    if (start >= 0 && end > start) {
-      return JSON.parse(withoutFence.slice(start, end + 1));
+  const candidates = [withoutFence];
+  const start = withoutFence.indexOf("{");
+  const end = withoutFence.lastIndexOf("}");
+  if (start >= 0 && end > start) candidates.push(withoutFence.slice(start, end + 1));
+  for (const candidate of candidates) {
+    for (const value of [candidate, repairJsonLoose(candidate)]) {
+      try {
+        return JSON.parse(value);
+      } catch {
+        // try the next candidate
+      }
     }
-    throw new Error("invalid JSON from model");
   }
+  const error = new Error("invalid JSON from model");
+  Object.assign(error, { kind: "output_parse" });
+  throw error;
 }
 
 export function makeDedupKey(input: {

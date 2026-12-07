@@ -15,6 +15,10 @@ test("classifies filter timeouts and job timeouts separately", () => {
 test("classifies transport, parse, and configuration failures", () => {
   assert.equal(classifyFilterFailure(new Error("fetch failed: ECONNRESET")).kind, "transport_error");
   assert.equal(classifyFilterFailure(new Error("invalid JSON from model")).kind, "output_parse");
+  assert.equal(
+    classifyFilterFailure(new Error("Expected ':' after property name in JSON at position 25")).kind,
+    "output_parse",
+  );
   assert.equal(classifyFilterFailure(new Error("filter model unresolved")).kind, "config_error");
 });
 

@@ -35,6 +35,16 @@ This file tracks known open issues that should not be lost during refactors.
   - clean up legacy one-off `atme:filter:<timestamp>` sessions
   - avoid concurrent free-provider calls with member/summary jobs
 
+### Filter output parse failures
+
+- A malformed model response previously surfaced as `model_error`
+  (`Expected ':' after property name ...`). It is an output-parse failure, not a
+  transport error.
+- `parseJsonLoose` now retries common repairs (unquoted keys, trailing commas),
+  tags unrecoverable output as `output_parse`, and logs a bounded raw sample.
+- Remaining: if malformed output continues, add a strict JSON repair retry or
+  switch the filter prompt/model.
+
 ### Rolling summary refresh
 
 - Observed malformed JSON from the summary model:

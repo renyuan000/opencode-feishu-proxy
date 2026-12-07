@@ -16,7 +16,7 @@ export function classifyFilterFailure(error) {
             ? "job_timeout"
             : /timed out|timeout/i.test(message)
                 ? "model_timeout"
-                : /invalid json|parse|missing content/i.test(message)
+                : /invalid json|parse|missing content|expected ':'|expected property|after property|unterminated|unexpected token/i.test(message)
                     ? "output_parse"
                     : /fetch failed|econn|network|socket|connection.*reset|aborted/i.test(message)
                         ? "transport_error"

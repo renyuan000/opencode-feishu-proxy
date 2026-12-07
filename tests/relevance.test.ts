@@ -127,6 +127,16 @@ test("parseJsonLoose handles fenced and noisy output", () => {
   assert.deepEqual(parseJsonLoose("noise {\"a\":2} tail"), { a: 2 });
 });
 
+test("parseJsonLoose repairs common unquoted keys and trailing commas", () => {
+  assert.deepEqual(parseJsonLoose("{results:[{message_id:\"m1\",},]}"), {
+    results: [{ message_id: "m1" }],
+  });
+  assert.throws(
+    () => parseJsonLoose("not json"),
+    (error: unknown) => (error as { kind?: string }).kind === "output_parse",
+  );
+});
+
 test("prefilter uses include keywords and exclude keywords", () => {
   const service = new RelevanceService({
     llm: client("{}"),
