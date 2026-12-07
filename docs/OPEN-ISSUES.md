@@ -36,6 +36,18 @@ This file tracks known open issues that should not be lost during refactors.
   - clean up legacy one-off `atme:filter:<timestamp>` sessions
   - avoid concurrent free-provider calls with member/summary jobs
 
+### Image annotations
+
+- OCR extracts text, but red boxes, arrows, highlights, and callouts are not
+  reliable OCR signals.
+- Image messages with only a placeholder, or explicit visual questions like
+  red box/arrow/highlight, now always keep the image for vision analysis even
+  when OCR text is long enough.
+- Vision prompt explicitly asks what the annotations point to and to say
+  "uncertain" instead of guessing.
+- Remaining: annotation mapping is still model-dependent; add a focused vision
+  eval set for screenshots with boxes/arrows.
+
 ### Owner direct mentions with attachments
 
 - A direct owner mention that contains an image/file must not be skipped just

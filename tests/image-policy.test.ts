@@ -23,6 +23,12 @@ test("attaches image for visual questions", () => {
   assert.equal(decideImageAttachment("这个界面颜色对吗？", ocr).attach, true);
 });
 
+test("attaches image placeholders and annotation questions even with strong OCR", () => {
+  const ocr = "配置快照 告警策略 下行速率 大于 20Kbps 间隔一分钟";
+  assert.equal(decideImageAttachment("[图片 1152x786]", ocr).attach, true);
+  assert.equal(decideImageAttachment("看下这个红框和箭头", ocr).attach, true);
+});
+
 test("strips embedded OCR from task excerpts", () => {
   assert.equal(
     stripEmbeddedOcr("你看呢[图片]\n\n[图片 OCR，仅作文字参考]\n配置内容"),
