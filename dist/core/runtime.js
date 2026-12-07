@@ -1191,26 +1191,47 @@ export class ProxyRuntime {
                 ...(item.threadId ? { threadId: item.threadId } : {}),
             });
         };
-        for (const messageId of messageIds) {
-            const found = archive.find(chatId, [messageId])[0];
+        const seen = new Set();
+        const visit = (currentChat, messageId, depth) => {
+            if (depth > 6)
+                return;
+            const key = `${currentChat}:${messageId}`;
+            if (seen.has(key))
+                return;
+            seen.add(key);
+            const currentArchive = this.messageArchives.forChat(currentChat);
+            const found = currentArchive.find(currentChat, [messageId])[0];
             if (!found)
-                continue;
-            for (const item of archive.replyChain(chatId, messageId, 5))
-                add(item);
+                return;
+            add(found);
             if (found.threadId) {
-                for (const item of archive.thread(chatId, found.threadId, 20))
+                for (const item of currentArchive.thread(currentChat, found.threadId, 20))
                     add(item);
             }
-            if (found.quote?.text) {
-                add({
-                    messageId: found.quote.messageId,
-                    senderId: found.quote.senderId,
-                    senderName: found.quote.senderName,
-                    text: found.quote.text,
-                    at: found.quote.at ?? found.at,
-                });
+            if (found.replyToMessageId) {
+                visit(found.replyToChatId ?? currentChat, found.replyToMessageId, depth + 1);
             }
-        }
+            if (found.quote?.text) {
+                const quoteChat = found.quote.chatId ?? currentChat;
+                const quote = this.messageArchives
+                    .forChat(quoteChat)
+                    .find(quoteChat, [found.quote.messageId])[0];
+                if (quote) {
+                    visit(quoteChat, quote.messageId, depth + 1);
+                }
+                else {
+                    add({
+                        messageId: found.quote.messageId,
+                        senderId: found.quote.senderId,
+                        senderName: found.quote.senderName,
+                        text: found.quote.text,
+                        at: found.quote.at ?? found.at,
+                    });
+                }
+            }
+        };
+        for (const messageId of messageIds)
+            visit(chatId, messageId, 0);
         return [...result.values()].sort((a, b) => a.time - b.time);
     }
     async resolveMessageLink(messageId) {
