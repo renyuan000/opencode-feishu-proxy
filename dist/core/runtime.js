@@ -1180,6 +1180,7 @@ export class ProxyRuntime {
             result.set(item.messageId, {
                 messageId: item.messageId,
                 sender: item.senderName ?? item.senderId ?? "成员",
+                ...(item.senderId ? { senderId: item.senderId } : {}),
                 text: item.text,
                 time: item.at,
                 ...(mentions.includes(ownerId ?? "") ? { mentionMe: true } : {}),
@@ -3896,7 +3897,9 @@ export class ProxyRuntime {
         if (!ownerId)
             return false;
         await this.sendLimiter.take();
-        await this.options.platform.send({ kind: "user", userId: ownerId }, rendered);
+        const sent = await this.options.platform.send({ kind: "user", userId: ownerId }, rendered);
+        if (sent.messageId)
+            this.notificationService.setNotificationView(sent.messageId, view);
         return true;
     }
     async onMentionDecisionAction(action) {
@@ -3904,27 +3907,77 @@ export class ProxyRuntime {
             return { ok: false, toast: "无权操作" };
         }
         await this.loadMentionDecisions();
+        const original = action.messageId
+            ? this.notificationService.getNotificationView(action.messageId)
+            : undefined;
         const batch = this.mentionDecisions.get(action.taskId);
-        if (!batch)
+        if (!batch) {
             return { ok: false, toast: "判断项已过期或已处理" };
+        }
         this.mentionDecisions.delete(action.taskId);
         await this.flushMentionDecisions();
-        if (action.action === "mention_ack")
-            return { ok: true, toast: "已仅知会，未建任务" };
-        if (action.action === "mention_ignore")
-            return { ok: true, toast: "已忽略，未建任务" };
-        if (action.action === "mention_task") {
-            const task = await this.taskService.ensureTask(batch.message, undefined, "mention_bot", { autoAnalyze: true });
-            return { ok: true, toast: task ? `已建任务并开始分析：${task.id}` : "建任务失败" };
+        let result;
+        if (action.action === "mention_ack") {
+            result = "已仅知会，未建任务";
         }
-        return { ok: false, toast: "未知操作" };
+        else if (action.action === "mention_ignore") {
+            result = "已忽略，未建任务";
+        }
+        else if (action.action === "mention_task") {
+            const task = await this.taskService.ensureTask(batch.message, undefined, "mention_bot", { autoAnalyze: true });
+            result = task ? `已建任务并开始分析：${task.id}` : "建任务失败";
+        }
+        else {
+            return { ok: false, toast: "未知操作" };
+        }
+        let card;
+        if (original) {
+            const updated = {
+                ...original,
+                sections: original.sections.map((section) => {
+                    if (!section.actions?.some((item) => item.taskId === action.taskId))
+                        return section;
+                    return {
+                        ...section,
+                        detail: [section.detail, `处理结果：${result}`].filter(Boolean).join("\n"),
+                        actions: [],
+                    };
+                }),
+                footer: `${original.footer ? `${original.footer}\n` : ""}处理结果：${result}`,
+            };
+            this.notificationService.setNotificationView(action.messageId, updated);
+            const rendered = this.options.platform.renderNotification?.(updated);
+            if (rendered?.kind === "card")
+                card = rendered.card;
+        }
+        return { ok: true, toast: result, ...(card ? { card } : {}) };
     }
     async onAttentionAction(action) {
         if (!(await this.approvalService.isAuthorizedActor(action.actor))) {
             return { ok: false, toast: "无权操作" };
         }
+        const original = action.messageId
+            ? this.notificationService.getNotificationView(action.messageId)
+            : undefined;
         const result = await this.scanService.actOnAttention(action.taskId, action.action);
-        return { ok: true, toast: result };
+        let card;
+        if (original) {
+            const updated = {
+                ...original,
+                sections: original.sections.map((section) => {
+                    if (!section.actions?.some((item) => item.taskId === action.taskId))
+                        return section;
+                    const detail = [section.detail, `处理结果：${result}`].filter(Boolean).join("\n");
+                    return { ...section, detail, actions: [] };
+                }),
+                footer: `${original.footer ? `${original.footer}\n` : ""}处理结果：${result}`,
+            };
+            this.notificationService.setNotificationView(action.messageId, updated);
+            const rendered = this.options.platform.renderNotification?.(updated);
+            if (rendered?.kind === "card")
+                card = rendered.card;
+        }
+        return { ok: true, toast: result, ...(card ? { card } : {}) };
     }
     async onFilterFailureAction(action) {
         if (!(await this.approvalService.isAuthorizedActor(action.actor))) {

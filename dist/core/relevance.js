@@ -304,6 +304,35 @@ export class RelevanceService {
             batches.push(current);
         return batches;
     }
+    hasBlockContinuation(anchor, batch, context) {
+        const compact = (value) => value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+        const anchorText = compact(anchor.text);
+        const overlap = (value) => {
+            const text = compact(value);
+            if (anchorText.length < 6 || text.length < 6)
+                return false;
+            for (let index = 0; index + 4 <= anchorText.length; index += 1) {
+                if (text.includes(anchorText.slice(index, index + 4)))
+                    return true;
+            }
+            return false;
+        };
+        if (batch.some((other) => other.messageId !== anchor.messageId &&
+            other.mentions.length === 0 &&
+            Math.abs(other.createdAt - anchor.createdAt) <= 180_000 &&
+            (other.sender.id === anchor.sender.id || overlap(other.text)))) {
+            return true;
+        }
+        return context.some((other) => Boolean(other.messageId) &&
+            other.messageId !== anchor.messageId &&
+            !other.addressedToOther &&
+            (other.contextRole === "reply" || other.contextRole === "thread") &&
+            (Boolean(anchor.threadId) && other.threadId === anchor.threadId
+                ? true
+                : other.replyToMessageId === anchor.messageId ||
+                    anchor.replyToMessageId === other.messageId ||
+                    overlap(other.text)));
+    }
     async classifyBatch(batch, signal, history = [], projectContext = { core: [], reference: [] }, keywordSignals = new Map(), prefilterSignals = new Map()) {
         const prompt = buildPrompt(this.options.profile, batch, this.options.maxCharsPerMessage, this.options.meOpenId, this.options.botOpenId, history, projectContext, keywordSignals, prefilterSignals);
         let lastError;
@@ -320,11 +349,19 @@ export class RelevanceService {
                     if (prefilter)
                         item.prefilter = prefilter;
                     if (prefilter?.addressedToOther) {
-                        item.ownerAction = false;
-                        item.ownerAttention = false;
-                        if (item.actionability === "task")
-                            item.actionability = "fyi";
-                        item.reason = `${item.reason}；消息明确 @ 别人，ownerAction/attention 已抑制`.trim();
+                        const anchor = batch.find((message) => message.messageId === item.messageId);
+                        const continuation = anchor &&
+                            this.hasBlockContinuation(anchor, batch, selectHistory(history, batch));
+                        if (!continuation) {
+                            item.ownerAction = false;
+                            item.ownerAttention = false;
+                            if (item.actionability === "task")
+                                item.actionability = "fyi";
+                            item.reason = `${item.reason}；消息明确 @ 别人且未发现同块补充，ownerAction/attention 已抑制`.trim();
+                        }
+                        else {
+                            item.reason = `${item.reason}；@别人后发现同块补充，保留 owner 判断`.trim();
+                        }
                     }
                 }
                 return {
@@ -536,6 +573,7 @@ function buildPrompt(profile, messages, maxChars, meOpenId, botOpenId, history =
         recent_history: selectHistory(history, messages).map((message) => ({
             ...(message.messageId ? { message_id: message.messageId } : {}),
             sender: message.sender,
+            ...(message.senderId ? { sender_id: message.senderId } : {}),
             time: new Date(message.time).toISOString(),
             text: truncate(message.text, Math.min(maxChars, 160)),
             ...(message.contextRole ? { context_role: message.contextRole } : {}),

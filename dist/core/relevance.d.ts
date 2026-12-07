@@ -3,6 +3,7 @@ import type { Logger } from "./logger.js";
 export interface HistoryMessage {
     messageId?: string;
     sender: string;
+    senderId?: string;
     text: string;
     time: number;
     mentionMe?: boolean;
@@ -119,6 +120,7 @@ export declare class RelevanceService {
         stats: FilterStats;
     }>;
     private chunk;
+    private hasBlockContinuation;
     private classifyBatch;
 }
 export declare function selectHistory(history: HistoryMessage[], current: IncomingMessage[], maxMessages?: number, maxChars?: number): HistoryMessage[];

@@ -36,6 +36,13 @@ This file tracks known open issues that should not be lost during refactors.
   - clean up legacy one-off `atme:filter:<timestamp>` sessions
   - avoid concurrent free-provider calls with member/summary jobs
 
+### Handled card buttons
+
+- Attention and mention-decision cards now update the original card after a
+  button action: the section records the result and removes its action buttons.
+- Previously the backend removed the pending item but left the card unchanged,
+  so `仅知会`/`忽略` could be clicked again and only returned an expired toast.
+
 ### Image annotations
 
 - OCR extracts text, but red boxes, arrows, highlights, and callouts are not
