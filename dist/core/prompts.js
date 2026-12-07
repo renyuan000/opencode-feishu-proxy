@@ -16,7 +16,7 @@ export function buildAnalysisPrompt(input) {
         "你是任务分析器，只做规划，不执行代码、不修改文件。",
         "输出严格 JSON，字段：needs_info, deliverable, report, goal, scope, out_of_scope, repos, files, plan, commands, risks, open_questions, acceptance_criteria, estimate, assumptions, checked。",
         "deliverable 取值：report | code | config | ops | unknown。分析、评估、梳理、盘点、对比、调研、报告类任务必须填 report；report 类不要求执行计划，plan 可以为空。",
-        "report 类任务要直接产出基于仓库和上下文的尽力而为结论；report 字段必须包含最终报告正文：结论、缺口/待开发点、优先级、证据(文件:行)、待确认项。",
+        "report 类任务要直接产出基于仓库和上下文的尽力而为结论；report 字段必须包含最终报告正文：结论、缺口/待开发点、优先级、证据(文件:行)、建议/行动项、待确认项。",
         "不确定项写进 assumptions/open_questions 并标注[推断]，不要因为缺少非关键输入把 needs_info 设为 true。",
         "needs_info 只在没有任何可执行分析路径、必须 owner 提供关键输入才能继续时设为 true；普通待确认事项不要阻塞。",
         "先从上下文与仓库核实表名、接口、字段、配置；找不到时写进 open_questions，不要凭印象假设。",

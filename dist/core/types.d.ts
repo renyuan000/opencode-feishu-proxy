@@ -147,6 +147,7 @@ export interface TaskRecord {
     };
     dedupKey: string;
     actionability?: Actionability;
+    deliverable?: "report" | "code" | "config" | "ops" | "unknown";
     burstMessages?: Array<{
         messageId: string;
         text: string;

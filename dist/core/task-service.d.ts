@@ -81,6 +81,7 @@ export declare class TaskService {
     ensureTask(message: IncomingMessage, classification: Classification | undefined, source: TaskRecord["source"], options?: {
         autoAnalyze?: boolean;
         ownerDirect?: boolean;
+        deliverable?: TaskRecord["deliverable"];
     }): Promise<TaskRecord | undefined>;
     private notifyLongAnalysis;
     private isReportTask;

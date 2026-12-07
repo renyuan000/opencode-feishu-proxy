@@ -42,7 +42,8 @@ export class TaskService {
                 : undefined);
             verification = await this.verifyAnalysis(task, analysis, controller.signal);
             analysis.verification = verification;
-            const isReport = analysis.deliverable === "report" ||
+            const isReport = task.deliverable === "report" ||
+                analysis.deliverable === "report" ||
                 Boolean(analysis.report?.trim()) ||
                 this.isReportTask(task);
             if (isReport) {
@@ -128,7 +129,10 @@ export class TaskService {
             await this.options.tasks.save(current);
             return;
         }
-        if (analysis.deliverable === "report" || analysis.report?.trim() || this.isReportTask(task)) {
+        if (task.deliverable === "report" ||
+            analysis.deliverable === "report" ||
+            analysis.report?.trim() ||
+            this.isReportTask(task)) {
             task.state = "done";
             task.lastAnalyzedAt = Date.now();
             task.updatedAt = Date.now();
@@ -276,6 +280,8 @@ ${truncate(this.formatReport(analysis), 3800)}`);
                         existing.messageIds.push(message.messageId);
                     if (options?.ownerDirect)
                         existing.ownerDirect = true;
+                    if (options?.deliverable)
+                        existing.deliverable = options.deliverable;
                     existing.updatedAt = now;
                     await this.options.tasks.save(existing);
                 }

@@ -123,6 +123,7 @@ export class TaskService {
       verification = await this.verifyAnalysis(task, analysis, controller.signal);
       analysis.verification = verification;
       const isReport =
+        task.deliverable === "report" ||
         analysis.deliverable === "report" ||
         Boolean(analysis.report?.trim()) ||
         this.isReportTask(task);
@@ -211,7 +212,12 @@ export class TaskService {
       await this.options.tasks.save(current);
       return;
     }
-    if (analysis.deliverable === "report" || analysis.report?.trim() || this.isReportTask(task)) {
+    if (
+      task.deliverable === "report" ||
+      analysis.deliverable === "report" ||
+      analysis.report?.trim() ||
+      this.isReportTask(task)
+    ) {
       task.state = "done";
       task.lastAnalyzedAt = Date.now();
       task.updatedAt = Date.now();
@@ -349,7 +355,11 @@ ${truncate(this.formatReport(analysis), 3800)}`,
     message: IncomingMessage,
     classification: Classification | undefined,
     source: TaskRecord["source"],
-    options?: { autoAnalyze?: boolean; ownerDirect?: boolean },
+    options?: {
+      autoAnalyze?: boolean;
+      ownerDirect?: boolean;
+      deliverable?: TaskRecord["deliverable"];
+    },
   ): Promise<TaskRecord | undefined> {
     const taskHint = classification?.task;
     const title = taskHint?.title ?? truncate(message.text.split("\n")[0] ?? message.text, 60);
@@ -368,6 +378,7 @@ ${truncate(this.formatReport(analysis), 3800)}`,
         if (!existing.messageIds.includes(message.messageId) || options?.ownerDirect) {
           if (!existing.messageIds.includes(message.messageId)) existing.messageIds.push(message.messageId);
           if (options?.ownerDirect) existing.ownerDirect = true;
+          if (options?.deliverable) existing.deliverable = options.deliverable;
           existing.updatedAt = now;
           await this.options.tasks.save(existing);
         }

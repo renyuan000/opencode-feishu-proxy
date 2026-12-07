@@ -3730,6 +3730,14 @@ export class ProxyRuntime {
     return /(帮我|请你|麻烦|下载|保存|放到|拿到|检查|修复|改一下|修改|执行|部署|运行|分析|看一下)/.test(text);
   }
 
+  private requestDeliverable(text: string): "report" | "code" {
+    const report =
+      /(分析|评估|梳理|盘点|对比|调研|总结|报告|看一下|看看|检查|排查|定位|review|analy[sz]e|assess|survey|comparison|report)/i;
+    const execute =
+      /(修复|修改|开发|实现|添加|删除|重构|部署|上线|fix|implement|add|remove|refactor|deploy)/i;
+    return report.test(text) && !execute.test(text) ? "report" : "code";
+  }
+
   private async handleGroupTaskIntent(message: IncomingMessage): Promise<boolean> {
     if (message.chat.kind !== "group") return false;
     if (message.sender.id !== this.ownerOpenId()) return false;
@@ -3753,6 +3761,7 @@ export class ProxyRuntime {
       task = await this.taskService.ensureTask(message, undefined, "mention_bot", {
         autoAnalyze: true,
         ownerDirect: true,
+        deliverable: this.requestDeliverable(message.text),
       });
       if (!task) return false;
       if (task.state === "candidate") {

@@ -23,7 +23,7 @@ permissions:
 规则：
 - deliverable 取值：report | code | config | ops | unknown。
 - 分析、评估、梳理、盘点、对比、调研、报告类任务必须 deliverable=report；这类任务直接给结论，不要求 plan/files。
-- report 类必须填 report 正文：结论、缺口/待开发点、优先级、证据(文件:行)、待确认项。
+- report 类必须填 report 正文：结论、缺口/待开发点、优先级、证据(文件:行)、建议/行动项、待确认项。
 - report 类不要因为普通待确认项把 needs_info 设为 true；只有完全没有分析路径、必须 owner 提供关键输入时才阻塞。
 - 先读取调用方给出的工作区项目、群文档和附件，再结合代码给结论；不要把“没打开文件”当成信息不足。
 - repos 只能来自调用方给出的白名单。
