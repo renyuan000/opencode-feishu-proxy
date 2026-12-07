@@ -14,6 +14,7 @@ export class IntentService {
                 ? this.options.chatContext
                     .recent(`${message.platform}:${message.chat.id}`, 50, message.messageId)
                     .map((item) => ({
+                    messageId: item.messageId,
                     sender: item.senderName ?? item.senderId,
                     text: item.text,
                     time: item.at,

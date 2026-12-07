@@ -481,6 +481,7 @@ export class ScanService {
             ? this.options.chatContext
                 .recent(`${first.platform}:${first.chat.id}`, 50)
                 .map((item) => ({
+                messageId: item.messageId,
                 sender: item.senderName ?? item.senderId,
                 text: item.text,
                 time: item.at,
@@ -620,6 +621,7 @@ export class ScanService {
             ? this.options.chatContext
                 .recent(`${first.platform}:${first.chat.id}`, 50)
                 .map((item) => ({
+                messageId: item.messageId,
                 sender: item.senderName ?? item.senderId,
                 text: item.text,
                 time: item.at,

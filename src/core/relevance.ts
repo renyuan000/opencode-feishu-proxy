@@ -15,6 +15,7 @@ import { clamp, sha256, sleep, toErrorMessage, truncate } from "./util.js";
 import { classifyFilterFailure } from "./filter-error.js";
 
 export interface HistoryMessage {
+  messageId?: string;
   sender: string;
   text: string;
   time: number;
@@ -520,6 +521,17 @@ export function selectHistory(
   maxChars = 1_200,
 ): HistoryMessage[] {
   if (history.length === 0) return [];
+  const currentIds = new Set(current.map((message) => message.messageId));
+  const currentReplyIds = new Set(
+    current
+      .map((message) => message.replyToMessageId)
+      .filter((value): value is string => Boolean(value)),
+  );
+  const currentThreads = new Set(
+    current
+      .map((message) => message.threadId)
+      .filter((value): value is string => Boolean(value)),
+  );
   const currentTerms = new Set<string>();
   const termsOf = (value: string): Set<string> => {
     const compact = value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
@@ -538,6 +550,16 @@ export function selectHistory(
   const add = (index: number): void => {
     if (selected.size < maxMessages) selected.add(index);
   };
+  for (let index = 0; index < history.length; index += 1) {
+    const message = history[index]!;
+    if (
+      (message.messageId && currentReplyIds.has(message.messageId)) ||
+      (message.replyToMessageId && currentIds.has(message.replyToMessageId)) ||
+      (message.threadId && currentThreads.has(message.threadId))
+    ) {
+      add(index);
+    }
+  }
   for (let index = history.length - 1; index >= Math.max(0, history.length - 6); index -= 1) {
     add(index);
   }

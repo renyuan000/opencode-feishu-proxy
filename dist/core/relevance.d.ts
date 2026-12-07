@@ -1,6 +1,7 @@
 import type { BotIntent, Classification, FilterStats, IncomingMessage } from "./types.js";
 import type { Logger } from "./logger.js";
 export interface HistoryMessage {
+    messageId?: string;
     sender: string;
     text: string;
     time: number;

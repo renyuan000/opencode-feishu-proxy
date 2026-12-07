@@ -339,6 +339,13 @@ export class RelevanceService {
 export function selectHistory(history, current, maxMessages = 12, maxChars = 1_200) {
     if (history.length === 0)
         return [];
+    const currentIds = new Set(current.map((message) => message.messageId));
+    const currentReplyIds = new Set(current
+        .map((message) => message.replyToMessageId)
+        .filter((value) => Boolean(value)));
+    const currentThreads = new Set(current
+        .map((message) => message.threadId)
+        .filter((value) => Boolean(value)));
     const currentTerms = new Set();
     const termsOf = (value) => {
         const compact = value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
@@ -359,6 +366,14 @@ export function selectHistory(history, current, maxMessages = 12, maxChars = 1_2
         if (selected.size < maxMessages)
             selected.add(index);
     };
+    for (let index = 0; index < history.length; index += 1) {
+        const message = history[index];
+        if ((message.messageId && currentReplyIds.has(message.messageId)) ||
+            (message.replyToMessageId && currentIds.has(message.replyToMessageId)) ||
+            (message.threadId && currentThreads.has(message.threadId))) {
+            add(index);
+        }
+    }
     for (let index = history.length - 1; index >= Math.max(0, history.length - 6); index -= 1) {
         add(index);
     }
