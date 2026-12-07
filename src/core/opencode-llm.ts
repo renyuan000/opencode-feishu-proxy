@@ -194,7 +194,7 @@ export class OpenCodeLlmClient implements LlmClient {
 
   private async clearFilterSession(sessionId: string): Promise<void> {
     const keepRecent = this.options.persistentSession
-      ? Math.max(0, this.options.sessionHistoryMessages ?? 2)
+      ? Math.max(0, this.options.sessionHistoryMessages ?? 0)
       : 0;
     if (!this.options.bridge.clearSessionMessages) {
       throw new Error("clearSessionMessages is not supported by bridge");

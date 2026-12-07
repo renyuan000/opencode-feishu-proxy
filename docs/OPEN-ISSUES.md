@@ -73,9 +73,9 @@ This file tracks known open issues that should not be lost during refactors.
   filter selects up to 12 short messages (~1200 chars) by recency plus lexical
   continuity, and the payload carries `reply_to`, `thread_id`, mention roles and
   `addressed_to_other`.
-- Persistent filter sessions retain the latest exchange (up to 2 messages) and
-  clear older messages, so short-term continuity survives without unbounded
-  session growth.
+- Persistent filter sessions keep the session/model cache stable but clear all
+  messages between calls. Recent continuity comes from the explicit history
+  selection, not from duplicating prior filter prompts inside the session.
 - Default polling interval is now 300s (5 minutes).
 - Still needed: build a block-lite around ambiguous messages using
   reply/quote/thread first, then same-topic/sender continuity; do not rely on

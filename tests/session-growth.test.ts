@@ -157,7 +157,7 @@ test("persistent filter client rehydrates from the session registry", async () =
   await second.complete([{ role: "user", content: "b" }], undefined, { sessionKey: "oc_1" });
   assert.equal(bridge.created.length, 1);
   assert.equal(bridge.cleared.at(-1), "ses_1");
-  assert.equal(bridge.clearKeep.at(-1), 2);
+  assert.equal(bridge.clearKeep.at(-1), 0);
 });
 
 test("persistent filter client reuses one session per chat and clears messages", async () => {
