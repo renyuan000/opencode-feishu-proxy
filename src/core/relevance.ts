@@ -590,8 +590,8 @@ export class RelevanceService {
 export function selectHistory(
   history: HistoryMessage[],
   current: IncomingMessage[],
-  maxMessages = 12,
-  maxChars = 1_200,
+  maxMessages = 20,
+  maxChars = 3_000,
 ): HistoryMessage[] {
   if (history.length === 0) return [];
   const currentIds = new Set(current.map((message) => message.messageId));
@@ -755,7 +755,7 @@ function buildPrompt(
     "不要把“用户不是项目负责人”当作无关理由。",
     "关键词命中是强信号之一，不是唯一依据：没命中也可能相关，命中也可能只是转发、反讽或别人的话题。",
     "必须结合 group_direction、owner_direction、owner_keywords、own_projects、excluded_projects、group_terms、group_responsibility、member_profiles、recent_history 和语义综合判断。",
-    "recent_history 是相关性与时间混合后的上下文；context_role=reply/thread 是强关联，recent 是最近上下文，keyword 只是弱关联；不能把 keyword 关系当成事实链。",
+    "recent_history 是候选上下文，不是结论；context_role=reply/thread 是强关联，recent 是最近上下文，keyword 只是弱关联。最终相关性和 owner 动作必须由你结合语义判断，不能仅凭关键词。",
     "@别人是 ownerAction 的强负信号，但对整个上下文块的相关性只是弱负信号；如果同一块里后续 no-@ 补充明确指向 owner 或本群职责，不能仅因前面 @别人 就判无关。",
     "只能引用当前消息和 recent_history 中实际出现的 message_id；引用链缺失时明确说无法确认，不要编造上一轮结论或历史消息。",
     "额外输出 ownership：ours（明确属于 own_projects/owner_direction 的代码或职责）、external（平台/管理平台/其他系统）、unclear（证据不足）。关键词和产品名不能单独决定 ownership。",
