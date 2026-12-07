@@ -336,20 +336,60 @@ export class RelevanceService {
         throw lastError ?? new Error("classification failed");
     }
 }
-function selectHistory(history, maxMessages = 12, maxChars = 1_200) {
-    const selected = [];
+function selectHistory(history, current, maxMessages = 12, maxChars = 1_200) {
+    if (history.length === 0)
+        return [];
+    const currentTerms = new Set();
+    const termsOf = (value) => {
+        const compact = value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+        const terms = new Set();
+        for (let size = 3; size <= 4; size += 1) {
+            for (let index = 0; index + size <= compact.length; index += 1) {
+                terms.add(compact.slice(index, index + size));
+            }
+        }
+        return terms;
+    };
+    for (const message of current) {
+        for (const term of termsOf(message.text))
+            currentTerms.add(term);
+    }
+    const selected = new Set();
+    const add = (index) => {
+        if (selected.size < maxMessages)
+            selected.add(index);
+    };
+    for (let index = history.length - 1; index >= Math.max(0, history.length - 6); index -= 1) {
+        add(index);
+    }
+    const scored = history
+        .map((message, index) => {
+        let score = 0;
+        for (const term of termsOf(message.text)) {
+            if (currentTerms.has(term))
+                score += term.length >= 4 ? 2 : 1;
+        }
+        return { index, score };
+    })
+        .filter((item) => item.score > 0 && !selected.has(item.index))
+        .sort((a, b) => b.score - a.score || b.index - a.index);
+    for (const item of scored)
+        add(item.index);
+    for (let index = history.length - 1; index >= 0 && selected.size < maxMessages; index -= 1) {
+        add(index);
+    }
+    const ordered = [...selected].sort((a, b) => a - b);
+    const result = [];
     let chars = 0;
-    for (let index = history.length - 1; index >= 0; index -= 1) {
-        if (selected.length >= maxMessages)
-            break;
-        const message = history[index];
+    for (let cursor = ordered.length - 1; cursor >= 0; cursor -= 1) {
+        const message = history[ordered[cursor]];
         const size = Math.min(message.text.length, 160);
-        if (selected.length > 0 && chars + size > maxChars)
-            break;
-        selected.unshift(message);
+        if (result.length > 0 && chars + size > maxChars)
+            continue;
+        result.unshift(message);
         chars += size;
     }
-    return selected;
+    return result;
 }
 function buildPrompt(profile, messages, maxChars, meOpenId, botOpenId, history = [], projectContext = { core: [], reference: [] }, keywordSignals = new Map(), prefilterSignals = new Map()) {
     const system = [
@@ -371,6 +411,7 @@ function buildPrompt(profile, messages, maxChars, meOpenId, botOpenId, history =
         "不要把“用户不是项目负责人”当作无关理由。",
         "关键词命中是强信号之一，不是唯一依据：没命中也可能相关，命中也可能只是转发、反讽或别人的话题。",
         "必须结合 group_direction、owner_direction、owner_keywords、own_projects、excluded_projects、group_terms、group_responsibility、member_profiles、recent_history 和语义综合判断。",
+        "recent_history 是相关性与时间混合后的上下文；reply/quote/thread、同一事项的连续讨论、关键词和项目连续性优先于单纯时间相邻。",
         "额外输出 ownership：ours（明确属于 own_projects/owner_direction 的代码或职责）、external（平台/管理平台/其他系统）、unclear（证据不足）。关键词和产品名不能单独决定 ownership。",
         "结合 group_responsibility 和 recent_history 判断；如果消息只是 @ 别人、且没有指向用户或本群职责的任务/问题/影响，判 relevant=false。",
         "不要仅因为消息出现在项目群、或泛泛提到“更新/进度”，就判为用户相关。",
@@ -417,7 +458,7 @@ function buildPrompt(profile, messages, maxChars, meOpenId, botOpenId, history =
         member_profiles: (projectContext.members ?? []).slice(0, 8),
         group_terms: projectContext.terms ?? {},
         group_responsibility: projectContext.responsibility ?? null,
-        recent_history: selectHistory(history).map((message) => ({
+        recent_history: selectHistory(history, messages).map((message) => ({
             sender: message.sender,
             time: new Date(message.time).toISOString(),
             text: truncate(message.text, Math.min(maxChars, 160)),

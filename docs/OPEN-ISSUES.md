@@ -69,9 +69,9 @@ This file tracks known open issues that should not be lost during refactors.
 - The filter previously used only the last 4 short history messages. That was a
   deliberate token optimization, but it is too weak for blocks where an
   `@someone-else` message is followed by non-mention supplements.
-- Current state: filter history is now a dynamic window (up to 12 short
-  messages / ~1200 chars) and the payload carries `reply_to`, `thread_id` and
-  mentions.
+- Current state: classify-one and polling read up to 50 prior messages; the
+  filter selects up to 12 short messages (~1200 chars) by recency plus lexical
+  continuity, and the payload carries `reply_to`, `thread_id` and mentions.
 - Still needed: build a block-lite around ambiguous messages using
   reply/quote/thread first, then same-topic/sender continuity; do not rely on
   time or message count alone.

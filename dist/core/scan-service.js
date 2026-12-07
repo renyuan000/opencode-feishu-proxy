@@ -479,7 +479,7 @@ export class ScanService {
         const first = enriched[0];
         const history = first
             ? this.options.chatContext
-                .recent(`${first.platform}:${first.chat.id}`, 12)
+                .recent(`${first.platform}:${first.chat.id}`, 50)
                 .map((item) => ({
                 sender: item.senderName ?? item.senderId,
                 text: item.text,
@@ -613,7 +613,7 @@ export class ScanService {
         const first = enriched[0];
         const history = first
             ? this.options.chatContext
-                .recent(`${first.platform}:${first.chat.id}`, 12)
+                .recent(`${first.platform}:${first.chat.id}`, 50)
                 .map((item) => ({
                 sender: item.senderName ?? item.senderId,
                 text: item.text,

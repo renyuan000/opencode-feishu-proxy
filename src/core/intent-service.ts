@@ -33,7 +33,20 @@ export class IntentService {
   ): Promise<Classification | undefined> {
     if (!this.options.filterEnabled) return undefined;
     try {
-      const { items } = await this.options.relevance().classify([message], signal);
+      const history = this.options.config.context.enabled
+        ? this.options.chatContext
+            .recent(
+              `${message.platform}:${message.chat.id}`,
+              50,
+              message.messageId,
+            )
+            .map((item) => ({
+              sender: item.senderName ?? item.senderId,
+              text: item.text,
+              time: item.at,
+            }))
+        : [];
+      const { items } = await this.options.relevance().classify([message], signal, history);
       return items.find((item) => item.messageId === message.messageId);
     } catch (error) {
       this.options.logger.error("classification failed; falling back to approval", {
