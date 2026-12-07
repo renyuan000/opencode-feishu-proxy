@@ -513,7 +513,7 @@ export class RelevanceService {
   }
 }
 
-function selectHistory(
+export function selectHistory(
   history: HistoryMessage[],
   current: IncomingMessage[],
   maxMessages = 12,

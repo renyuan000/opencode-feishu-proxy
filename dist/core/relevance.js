@@ -336,7 +336,7 @@ export class RelevanceService {
         throw lastError ?? new Error("classification failed");
     }
 }
-function selectHistory(history, current, maxMessages = 12, maxChars = 1_200) {
+export function selectHistory(history, current, maxMessages = 12, maxChars = 1_200) {
     if (history.length === 0)
         return [];
     const currentTerms = new Set();

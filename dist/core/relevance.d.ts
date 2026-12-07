@@ -119,6 +119,7 @@ export declare class RelevanceService {
     private chunk;
     private classifyBatch;
 }
+export declare function selectHistory(history: HistoryMessage[], current: IncomingMessage[], maxMessages?: number, maxChars?: number): HistoryMessage[];
 export declare function parseClassification(raw: string, batch: IncomingMessage[], options: Pick<RelevanceOptions, "minTaskConfidence" | "minReviewConfidence">): {
     items: Classification[];
     missingIds: string[];

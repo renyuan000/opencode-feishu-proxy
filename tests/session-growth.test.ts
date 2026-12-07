@@ -45,6 +45,7 @@ class Bridge implements OpenCodeBridge {
   deleted: string[] = [];
   archived: string[] = [];
   cleared: string[] = [];
+  clearKeep: number[] = [];
   prompts: string[] = [];
   getClient(): any {
     return { project: { list: async () => ({ data: [] }) }, experimental: { session: { list: async () => ({ data: [] }) } } };
@@ -56,7 +57,10 @@ class Bridge implements OpenCodeBridge {
   }
   async prompt(id: string) { this.prompts.push(id); return "{}"; }
   async deleteSession(id: string) { this.deleted.push(id); }
-  async clearSessionMessages(id: string) { this.cleared.push(id); }
+  async clearSessionMessages(id: string, _directory?: string, keepRecent = 0) {
+    this.cleared.push(id);
+    this.clearKeep.push(keepRecent);
+  }
   async archiveSession(id: string) { this.archived.push(id); }
   async getSession() { return { id: "x", title: "x", directory: "/tmp/x" }; }
 }
@@ -153,6 +157,7 @@ test("persistent filter client rehydrates from the session registry", async () =
   await second.complete([{ role: "user", content: "b" }], undefined, { sessionKey: "oc_1" });
   assert.equal(bridge.created.length, 1);
   assert.equal(bridge.cleared.at(-1), "ses_1");
+  assert.equal(bridge.clearKeep.at(-1), 2);
 });
 
 test("persistent filter client reuses one session per chat and clears messages", async () => {
