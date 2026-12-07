@@ -123,6 +123,7 @@ ATME_OPENCODE_URL=http://127.0.0.1:19876
 - `reply.defaultStyle=concise`，默认 ≤320 字；对方说「详细/展开/步骤/why/how」才展开。
 - `concurrency.mentionConcurrency=4`：同一群 @ 消息并发数。
 - `concurrency.scanConcurrency=1`：同群批量筛选串行，避免上下文串台。
+- `polling.intervalSeconds` 默认 300 秒；单群独立游标，上一轮未完成时跳过下一轮。
 
 ### 2.1 关于“配置 LLM”
 

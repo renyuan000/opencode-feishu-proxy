@@ -71,7 +71,12 @@ This file tracks known open issues that should not be lost during refactors.
   `@someone-else` message is followed by non-mention supplements.
 - Current state: classify-one and polling read up to 50 prior messages; the
   filter selects up to 12 short messages (~1200 chars) by recency plus lexical
-  continuity, and the payload carries `reply_to`, `thread_id` and mentions.
+  continuity, and the payload carries `reply_to`, `thread_id`, mention roles and
+  `addressed_to_other`.
+- Persistent filter sessions retain the latest exchange (up to 2 messages) and
+  clear older messages, so short-term continuity survives without unbounded
+  session growth.
+- Default polling interval is now 300s (5 minutes).
 - Still needed: build a block-lite around ambiguous messages using
   reply/quote/thread first, then same-topic/sender continuity; do not rely on
   time or message count alone.

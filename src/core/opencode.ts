@@ -56,7 +56,7 @@ export interface OpenCodeBridge {
   updatePermission?(sessionId: string, permission: Array<{ permission: string; pattern: string; action: "allow" | "deny" | "ask" }>, directory?: string): Promise<void>;
   promptWithUsage?(sessionId: string, input: SessionPromptInput): Promise<PromptResult>;
   deleteSession(sessionId: string): Promise<void>;
-  clearSessionMessages?(sessionId: string, directory?: string): Promise<void>;
+  clearSessionMessages?(sessionId: string, directory?: string, keepRecent?: number): Promise<void>;
   getClient(): OpencodeClient;
   getInfo?(): { baseUrl: string; mode: "http" | "injected" };
   healthCheck?(): Promise<{ ok: boolean; detail?: string }>;
@@ -309,7 +309,11 @@ export class HttpOpenCodeBridge implements OpenCodeBridge {
     }
   }
 
-  async clearSessionMessages(sessionId: string, directory?: string): Promise<void> {
+  async clearSessionMessages(
+    sessionId: string,
+    directory?: string,
+    keepRecent = 0,
+  ): Promise<void> {
     const sessionClient = this.client.session as unknown as {
       messages(input: Record<string, unknown>): Promise<any>;
       deleteMessage(input: Record<string, unknown>): Promise<any>;
@@ -321,8 +325,9 @@ export class HttpOpenCodeBridge implements OpenCodeBridge {
       });
       if (listed?.error) throw new Error(`list session messages failed: ${formatError(listed.error)}`);
       const messages = Array.isArray(listed?.data) ? listed.data : [];
-      if (messages.length === 0) return;
-      for (const message of messages) {
+      if (messages.length <= keepRecent) return;
+      const excess = messages.slice(0, messages.length - keepRecent);
+      for (const message of excess) {
         const messageID = message?.info?.id;
         if (!messageID) continue;
         const deleted = await sessionClient.deleteMessage({ sessionID: sessionId, messageID });
@@ -506,7 +511,11 @@ export class InjectedOpenCodeBridge implements OpenCodeBridge {
     }
   }
 
-  async clearSessionMessages(sessionId: string, directory?: string): Promise<void> {
+  async clearSessionMessages(
+    sessionId: string,
+    directory?: string,
+    keepRecent = 0,
+  ): Promise<void> {
     const sessionClient = this.client.session as unknown as {
       messages(input: Record<string, unknown>): Promise<any>;
       deleteMessage(input: Record<string, unknown>): Promise<any>;
@@ -518,8 +527,9 @@ export class InjectedOpenCodeBridge implements OpenCodeBridge {
       });
       if (listed?.error) throw new Error(`list session messages failed: ${formatError(listed.error)}`);
       const messages = Array.isArray(listed?.data) ? listed.data : [];
-      if (messages.length === 0) return;
-      for (const message of messages) {
+      if (messages.length <= keepRecent) return;
+      const excess = messages.slice(0, messages.length - keepRecent);
+      for (const message of excess) {
         const messageID = message?.info?.id;
         if (!messageID) continue;
         const deleted = await sessionClient.deleteMessage({ sessionID: sessionId, messageID });

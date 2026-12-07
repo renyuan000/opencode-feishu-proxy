@@ -132,7 +132,7 @@ const RecoverySchema = z
     .default({});
 const PollingSchema = z.object({
     enabled: z.boolean().default(true),
-    intervalSeconds: z.number().int().min(60).default(180),
+    intervalSeconds: z.number().int().min(60).default(300),
     pageSize: z.number().int().min(1).max(50).default(50),
     maxPages: z.number().int().min(1).default(20),
     lookbackSeconds: z.number().int().min(60).default(3600),

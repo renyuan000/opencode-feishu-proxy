@@ -225,7 +225,7 @@ export class HttpOpenCodeBridge {
             });
         }
     }
-    async clearSessionMessages(sessionId, directory) {
+    async clearSessionMessages(sessionId, directory, keepRecent = 0) {
         const sessionClient = this.client.session;
         for (let attempt = 1; attempt <= 5; attempt += 1) {
             const listed = await sessionClient.messages({
@@ -235,9 +235,10 @@ export class HttpOpenCodeBridge {
             if (listed?.error)
                 throw new Error(`list session messages failed: ${formatError(listed.error)}`);
             const messages = Array.isArray(listed?.data) ? listed.data : [];
-            if (messages.length === 0)
+            if (messages.length <= keepRecent)
                 return;
-            for (const message of messages) {
+            const excess = messages.slice(0, messages.length - keepRecent);
+            for (const message of excess) {
                 const messageID = message?.info?.id;
                 if (!messageID)
                     continue;
@@ -417,7 +418,7 @@ export class InjectedOpenCodeBridge {
             });
         }
     }
-    async clearSessionMessages(sessionId, directory) {
+    async clearSessionMessages(sessionId, directory, keepRecent = 0) {
         const sessionClient = this.client.session;
         for (let attempt = 1; attempt <= 5; attempt += 1) {
             const listed = await sessionClient.messages({
@@ -427,9 +428,10 @@ export class InjectedOpenCodeBridge {
             if (listed?.error)
                 throw new Error(`list session messages failed: ${formatError(listed.error)}`);
             const messages = Array.isArray(listed?.data) ? listed.data : [];
-            if (messages.length === 0)
+            if (messages.length <= keepRecent)
                 return;
-            for (const message of messages) {
+            const excess = messages.slice(0, messages.length - keepRecent);
+            for (const message of excess) {
                 const messageID = message?.info?.id;
                 if (!messageID)
                     continue;

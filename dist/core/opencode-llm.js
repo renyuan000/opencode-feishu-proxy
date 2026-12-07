@@ -166,13 +166,16 @@ export class OpenCodeLlmClient {
         }
     }
     async clearFilterSession(sessionId) {
+        const keepRecent = this.options.persistentSession
+            ? Math.max(0, this.options.sessionHistoryMessages ?? 2)
+            : 0;
         if (!this.options.bridge.clearSessionMessages) {
             throw new Error("clearSessionMessages is not supported by bridge");
         }
         let lastError;
         for (let attempt = 1; attempt <= 3; attempt += 1) {
             try {
-                await this.options.bridge.clearSessionMessages(sessionId, this.options.directory);
+                await this.options.bridge.clearSessionMessages(sessionId, this.options.directory, keepRecent);
                 return;
             }
             catch (error) {
