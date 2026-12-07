@@ -547,6 +547,7 @@ export class ScanService {
           .map((item) => ({
             messageId: item.messageId,
             sender: item.senderName ?? item.senderId,
+            senderId: item.senderId,
             text: item.text,
             time: item.at,
             mentionMe: item.mentionMe,
@@ -706,6 +707,7 @@ export class ScanService {
           .map((item) => ({
             messageId: item.messageId,
             sender: item.senderName ?? item.senderId,
+            senderId: item.senderId,
             text: item.text,
             time: item.at,
             mentionMe: item.mentionMe,
