@@ -44,6 +44,12 @@ export class IntentService {
               sender: item.senderName ?? item.senderId,
               text: item.text,
               time: item.at,
+              mentionMe: item.mentionMe,
+              mentionBot: item.mentionBot,
+              addressedToOther:
+                (item.addressedTo?.length ?? 0) > 0 && !item.mentionMe && !item.mentionBot,
+              ...(item.replyToMessageId ? { replyToMessageId: item.replyToMessageId } : {}),
+              ...(item.threadId ? { threadId: item.threadId } : {}),
             }))
         : [];
       const { items } = await this.options.relevance().classify([message], signal, history);

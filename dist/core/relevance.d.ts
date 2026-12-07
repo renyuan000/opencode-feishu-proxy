@@ -4,6 +4,11 @@ export interface HistoryMessage {
     sender: string;
     text: string;
     time: number;
+    mentionMe?: boolean;
+    mentionBot?: boolean;
+    addressedToOther?: boolean;
+    replyToMessageId?: string;
+    threadId?: string;
 }
 export interface LlmMessage {
     role: "system" | "user";

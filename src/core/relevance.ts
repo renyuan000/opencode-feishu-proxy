@@ -18,6 +18,11 @@ export interface HistoryMessage {
   sender: string;
   text: string;
   time: number;
+  mentionMe?: boolean;
+  mentionBot?: boolean;
+  addressedToOther?: boolean;
+  replyToMessageId?: string;
+  threadId?: string;
 }
 
 export interface LlmMessage {
@@ -622,6 +627,7 @@ function buildPrompt(
     "关键词命中是强信号之一，不是唯一依据：没命中也可能相关，命中也可能只是转发、反讽或别人的话题。",
     "必须结合 group_direction、owner_direction、owner_keywords、own_projects、excluded_projects、group_terms、group_responsibility、member_profiles、recent_history 和语义综合判断。",
     "recent_history 是相关性与时间混合后的上下文；reply/quote/thread、同一事项的连续讨论、关键词和项目连续性优先于单纯时间相邻。",
+    "@别人是 ownerAction 的强负信号，但对整个上下文块的相关性只是弱负信号；如果同一块里后续 no-@ 补充明确指向 owner 或本群职责，不能仅因前面 @别人 就判无关。",
     "额外输出 ownership：ours（明确属于 own_projects/owner_direction 的代码或职责）、external（平台/管理平台/其他系统）、unclear（证据不足）。关键词和产品名不能单独决定 ownership。",
     "结合 group_responsibility 和 recent_history 判断；如果消息只是 @ 别人、且没有指向用户或本群职责的任务/问题/影响，判 relevant=false。",
     "不要仅因为消息出现在项目群、或泛泛提到“更新/进度”，就判为用户相关。",
@@ -652,6 +658,10 @@ function buildPrompt(
       text: truncate(message.text, maxChars),
       is_mention_me: Boolean(meOpenId) && message.mentions.some((mention) => mention.id === meOpenId),
       is_mention_bot: Boolean(botOpenId) && message.mentions.some((mention) => mention.id === botOpenId),
+      addressed_to_other:
+        message.mentions.length > 0 &&
+        !message.mentions.some((mention) => mention.id === meOpenId) &&
+        !message.mentions.some((mention) => mention.id === botOpenId),
       ...(message.replyToMessageId ? { reply_to: message.replyToMessageId } : {}),
       ...(message.threadId ? { thread_id: message.threadId } : {}),
       mentions: message.mentions.map((mention) => mention.id),
@@ -673,6 +683,11 @@ function buildPrompt(
       sender: message.sender,
       time: new Date(message.time).toISOString(),
       text: truncate(message.text, Math.min(maxChars, 160)),
+      ...(message.mentionMe ? { is_mention_me: true } : {}),
+      ...(message.mentionBot ? { is_mention_bot: true } : {}),
+      ...(message.addressedToOther ? { addressed_to_other: true } : {}),
+      ...(message.replyToMessageId ? { reply_to: message.replyToMessageId } : {}),
+      ...(message.threadId ? { thread_id: message.threadId } : {}),
     })),
   };
 
