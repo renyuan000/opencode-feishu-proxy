@@ -110,6 +110,7 @@ export declare function buildBotIntentPrompt(input: BotIntentInput): LlmMessage[
 export declare class RelevanceService {
     private readonly options;
     private readonly logger;
+    private compactUntil;
     constructor(options: RelevanceOptions);
     prefilter(message: IncomingMessage): {
         hit: boolean;

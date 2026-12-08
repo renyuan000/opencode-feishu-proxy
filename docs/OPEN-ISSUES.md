@@ -86,6 +86,12 @@ This file tracks known open issues that should not be lost during refactors.
   is found; @other messages can still be context for a later non-mention
   supplement.
 
+### Filter timeout degradation
+
+- After a filter timeout, the next 10 minutes use a compact context window
+  (8 messages / 600 chars, no 50-message candidate pool) to reduce latency.
+- A successful filter call clears the compact state.
+
 ### Filter final timeout isolation
 
 - A timed-out final filter session is now discarded instead of kept for reuse;
