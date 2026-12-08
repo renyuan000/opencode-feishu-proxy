@@ -5332,10 +5332,10 @@ function createFilterClient(
     }
     const primaryTimeout = Math.min(
       config.filter.timeoutMs,
-      config.filter.primaryTimeoutMs ?? 10_000,
+      config.filter.primaryTimeoutMs ?? 20_000,
     );
     const finalTimeout = Math.min(
-      config.filter.finalTimeoutMs ?? 80_000,
+      config.filter.finalTimeoutMs ?? 70_000,
       100_000,
     );
     let client: LlmClient = new CircuitBreakerLlmClient({
@@ -5350,8 +5350,8 @@ function createFilterClient(
         fallback: client,
         logger: logger.child(`filter-fallback-${index + 1}`),
         label: `filter level ${index + 1}`,
-        blockAfter: config.filter.primaryBlockAfter ?? 1,
-        cooldownMs: config.filter.primaryCooldownMs ?? 30 * 60_000,
+        blockAfter: config.filter.primaryBlockAfter ?? 2,
+        cooldownMs: config.filter.primaryCooldownMs ?? 5 * 60_000,
         primaryTimeoutMs: primaryTimeout,
         fallbackTimeoutMs: 100_000,
       });

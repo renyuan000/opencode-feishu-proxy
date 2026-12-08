@@ -124,9 +124,9 @@ ATME_OPENCODE_URL=http://127.0.0.1:19876
 - `concurrency.mentionConcurrency=4`：同一群 @ 消息并发数。
 - `concurrency.scanConcurrency=1`：同群批量筛选串行，避免上下文串台。
 - `polling.intervalSeconds` 默认 300 秒；单群独立游标，上一轮未完成时跳过下一轮。
-- `filter.primaryTimeoutMs` 默认 10 秒；免费/付费筛选层超时后快速失败。
-- `filter.finalTimeoutMs` 默认 80 秒；final 层比 primary 留出更多时间，避免大上下文被 60 秒截断。
-- `filter.primaryCooldownMs` 默认 30 分钟；`filter.primaryBlockAfter` 默认 1，避免每轮都重复等 30 秒。
+- `filter.primaryTimeoutMs` 默认 20 秒；免费/付费层保留可尝试窗口。
+- `filter.finalTimeoutMs` 默认 70 秒；与 20s primary 组合后不超过 120s 扫描上限。
+- `filter.primaryCooldownMs` 默认 5 分钟；`filter.primaryBlockAfter` 默认 2，避免一次抖动就整整 30 分钟跳过 free/paid。
 
 ### 2.1 关于“配置 LLM”
 

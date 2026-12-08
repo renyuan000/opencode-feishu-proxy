@@ -4746,8 +4746,8 @@ function createFilterClient(options, logger, sessions) {
         if (unique.length === 1) {
             return makeClient(unique[0], config.filter.timeoutMs, "filter", true);
         }
-        const primaryTimeout = Math.min(config.filter.timeoutMs, config.filter.primaryTimeoutMs ?? 10_000);
-        const finalTimeout = Math.min(config.filter.finalTimeoutMs ?? 80_000, 100_000);
+        const primaryTimeout = Math.min(config.filter.timeoutMs, config.filter.primaryTimeoutMs ?? 20_000);
+        const finalTimeout = Math.min(config.filter.finalTimeoutMs ?? 70_000, 100_000);
         let client = new CircuitBreakerLlmClient({
             inner: makeClient(unique.at(-1), finalTimeout, "filter-final", true, true),
             logger: logger.child("filter-final-health"),
@@ -4760,8 +4760,8 @@ function createFilterClient(options, logger, sessions) {
                 fallback: client,
                 logger: logger.child(`filter-fallback-${index + 1}`),
                 label: `filter level ${index + 1}`,
-                blockAfter: config.filter.primaryBlockAfter ?? 1,
-                cooldownMs: config.filter.primaryCooldownMs ?? 30 * 60_000,
+                blockAfter: config.filter.primaryBlockAfter ?? 2,
+                cooldownMs: config.filter.primaryCooldownMs ?? 5 * 60_000,
                 primaryTimeoutMs: primaryTimeout,
                 fallbackTimeoutMs: 100_000,
             });
