@@ -21,6 +21,8 @@ export interface LlmUsage {
     promptTokens: number;
     completionTokens: number;
     totalTokens: number;
+    cacheRead?: number;
+    cacheWrite?: number;
 }
 export interface LlmCompletion {
     text: string;

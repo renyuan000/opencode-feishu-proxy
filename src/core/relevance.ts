@@ -37,6 +37,8 @@ export interface LlmUsage {
   promptTokens: number;
   completionTokens: number;
   totalTokens: number;
+  cacheRead?: number;
+  cacheWrite?: number;
 }
 
 export interface LlmCompletion {
@@ -376,6 +378,7 @@ export class RelevanceService {
     const batches = this.chunk(actionable);
     for (const batch of batches) {
       stats.batches++;
+      const batchStartedAt = Date.now();
       try {
         const result = await this.classifyBatch(
           batch,
@@ -396,6 +399,16 @@ export class RelevanceService {
         stats.totalTokens += result.usage.totalTokens;
         stats.model = result.model;
         this.compactUntil = 0;
+        this.logger.info("filter batch complete", {
+          size: batch.length,
+          model: result.model,
+          durationMs: Date.now() - batchStartedAt,
+          promptTokens: result.usage.promptTokens,
+          completionTokens: result.usage.completionTokens,
+          totalTokens: result.usage.totalTokens,
+          cacheRead: result.usage.cacheRead ?? 0,
+          cacheWrite: result.usage.cacheWrite ?? 0,
+        });
       } catch (error) {
         stats.failures++;
         const failure = classifyFilterFailure(error);
@@ -526,6 +539,7 @@ export class RelevanceService {
     usage: LlmUsage;
     model: string;
   }> {
+    const batchStartedAt = Date.now();
     const prompt = buildPrompt(
       this.options.profile,
       batch,

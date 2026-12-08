@@ -98,6 +98,13 @@ This file tracks known open issues that should not be lost during refactors.
 - A successful final call resets the circuit.
 - This preserves messages for the next poll while avoiding repeated stalls.
 
+### Filter attempt observability
+
+- Structured logs now record per attempt: model, sessionId, durationMs, timeout,
+  prompt/completion/total tokens, cacheRead/cacheWrite, and success/failure kind.
+- Batch logs record the same aggregate token/cache data, so primary timeouts can
+  be separated from final-model latency instead of inferred from failure cards.
+
 ### Filter timeout degradation
 
 - After a filter timeout, the next 10 minutes use a compact context window

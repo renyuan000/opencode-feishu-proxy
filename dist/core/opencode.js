@@ -143,13 +143,21 @@ export class HttpOpenCodeBridge {
             .trim();
         if (!text)
             throw new Error("OpenCode returned no text");
-        const usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+        const usage = {
+            promptTokens: 0,
+            completionTokens: 0,
+            totalTokens: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+        };
         for (const part of result.data.parts ?? []) {
             if (part.type !== "step-finish")
                 continue;
             usage.promptTokens += part.tokens.input;
             usage.completionTokens += part.tokens.output;
             usage.totalTokens += part.tokens.total ?? part.tokens.input + part.tokens.output + part.tokens.reasoning;
+            usage.cacheRead = (usage.cacheRead ?? 0) + (part.tokens.cache?.read ?? 0);
+            usage.cacheWrite = (usage.cacheWrite ?? 0) + (part.tokens.cache?.write ?? 0);
         }
         return { text, usage };
     }
@@ -345,13 +353,21 @@ export class InjectedOpenCodeBridge {
             .trim();
         if (!text)
             throw new Error("OpenCode returned no text");
-        const usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+        const usage = {
+            promptTokens: 0,
+            completionTokens: 0,
+            totalTokens: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+        };
         for (const part of result.data.parts ?? []) {
             if (part.type !== "step-finish")
                 continue;
             usage.promptTokens += part.tokens.input;
             usage.completionTokens += part.tokens.output;
             usage.totalTokens += part.tokens.total ?? part.tokens.input + part.tokens.output + part.tokens.reasoning;
+            usage.cacheRead = (usage.cacheRead ?? 0) + (part.tokens.cache?.read ?? 0);
+            usage.cacheWrite = (usage.cacheWrite ?? 0) + (part.tokens.cache?.write ?? 0);
         }
         return { text, usage };
     }

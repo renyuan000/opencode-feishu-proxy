@@ -40,6 +40,8 @@ export interface PromptUsage {
     promptTokens: number;
     completionTokens: number;
     totalTokens: number;
+    cacheRead?: number;
+    cacheWrite?: number;
 }
 export interface PromptResult {
     text: string;

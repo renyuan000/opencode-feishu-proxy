@@ -24,6 +24,7 @@ export class OpenCodeLlmClient {
             : undefined;
         const title = `${this.options.titlePrefix}:filter:${agentToken}:${modelToken}:${persistentKey ?? Date.now()}`;
         const timeoutMs = this.options.timeoutMs ?? 60_000;
+        const startedAt = Date.now();
         const controller = new AbortController();
         const timer = setTimeout(() => {
             const error = new Error(`筛选模型请求超时（${timeoutMs}ms）`);
@@ -110,6 +111,18 @@ export class OpenCodeLlmClient {
                     text: await this.options.bridge.prompt(sessionId, input),
                     usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
                 };
+            this.logger.info("filter attempt complete", {
+                model: modelLabel,
+                sessionId,
+                durationMs: Date.now() - startedAt,
+                timeoutMs,
+                persistent: Boolean(persistentKey),
+                promptTokens: result.usage.promptTokens,
+                completionTokens: result.usage.completionTokens,
+                totalTokens: result.usage.totalTokens,
+                cacheRead: result.usage.cacheRead ?? 0,
+                cacheWrite: result.usage.cacheWrite ?? 0,
+            });
             return {
                 text: result.text,
                 model: modelLabel,
@@ -122,6 +135,15 @@ export class OpenCodeLlmClient {
                 signal?.reason?.kind ??
                 "model_error";
             timedOut = kind === "model_timeout";
+            this.logger.warn("filter attempt failed", {
+                model: modelLabel,
+                sessionId,
+                durationMs: Date.now() - startedAt,
+                timeoutMs,
+                persistent: Boolean(persistentKey),
+                kind,
+                error: toErrorMessage(error),
+            });
             Object.assign(wrapped, {
                 kind,
                 model: modelLabel,

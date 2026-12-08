@@ -242,6 +242,7 @@ export class RelevanceService {
         const batches = this.chunk(actionable);
         for (const batch of batches) {
             stats.batches++;
+            const batchStartedAt = Date.now();
             try {
                 const result = await this.classifyBatch(batch, signal, history, projectContext, keywordSignals, prefilterSignals, this.compactUntil > Date.now());
                 for (const item of result.items) {
@@ -254,6 +255,16 @@ export class RelevanceService {
                 stats.totalTokens += result.usage.totalTokens;
                 stats.model = result.model;
                 this.compactUntil = 0;
+                this.logger.info("filter batch complete", {
+                    size: batch.length,
+                    model: result.model,
+                    durationMs: Date.now() - batchStartedAt,
+                    promptTokens: result.usage.promptTokens,
+                    completionTokens: result.usage.completionTokens,
+                    totalTokens: result.usage.totalTokens,
+                    cacheRead: result.usage.cacheRead ?? 0,
+                    cacheWrite: result.usage.cacheWrite ?? 0,
+                });
             }
             catch (error) {
                 stats.failures++;
@@ -339,6 +350,7 @@ export class RelevanceService {
                     overlap(other.text)));
     }
     async classifyBatch(batch, signal, history = [], projectContext = { core: [], reference: [] }, keywordSignals = new Map(), prefilterSignals = new Map(), compact = false) {
+        const batchStartedAt = Date.now();
         const prompt = buildPrompt(this.options.profile, batch, this.options.maxCharsPerMessage, this.options.meOpenId, this.options.botOpenId, history, projectContext, keywordSignals, prefilterSignals, compact);
         let lastError;
         let lastCompletionText = "";
