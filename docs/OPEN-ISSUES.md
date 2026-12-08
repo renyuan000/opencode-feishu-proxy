@@ -106,6 +106,12 @@ This file tracks known open issues that should not be lost during refactors.
 - Timeout classification now checks Chinese `超时` and the abort state, so final
   session discard, compact mode and the health circuit actually engage.
 
+### Member profile model
+
+- Member profile refresh now uses the filter model chain first
+  (`deepseek-v4.1-flash-ultra-fast`), with the core model only as fallback.
+- This avoids waiting 60s for the slow big-model before falling back.
+
 ### Session busy guard
 
 - Before reusing a filter session, the client checks OpenCode session status.

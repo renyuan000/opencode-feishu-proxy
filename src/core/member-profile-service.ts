@@ -150,13 +150,17 @@ export class MemberProfileService {
       ];
       let completion;
       try {
-        completion = await this.options.coreLlm.complete(prompt, controller.signal);
+        completion = await this.options.llm.complete(
+          prompt,
+          controller.signal,
+          { sessionKey: `member-profile:${chatId}` },
+        );
       } catch (error) {
-        this.options.logger.warn("member profile core model failed; trying filter fallback", {
+        this.options.logger.warn("member profile filter model failed; trying core fallback", {
           chatId,
           error: toErrorMessage(error),
         });
-        completion = await this.options.llm.complete(prompt, controller.signal);
+        completion = await this.options.coreLlm.complete(prompt, controller.signal);
       }
       const parsed = JSON.parse(completion.text.match(/\{[\s\S]*\}/)?.[0] ?? "{}") as {
         members?: Array<{
