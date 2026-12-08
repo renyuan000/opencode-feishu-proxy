@@ -16,7 +16,7 @@ This file tracks known open issues that should not be lost during refactors.
   - one 17-message poll reached the 120s job timeout before retry
 - Current mitigation:
   - primary levels: 10s
-  - final level: 60s
+  - final level: 80s (configurable via `filter.finalTimeoutMs`)
   - primary circuit breaker: one failure -> 30m cooldown
   - chain cap: 100s
   - session creation is now inside the timeout and accepts abort

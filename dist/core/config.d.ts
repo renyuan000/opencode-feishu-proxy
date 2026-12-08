@@ -637,6 +637,7 @@ export declare const AppConfigSchema: z.ZodObject<{
         maxMessagesPerBatch: z.ZodDefault<z.ZodNumber>;
         maxCharsPerMessage: z.ZodDefault<z.ZodNumber>;
         timeoutMs: z.ZodDefault<z.ZodNumber>;
+        finalTimeoutMs: z.ZodOptional<z.ZodNumber>;
         primaryTimeoutMs: z.ZodOptional<z.ZodNumber>;
         primaryCooldownMs: z.ZodOptional<z.ZodNumber>;
         primaryBlockAfter: z.ZodOptional<z.ZodNumber>;
@@ -686,6 +687,7 @@ export declare const AppConfigSchema: z.ZodObject<{
         baseUrl?: string | undefined;
         apiKey?: string | undefined;
         apiKeyFile?: string | undefined;
+        finalTimeoutMs?: number | undefined;
         primaryTimeoutMs?: number | undefined;
         primaryCooldownMs?: number | undefined;
         primaryBlockAfter?: number | undefined;
@@ -701,6 +703,7 @@ export declare const AppConfigSchema: z.ZodObject<{
         maxMessagesPerBatch?: number | undefined;
         maxCharsPerMessage?: number | undefined;
         timeoutMs?: number | undefined;
+        finalTimeoutMs?: number | undefined;
         primaryTimeoutMs?: number | undefined;
         primaryCooldownMs?: number | undefined;
         primaryBlockAfter?: number | undefined;
@@ -1315,6 +1318,7 @@ export declare const AppConfigSchema: z.ZodObject<{
         baseUrl?: string | undefined;
         apiKey?: string | undefined;
         apiKeyFile?: string | undefined;
+        finalTimeoutMs?: number | undefined;
         primaryTimeoutMs?: number | undefined;
         primaryCooldownMs?: number | undefined;
         primaryBlockAfter?: number | undefined;
@@ -1702,6 +1706,7 @@ export declare const AppConfigSchema: z.ZodObject<{
         maxMessagesPerBatch?: number | undefined;
         maxCharsPerMessage?: number | undefined;
         timeoutMs?: number | undefined;
+        finalTimeoutMs?: number | undefined;
         primaryTimeoutMs?: number | undefined;
         primaryCooldownMs?: number | undefined;
         primaryBlockAfter?: number | undefined;

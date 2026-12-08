@@ -4719,7 +4719,7 @@ function createFilterClient(options, logger, sessions) {
             return makeClient(unique[0], config.filter.timeoutMs, "filter", true);
         }
         const primaryTimeout = Math.min(config.filter.timeoutMs, config.filter.primaryTimeoutMs ?? 10_000);
-        const finalTimeout = Math.min(config.filter.timeoutMs, 60_000);
+        const finalTimeout = Math.min(config.filter.finalTimeoutMs ?? 80_000, 100_000);
         let client = makeClient(unique.at(-1), finalTimeout, "filter-final", true, true);
         for (let index = unique.length - 2; index >= 0; index -= 1) {
             const model = unique[index];

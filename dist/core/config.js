@@ -111,6 +111,7 @@ const FilterSchema = z.object({
     maxMessagesPerBatch: z.number().int().min(1).max(100).default(50),
     maxCharsPerMessage: z.number().int().min(50).default(800),
     timeoutMs: z.number().int().min(1000).default(60_000),
+    finalTimeoutMs: z.number().int().min(1000).optional(),
     primaryTimeoutMs: z.number().int().min(1000).optional(),
     primaryCooldownMs: z.number().int().min(1000).optional(),
     primaryBlockAfter: z.number().int().min(1).optional(),

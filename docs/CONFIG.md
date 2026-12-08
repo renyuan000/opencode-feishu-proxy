@@ -125,6 +125,7 @@ ATME_OPENCODE_URL=http://127.0.0.1:19876
 - `concurrency.scanConcurrency=1`：同群批量筛选串行，避免上下文串台。
 - `polling.intervalSeconds` 默认 300 秒；单群独立游标，上一轮未完成时跳过下一轮。
 - `filter.primaryTimeoutMs` 默认 10 秒；免费/付费筛选层超时后快速失败。
+- `filter.finalTimeoutMs` 默认 80 秒；final 层比 primary 留出更多时间，避免大上下文被 60 秒截断。
 - `filter.primaryCooldownMs` 默认 30 分钟；`filter.primaryBlockAfter` 默认 1，避免每轮都重复等 30 秒。
 
 ### 2.1 关于“配置 LLM”
