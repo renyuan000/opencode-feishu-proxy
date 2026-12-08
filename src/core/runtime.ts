@@ -4681,23 +4681,46 @@ export class ProxyRuntime {
     if (!(await this.approvalService.isAuthorizedActor(action.actor))) {
       return { ok: false, toast: "无权操作" };
     }
+    const original = action.messageId
+      ? this.notificationService.getNotificationView(action.messageId)
+      : undefined;
     const task = await this.tasks.get(action.taskId);
     if (!task) return { ok: false, toast: "任务不存在或已清理" };
+    let result: string;
     if (action.action === "candidate_skip") {
-      return { ok: true, toast: "已保留候选任务，之后仍可 /分析 或点击开始分析" };
-    }
-    if (task.state === "analyzing") return { ok: true, toast: "该任务正在分析中" };
-    if (!["candidate", "needs_info", "awaiting_approval", "failed", "expired"].includes(task.state)) {
+      result = "已暂不分析；之后仍可发送 /分析 重新开始";
+    } else if (task.state === "analyzing") {
+      result = "该任务正在分析中";
+    } else if (!["candidate", "needs_info", "awaiting_approval", "failed", "expired"].includes(task.state)) {
       return { ok: false, toast: `当前状态不能重新分析：${task.state}` };
+    } else {
+      result = await this.analyzePendingTask(task.id);
+      await this.audit.append({
+        actor: action.actor,
+        action: "candidate_analysis_requested",
+        taskId: task.id,
+        details: { via: "card" },
+      });
     }
-    const reply = await this.analyzePendingTask(task.id);
-    await this.audit.append({
-      actor: action.actor,
-      action: "candidate_analysis_requested",
-      taskId: task.id,
-      details: { via: "card" },
-    });
-    return { ok: true, toast: reply };
+    let card: unknown | undefined;
+    if (original) {
+      const updated: NotificationView = {
+        ...original,
+        sections: original.sections.map((section) => {
+          if (!section.actions?.some((item) => item.taskId === action.taskId)) return section;
+          return {
+            ...section,
+            detail: [section.detail, `处理结果：${result}`].filter(Boolean).join("\n"),
+            actions: [],
+          };
+        }),
+        footer: `${original.footer ? `${original.footer}\n` : ""}处理结果：${result}`,
+      };
+      this.notificationService.setNotificationView(action.messageId!, updated);
+      const rendered = this.options.platform.renderNotification?.(updated);
+      if (rendered?.kind === "card") card = rendered.card;
+    }
+    return { ok: true, toast: result, ...(card ? { card } : {}) };
   }
 
   private async approveReply(action: PlatformAction, pending: PendingCard): Promise<boolean> {

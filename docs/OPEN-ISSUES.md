@@ -38,6 +38,11 @@ This file tracks known open issues that should not be lost during refactors.
   - clean up legacy one-off `atme:filter:<timestamp>` sessions
   - avoid concurrent free-provider calls with member/summary jobs
 
+### Candidate card actions
+
+- Candidate cards now record the result and remove their buttons after
+  `开始分析`/`暂不分析`, matching attention/mention/filter cards.
+
 ### Handled card buttons
 
 - Attention and mention-decision cards now update the original card after a
