@@ -73,10 +73,11 @@ This file tracks known open issues that should not be lost during refactors.
 
 - Filter sessions must not use the `compaction` agent; that agent is a
   summarizer and can return a context summary instead of classification JSON.
-- Filter now uses the dedicated `atme-filter` agent with `system` override and
-  `tools:{}`; this avoids the default agent's ~40k context and the
-  summarizer/file-search agents' wrong output modes. Filter session keys include
-  the agent name, so changing the agent cannot reuse an old contaminated session.
+- Filter now uses the native `explore` agent with a strong system override and
+  `tools:{}`; the explicit system tells it to ignore its default file-search role.
+  The agent/version token in the session key invalidates old contaminated
+  sessions. A custom `atme-filter` agent exists but carries ~40k base context,
+  so it is not used for the latency-sensitive filter path.
 - The `compaction` agent remains for summary/core jobs only.
 - Messages whose only mentions are other members are hard-suppressed for
   `ownerAction`/`ownerAttention`; they can still be context for a later

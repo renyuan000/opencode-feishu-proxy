@@ -49,7 +49,7 @@ export class OpenCodeLlmClient implements LlmClient {
     const model = this.options.model ?? (await this.resolveModel());
     const modelLabel = model ? `${model.providerID}/${model.modelID}` : "opencode/default";
     const modelToken = model ? `${model.providerID}-${model.modelID}` : "default";
-    const agentToken = this.options.agent ?? "default";
+    const agentToken = `${this.options.agent ?? "default"}:v3`;
     const registryKey = persistentKey
       ? `filter:${agentToken}:${modelToken}:${persistentKey}`
       : undefined;

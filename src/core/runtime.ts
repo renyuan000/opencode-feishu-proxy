@@ -5267,7 +5267,7 @@ function createFilterClient(
         bridge: options.bridge,
         directory,
         titlePrefix: config.opencode.sessionTitlePrefix,
-        agent: "atme-filter",
+        agent: "explore",
         ...(model ? { model } : {}),
         tools: {},
         systemMode: "override",
