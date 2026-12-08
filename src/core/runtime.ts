@@ -3454,11 +3454,15 @@ export class ProxyRuntime {
       return;
     }
     const anchor = ownerId ? this.ownerDmAnchor.get(ownerId) : undefined;
+    const anchorContinues =
+      Boolean(anchor) &&
+      !message.replyToMessageId &&
+      (await this.shouldContinueDmAnchor(message, anchor!));
     const groupContext = ownerId ? await this.dmGroupContextBlock(ownerId, message) : "";
     const promptMessage = {
       ...message,
       text: [
-        ...(anchor && !message.replyToMessageId
+        ...(anchor && anchorContinues
           ? [`（上一轮私聊锚点，供连续性参考；如果当前话题明显不同则忽略：\n${anchor.text}）`]
           : []),
         ...(groupContext ? [groupContext] : []),

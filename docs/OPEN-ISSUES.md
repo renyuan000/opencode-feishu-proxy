@@ -113,6 +113,12 @@ This file tracks known open issues that should not be lost during refactors.
 
 ## P1 Context
 
+### DM anchor topic switching
+
+- Owner DM prompts only include the previous anchor when the LLM confirms the
+  new message continues the same task/topic; topic switches no longer inject a
+  stale anchor.
+
 ### Direction tracking
 
 - Implemented: `initialDirection`, `currentDirection`, `directionHistory`, `auxiliaryDirections`.
