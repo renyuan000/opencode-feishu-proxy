@@ -13,6 +13,7 @@ import { ProjectResolver, candidateLogFields, isActiveProject } from "./project-
 import { dangerousBashRules, protectedProjectRules, protectedSourceRules } from "./safety.js";
 import { OpenCodeLlmClient } from "./opencode-llm.js";
 import { FallbackLlmClient } from "./fallback-llm.js";
+import { CircuitBreakerLlmClient } from "./circuit-breaker-llm.js";
 import { selectBurstExtensions, selectLateFollowups, selectMentionContext, mergeBurst } from "./burst.js";
 import { SenderLimiter } from "./sender-limiter.js";
 import { SessionManager } from "./session-manager.js";
@@ -4747,7 +4748,11 @@ function createFilterClient(options, logger, sessions) {
         }
         const primaryTimeout = Math.min(config.filter.timeoutMs, config.filter.primaryTimeoutMs ?? 10_000);
         const finalTimeout = Math.min(config.filter.finalTimeoutMs ?? 80_000, 100_000);
-        let client = makeClient(unique.at(-1), finalTimeout, "filter-final", true, true);
+        let client = new CircuitBreakerLlmClient({
+            inner: makeClient(unique.at(-1), finalTimeout, "filter-final", true, true),
+            logger: logger.child("filter-final-health"),
+            label: "filter final",
+        });
         for (let index = unique.length - 2; index >= 0; index -= 1) {
             const model = unique[index];
             client = new FallbackLlmClient({

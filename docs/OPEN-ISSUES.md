@@ -91,6 +91,13 @@ This file tracks known open issues that should not be lost during refactors.
   is found; @other messages can still be context for a later non-mention
   supplement.
 
+### Filter final health circuit
+
+- After two consecutive final-filter timeouts, the final circuit opens for
+  10 minutes and fails fast instead of waiting another 80 seconds.
+- A successful final call resets the circuit.
+- This preserves messages for the next poll while avoiding repeated stalls.
+
 ### Filter timeout degradation
 
 - After a filter timeout, the next 10 minutes use a compact context window
