@@ -14,7 +14,7 @@ export function classifyFilterFailure(error) {
         ? source.kind
         : /job timed out/i.test(message)
             ? "job_timeout"
-            : /timed out|timeout/i.test(message)
+            : /timed out|timeout|超时/i.test(message)
                 ? "model_timeout"
                 : /invalid json|parse|missing content|expected ':'|expected property|after property|unterminated|unexpected token/i.test(message)
                     ? "output_parse"

@@ -98,6 +98,13 @@ This file tracks known open issues that should not be lost during refactors.
 - A successful final call resets the circuit.
 - This preserves messages for the next poll while avoiding repeated stalls.
 
+### Timeout classification
+
+- OpenCode often reports a timeout as `prompt failed: 筛选模型请求超时...`,
+  which does not contain the English word `timeout`.
+- Timeout classification now checks Chinese `超时` and the abort state, so final
+  session discard, compact mode and the health circuit actually engage.
+
 ### Filter attempt observability
 
 - Structured logs now record per attempt: model, sessionId, durationMs, timeout,

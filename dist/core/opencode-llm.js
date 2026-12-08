@@ -131,9 +131,12 @@ export class OpenCodeLlmClient {
         }
         catch (error) {
             const wrapped = new Error(`filter ${modelLabel}: ${toErrorMessage(error)}`);
-            const kind = error?.kind ??
-                signal?.reason?.kind ??
-                "model_error";
+            const rawKind = error?.kind ??
+                signal?.reason?.kind;
+            const timeoutMessage = /筛选模型请求超时|timed out|timeout|超时/i.test(toErrorMessage(error));
+            const kind = rawKind === "model_timeout" || timeoutMessage || controller.signal.aborted
+                ? "model_timeout"
+                : rawKind ?? "model_error";
             timedOut = kind === "model_timeout";
             this.logger.warn("filter attempt failed", {
                 model: modelLabel,

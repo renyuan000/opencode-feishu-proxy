@@ -160,10 +160,16 @@ export class OpenCodeLlmClient implements LlmClient {
       };
     } catch (error) {
       const wrapped = new Error(`filter ${modelLabel}: ${toErrorMessage(error)}`);
-      const kind =
+      const rawKind =
         (error as { kind?: unknown })?.kind ??
-        (signal?.reason as { kind?: unknown } | undefined)?.kind ??
-        "model_error";
+        (signal?.reason as { kind?: unknown } | undefined)?.kind;
+      const timeoutMessage = /筛选模型请求超时|timed out|timeout|超时/i.test(
+        toErrorMessage(error),
+      );
+      const kind =
+        rawKind === "model_timeout" || timeoutMessage || controller.signal.aborted
+          ? "model_timeout"
+          : rawKind ?? "model_error";
       timedOut = kind === "model_timeout";
       this.logger.warn("filter attempt failed", {
         model: modelLabel,
