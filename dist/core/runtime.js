@@ -4746,10 +4746,10 @@ function createFilterClient(options, logger, sessions) {
         if (unique.length === 1) {
             return makeClient(unique[0], config.filter.timeoutMs, "filter", true);
         }
-        const primaryTimeout = Math.min(config.filter.timeoutMs, config.filter.primaryTimeoutMs ?? 20_000);
+        const primaryTimeout = Math.min(config.filter.timeoutMs, config.filter.primaryTimeoutMs ?? 25_000);
         const finalTimeout = Math.min(config.filter.finalTimeoutMs ?? 70_000, 100_000);
         let client = new CircuitBreakerLlmClient({
-            inner: makeClient(unique.at(-1), finalTimeout, "filter-final", true, true),
+            inner: makeClient(unique.at(-1), finalTimeout, "filter-final", true, false),
             logger: logger.child("filter-final-health"),
             label: "filter final",
         });

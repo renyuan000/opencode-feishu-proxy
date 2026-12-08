@@ -5332,14 +5332,14 @@ function createFilterClient(
     }
     const primaryTimeout = Math.min(
       config.filter.timeoutMs,
-      config.filter.primaryTimeoutMs ?? 20_000,
+      config.filter.primaryTimeoutMs ?? 25_000,
     );
     const finalTimeout = Math.min(
       config.filter.finalTimeoutMs ?? 70_000,
       100_000,
     );
     let client: LlmClient = new CircuitBreakerLlmClient({
-      inner: makeClient(unique.at(-1), finalTimeout, "filter-final", true, true),
+      inner: makeClient(unique.at(-1), finalTimeout, "filter-final", true, false),
       logger: logger.child("filter-final-health"),
       label: "filter final",
     });

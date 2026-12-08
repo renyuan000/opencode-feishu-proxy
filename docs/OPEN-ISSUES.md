@@ -15,7 +15,7 @@ This file tracks known open issues that should not be lost during refactors.
   - filters eventually complete through the final fallback
   - one 17-message poll reached the 120s job timeout before retry
 - Current mitigation:
-  - primary levels: 20s
+  - primary levels: 25s
   - final level: 70s (configurable via `filter.finalTimeoutMs`)
   - primary circuit breaker: two failures -> 5m cooldown
   - chain cap: 100s
@@ -26,8 +26,9 @@ This file tracks known open issues that should not be lost during refactors.
   - each filter model now keeps one persistent session per chat/model;
     session IDs are stored in the existing per-chat `sessions.json`
     (`kind=filter`) instead of a new file
-  - primary timeouts are kept for recovery; the final filter session is
-    discarded after timeout to avoid poisoning the next poll
+  - primary timeouts are kept for recovery; the final filter session is also
+    kept by default so provider/session cache is not destroyed on a transient
+    timeout. Cleanup only deletes a session when it cannot be prepared/reused
   - non-timeout cleanup failures still delete the session to avoid
     cross-topic contamination
   - filter sessions are reused after restart through `ScopedSessions`
