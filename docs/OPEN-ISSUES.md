@@ -1,6 +1,6 @@
 # Open Issues
 
-Updated: 2026-12-05
+Updated: 2026-12-08
 
 This file tracks known open issues that should not be lost during refactors.
 
@@ -26,11 +26,13 @@ This file tracks known open issues that should not be lost during refactors.
   - each filter model now keeps one persistent session per chat/model;
     session IDs are stored in the existing per-chat `sessions.json`
     (`kind=filter`) instead of a new file
-  - timed-out sessions are kept for recovery instead of being deleted
-    immediately; the next run clears leftover messages before reuse
+  - primary timeouts are kept for recovery; the final filter session is
+    discarded after timeout to avoid poisoning the next poll
   - non-timeout cleanup failures still delete the session to avoid
     cross-topic contamination
   - filter sessions are reused after restart through `ScopedSessions`
+  - filter session keys include the agent and a version token, so old
+    summarizer/file-search sessions are not reused
 - Still needed:
   - observe real poll latency and provider cache usage after the prompt override
   - clean up legacy one-off `atme:filter:<timestamp>` sessions
@@ -79,9 +81,10 @@ This file tracks known open issues that should not be lost during refactors.
   sessions. A custom `atme-filter` agent exists but carries ~40k base context,
   so it is not used for the latency-sensitive filter path.
 - The `compaction` agent remains for summary/core jobs only.
-- Messages whose only mentions are other members are hard-suppressed for
-  `ownerAction`/`ownerAttention`; they can still be context for a later
-  non-mention supplement.
+- Messages whose only mentions are other members are suppressed for
+  `ownerAction`/`ownerAttention` unless a same-block no-mention continuation
+  is found; @other messages can still be context for a later non-mention
+  supplement.
 
 ### Filter final timeout isolation
 
@@ -135,19 +138,18 @@ This file tracks known open issues that should not be lost during refactors.
   `@someone-else` message is followed by non-mention supplements.
 - Current state: classify-one and polling read up to 50 prior messages; the
   filter selects up to 20 short messages (~1200 chars) by structural links
-  and, for referential/no-structure messages, also passes the latest 50
-  candidates for LLM semantic selection
-  (reply/quote/thread, including cross-chat quote/reply hops), recency, then
-  lexical continuity, and keeps original chronological order. The payload
-  carries `message_id`, `context_role`, `reply_to`, `thread_id`, mention roles
-  and `addressed_to_other`.
+  (reply/quote/thread, including cross-chat hops), recency, then lexical
+  continuity, and keeps original chronological order. For referential or
+  no-structure messages it also passes the latest 50 candidates for LLM
+  semantic selection. The payload carries `message_id`, `context_role`,
+  `reply_to`, `thread_id`, mention roles and `addressed_to_other`.
 - Persistent filter sessions keep the session/model cache stable but clear all
   messages between calls. Recent continuity comes from the explicit history
   selection, not from duplicating prior filter prompts inside the session.
 - Default polling interval is now 300s (5 minutes).
-- Still needed: build a block-lite around ambiguous messages using
-  reply/quote/thread first, then same-topic/sender continuity; do not rely on
-  time or message count alone.
+- Block-lite now checks same-batch/same-sender/short-window/term continuity and
+  structural reply/thread links. Remaining gap: semantic topic selection when
+  there is no structure and no lexical overlap.
 
 ## P1 Documents / context hygiene
 
