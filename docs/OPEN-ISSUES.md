@@ -107,9 +107,9 @@ This file tracks known open issues that should not be lost during refactors.
 - Observed malformed JSON from the summary model:
   `Expected ',' or '}' after property value`
 - Result: rolling-context refresh aborted and the previous summary remains.
-- Still needed:
-  - add tolerant JSON extraction/repair or retry-once behavior
-  - record refresh failures without spamming
+- `parseJsonLoose` now repairs common malformed JSON; refresh retries once on
+  a non-timeout parse/model failure and logs the failed attempt.
+- Remaining: add a dedicated summary eval for repeated malformed output.
 
 ## P1 Context
 

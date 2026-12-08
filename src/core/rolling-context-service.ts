@@ -4,7 +4,7 @@ import type { Logger } from "./logger.js";
 import type { ScopedMessageArchives } from "./message-archive.js";
 import type { ScopedRollingContext } from "./rolling-context.js";
 import { parseJsonLoose } from "./relevance.js";
-import { truncateMiddle } from "./util.js";
+import { toErrorMessage, truncateMiddle } from "./util.js";
 
 export interface RollingContextServiceOptions {
   archives: ScopedMessageArchives;
@@ -51,34 +51,52 @@ export class RollingContextService {
     const timer = setTimeout(() => controller.abort(new Error("rolling context timed out")), 60_000);
     timer.unref?.();
     try {
-      const completion = await this.options.llm.complete(
-        [
-          {
-            role: "system",
-            content: [
-              "你是群聊上下文记录员。只维护最近一段时间的滚动摘要，不回答问题、不执行操作。",
-              "只保留：发生了什么、结论、未完成事项、未决问题。",
-              "不要写寒暄、重复原文、敏感凭据；不要覆盖已有事实。",
-              "summary 不超过 500 字；decisions/open_items 各最多 8 条。",
-              '输出严格 JSON：{"summary":"","decisions":[],"open_items":[]}',
-            ].join("\n"),
-          },
-          {
-            role: "user",
-            content: JSON.stringify({
-              existing: current ?? null,
-              messages: messages.map((message) => ({
-                id: message.messageId,
-                at: message.at,
-                sender: message.senderName ?? message.senderId,
-                text: truncateMiddle(message.text, 200),
-              })),
-            }),
-          },
-        ],
-        controller.signal,
-      );
-      const parsed = parseJsonLoose(completion.text) as Record<string, unknown>;
+      let parsed: Record<string, unknown> | undefined;
+      let lastError: unknown;
+      for (let attempt = 1; attempt <= 2; attempt += 1) {
+        try {
+          const completion = await this.options.llm.complete(
+            [
+              {
+                role: "system",
+                content: [
+                  "你是群聊上下文记录员。只维护最近一段时间的滚动摘要，不回答问题、不执行操作。",
+                  "只保留：发生了什么、结论、未完成事项、未决问题。",
+                  "不要写寒暄、重复原文、敏感凭据；不要覆盖已有事实。",
+                  "summary 不超过 500 字；decisions/open_items 各最多 8 条。",
+                  '输出严格 JSON：{"summary":"","decisions":[],"open_items":[]}',
+                ].join("\n"),
+              },
+              {
+                role: "user",
+                content: JSON.stringify({
+                  existing: current ?? null,
+                  messages: messages.map((message) => ({
+                    id: message.messageId,
+                    at: message.at,
+                    sender: message.senderName ?? message.senderId,
+                    text: truncateMiddle(message.text, 200),
+                  })),
+                }),
+              },
+            ],
+            controller.signal,
+          );
+          parsed = parseJsonLoose(completion.text) as Record<string, unknown>;
+          break;
+        } catch (error) {
+          lastError = error;
+          const messageText = toErrorMessage(error);
+          this.options.logger.warn("rolling context model attempt failed", {
+            chatId,
+            attempt,
+            error: messageText,
+          });
+          if (/timed out|timeout/i.test(messageText)) break;
+          if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 300));
+        }
+      }
+      if (!parsed) throw lastError ?? new Error("rolling context returned no JSON");
       const summary = typeof parsed?.summary === "string" ? parsed.summary.trim() : "";
       if (!summary) return;
       await this.options.store.forChat(chatId).set({
