@@ -168,9 +168,39 @@ export class ScanService {
         });
         return `已跳过本轮：${batch.messages.length} 条（未执行，且不再重试）`;
     }
+    async takeFailedMessages(chatId) {
+        await this.loadFailedBatches();
+        const now = Date.now();
+        const merged = [];
+        for (const [id, batch] of this.failedFilterBatches) {
+            if (batch.chatId !== chatId)
+                continue;
+            if (now - batch.createdAt > 3600_000) {
+                this.failedFilterBatches.delete(id);
+                continue;
+            }
+            merged.push(...batch.messages);
+            this.failedFilterBatches.delete(id);
+        }
+        if (merged.length > 0) {
+            await this.flushFailedBatches();
+            this.options.logger.info("merged failed filter batch into next poll", {
+                chatId,
+                messages: merged.length,
+            });
+        }
+        return merged;
+    }
     async handlePolledBatch(messages) {
         let failed = false;
-        const candidates = messages.filter((message) => {
+        const mergedById = new Map(messages.map((message) => [message.messageId, message]));
+        for (const chatId of new Set(messages.map((message) => message.chat.id))) {
+            const previous = await this.takeFailedMessages(chatId);
+            for (const message of previous)
+                mergedById.set(message.messageId, message);
+        }
+        const mergedMessages = [...mergedById.values()].sort((a, b) => a.createdAt - b.createdAt);
+        const candidates = mergedMessages.filter((message) => {
             if (message.senderType !== "user")
                 return false;
             if (message.chat.kind !== "group")

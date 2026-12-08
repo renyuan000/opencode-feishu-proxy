@@ -56,6 +56,7 @@ export declare class ScanService {
     private rememberFailedBatch;
     retryFilterBatch(id: string): Promise<string>;
     skipFilterBatch(id: string): Promise<string>;
+    private takeFailedMessages;
     handlePolledBatch(messages: IncomingMessage[]): Promise<void>;
     private skipIrrelevantFile;
     private enrichFile;

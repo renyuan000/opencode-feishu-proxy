@@ -119,6 +119,13 @@ This file tracks known open issues that should not be lost during refactors.
 - Batch logs record the same aggregate token/cache data, so primary timeouts can
   be separated from final-model latency instead of inferred from failure cards.
 
+### Cross-round filter retry
+
+- Failed filter messages are stored for one hour. When the next poll for the
+  same chat has new messages, the failed batch is merged into that poll instead
+  of waiting for a manual retry card action.
+- The merge is deduplicated by `messageId` and keeps chronological order.
+
 ### Filter timeout degradation
 
 - After a filter timeout, the next 10 minutes use a compact context window
