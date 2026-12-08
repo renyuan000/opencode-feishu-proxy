@@ -5,6 +5,7 @@ export type FilterFailureKind =
   | "output_parse"
   | "config_error"
   | "model_error"
+  | "session_busy"
   | "unknown";
 
 export interface FilterFailure {
@@ -26,6 +27,7 @@ export function classifyFilterFailure(error: unknown): FilterFailure {
       "output_parse",
       "config_error",
       "model_error",
+      "session_busy",
       "unknown",
     ].includes(source.kind)
       ? (source.kind as FilterFailureKind)
@@ -63,6 +65,8 @@ export function describeFilterFailure(failure: FilterFailure): string {
       return "筛选模型配置不完整或不可用。";
     case "model_error":
       return "筛选模型或 OpenCode 返回错误。";
+    case "session_busy":
+      return "筛选 session 仍在处理上一轮请求，已跳过，避免继续排队。";
     default:
       return "筛选模型调用失败。";
   }

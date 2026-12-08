@@ -36,6 +36,7 @@ export class OpenCodeLlmClient {
         let sessionId;
         let createdSession = false;
         let timedOut = false;
+        let sessionBusy = false;
         try {
             if (persistentKey)
                 sessionId = this.persistentSessions.get(persistentKey);
@@ -52,6 +53,13 @@ export class OpenCodeLlmClient {
                 }
             }
             if (sessionId) {
+                const state = await this.sessionState(sessionId);
+                if (state === "busy" || state === "retry") {
+                    sessionBusy = true;
+                    const error = new Error(`filter session is ${state}`);
+                    Object.assign(error, { kind: "session_busy", sessionId });
+                    throw error;
+                }
                 try {
                     await this.clearFilterSession(sessionId);
                 }
@@ -138,7 +146,7 @@ export class OpenCodeLlmClient {
                 ? "model_timeout"
                 : rawKind ?? "model_error";
             timedOut = kind === "model_timeout";
-            this.logger.warn("filter attempt failed", {
+            this.logger.warn(sessionBusy ? "filter attempt skipped: session busy" : "filter attempt failed", {
                 model: modelLabel,
                 sessionId,
                 durationMs: Date.now() - startedAt,
@@ -157,7 +165,7 @@ export class OpenCodeLlmClient {
         finally {
             clearTimeout(timer);
             signal?.removeEventListener("abort", onAbort);
-            if (sessionId) {
+            if (sessionId && !sessionBusy) {
                 const activeSessionId = sessionId;
                 if (timedOut && this.options.discardOnTimeout) {
                     this.persistentSessions.delete(persistentKey);
@@ -202,6 +210,21 @@ export class OpenCodeLlmClient {
                     });
                 }
             }
+        }
+    }
+    async sessionState(sessionId) {
+        try {
+            const client = this.options.bridge.getClient();
+            const result = await client.session?.status?.({});
+            if (!result || result.error)
+                return undefined;
+            const data = result.data ?? result;
+            const status = data?.[sessionId] ?? data?.sessions?.[sessionId];
+            const type = typeof status === "string" ? status : status?.type ?? status?.status;
+            return typeof type === "string" ? type : undefined;
+        }
+        catch {
+            return undefined;
         }
     }
     async clearFilterSession(sessionId) {

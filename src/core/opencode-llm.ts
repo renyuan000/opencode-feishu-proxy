@@ -67,6 +67,7 @@ export class OpenCodeLlmClient implements LlmClient {
     let sessionId: string | undefined;
     let createdSession = false;
     let timedOut = false;
+    let sessionBusy = false;
     try {
       if (persistentKey) sessionId = this.persistentSessions.get(persistentKey);
       if (!sessionId && registryKey) {
@@ -84,6 +85,13 @@ export class OpenCodeLlmClient implements LlmClient {
         }
       }
       if (sessionId) {
+        const state = await this.sessionState(sessionId);
+        if (state === "busy" || state === "retry") {
+          sessionBusy = true;
+          const error = new Error(`filter session is ${state}`);
+          Object.assign(error, { kind: "session_busy", sessionId });
+          throw error;
+        }
         try {
           await this.clearFilterSession(sessionId);
         } catch (error) {
@@ -171,7 +179,7 @@ export class OpenCodeLlmClient implements LlmClient {
           ? "model_timeout"
           : rawKind ?? "model_error";
       timedOut = kind === "model_timeout";
-      this.logger.warn("filter attempt failed", {
+      this.logger.warn(sessionBusy ? "filter attempt skipped: session busy" : "filter attempt failed", {
         model: modelLabel,
         sessionId,
         durationMs: Date.now() - startedAt,
@@ -189,7 +197,7 @@ export class OpenCodeLlmClient implements LlmClient {
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
-      if (sessionId) {
+      if (sessionId && !sessionBusy) {
         const activeSessionId = sessionId;
         if (timedOut && this.options.discardOnTimeout) {
           this.persistentSessions.delete(persistentKey!);
@@ -230,6 +238,22 @@ export class OpenCodeLlmClient implements LlmClient {
           });
         }
       }
+    }
+  }
+
+  private async sessionState(sessionId: string): Promise<string | undefined> {
+    try {
+      const client = this.options.bridge.getClient() as unknown as {
+        session?: { status?(input?: Record<string, unknown>): Promise<any> };
+      };
+      const result = await client.session?.status?.({});
+      if (!result || result.error) return undefined;
+      const data = result.data ?? result;
+      const status = data?.[sessionId] ?? data?.sessions?.[sessionId];
+      const type = typeof status === "string" ? status : status?.type ?? status?.status;
+      return typeof type === "string" ? type : undefined;
+    } catch {
+      return undefined;
     }
   }
 

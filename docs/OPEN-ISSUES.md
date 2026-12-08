@@ -106,6 +106,12 @@ This file tracks known open issues that should not be lost during refactors.
 - Timeout classification now checks Chinese `超时` and the abort state, so final
   session discard, compact mode and the health circuit actually engage.
 
+### Session busy guard
+
+- Before reusing a filter session, the client checks OpenCode session status.
+- `busy`/`retry` sessions are skipped without sending another prompt; the
+  session and its cache are kept for the next attempt.
+
 ### Filter attempt observability
 
 - Structured logs now record per attempt: model, sessionId, durationMs, timeout,
