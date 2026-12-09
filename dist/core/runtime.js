@@ -47,7 +47,7 @@ import { ScopedDocumentCache } from "./document-cache.js";
 import { ScopedDocumentRefs } from "./document-ref-store.js";
 import { JobStore } from "./job-store.js";
 import { ScopedGroupKnowledge } from "./group-knowledge.js";
-import { DocumentStore } from "./document-store.js";
+import { DocumentStore, } from "./document-store.js";
 import { ScopedMemberProfiles } from "./member-profile.js";
 import { MemberProfileService } from "./member-profile-service.js";
 import { GroupKnowledgeService } from "./group-knowledge-service.js";
@@ -405,6 +405,7 @@ export class ProxyRuntime {
             groupContext: this.groupContext,
             evidence: this.evidence,
             documentStore: this.documentStore,
+            documentSelectFor: (input) => this.selectDocumentContext(input),
             archiveFor: (chatId) => this.messageArchives.forChat(chatId),
             groupProfileFor: (chatId) => this.groupKnowledge.get(chatId),
             memberProfileFor: (chatId, userId) => this.memberProfiles.forChat(chatId).get(userId),
@@ -3651,6 +3652,80 @@ export class ProxyRuntime {
             return undefined;
         const haystack = `${fileName}\n${content ?? ""}`.toLowerCase();
         return terms.some((term) => haystack.includes(term));
+    }
+    async selectDocumentContext(input) {
+        const candidates = input.documents.filter((doc) => doc.outline.length > 0);
+        if (candidates.length === 0)
+            return undefined;
+        const docBlocks = candidates.map((doc, index) => {
+            const outline = doc.outline
+                .slice(0, 40)
+                .map((item) => `${"  ".repeat(Math.max(0, item.level - 1))}- ${item.title} (chunk ${item.chunkIndex + 1})`)
+                .join("\n");
+            const previews = doc.chunks
+                .slice(0, 6)
+                .map((chunk) => `[${chunk.id}${chunk.headingPath.length > 0 ? ` ${chunk.headingPath.join(" > ")}` : ""}] ${chunk.preview}`)
+                .join("\n");
+            return [
+                `文档 ${index + 1}: ${doc.name ?? doc.messageId}（messageId=${doc.messageId}，${doc.chars} 字符，质量=${doc.quality.score.toFixed(2)}）`,
+                "目录：",
+                outline,
+                ...(previews ? ["章节预览：", previews] : []),
+            ].join("\n");
+        });
+        try {
+            const completion = await this.llm.complete([
+                {
+                    role: "system",
+                    content: [
+                        "你是文档章节选择器，只输出严格 JSON，不分析、不总结。",
+                        '输出格式：{"documents":[{"messageId":"...","chunkIds":["c1"],"reason":"..."}]}',
+                        "只选择与任务必要相关的章节；无关文档不要出现在 documents 中。",
+                        "如果文档不需要，省略该文档；如果都不需要，返回 {\"documents\":[]}。",
+                        "不确定时宁可多选相邻章节，不要漏选。",
+                    ].join("\n"),
+                },
+                {
+                    role: "user",
+                    content: [
+                        `任务：${input.task.title}`,
+                        `任务摘要：${input.task.excerpt}`,
+                        `最多带入约 ${input.maxChars} 字符。`,
+                        "候选文档：",
+                        ...docBlocks,
+                    ].join("\n"),
+                },
+            ], undefined, { sessionKey: `doc-select:${input.task.id}` });
+            const parsed = parseJsonLoose(completion.text);
+            if (!Array.isArray(parsed.documents))
+                return undefined;
+            const valid = new Map(candidates.map((doc) => [doc.messageId, doc]));
+            const docs = [];
+            for (const item of parsed.documents) {
+                if (typeof item.messageId !== "string" || !valid.has(item.messageId))
+                    continue;
+                const chunkIds = Array.isArray(item.chunkIds)
+                    ? item.chunkIds.filter((id) => typeof id === "string")
+                    : [];
+                docs.push({
+                    messageId: item.messageId,
+                    chunkIds,
+                    ...(typeof item.reason === "string"
+                        ? { reason: truncate(item.reason, 200) }
+                        : {}),
+                });
+            }
+            if (parsed.documents.length > 0 && docs.length === 0)
+                return undefined;
+            return { documents: docs };
+        }
+        catch (error) {
+            this.logger.warn("document chapter selection failed; using full outline", {
+                taskId: input.task.id,
+                error: toErrorMessage(error),
+            });
+            return undefined;
+        }
     }
     handleGroupScan(message, signal) {
         return this.scanService.handleGroupScan(message, signal);

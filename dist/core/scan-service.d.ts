@@ -7,7 +7,7 @@ import type { PlatformAdapter } from "./ports.js";
 import type { HistoryMessage, RelevanceService } from "./relevance.js";
 import type { TaskService } from "./task-service.js";
 import type { Classification, IncomingMessage, NotificationView } from "./types.js";
-import type { DocumentStore } from "./document-store.js";
+import { type DocumentStore } from "./document-store.js";
 export interface ScanServiceOptions {
     config: AppConfig;
     logger: Logger;

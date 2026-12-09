@@ -2,6 +2,7 @@ import { extractDocumentText } from "./document.js";
 import { formatLocalTime, readJsonFile, toErrorMessage, truncate, writeJsonAtomic } from "./util.js";
 import { describeFilterFailure } from "./filter-error.js";
 import { OwnerDigestService } from "./owner-digest-service.js";
+import { DOCUMENT_STORE_MAX_CHARS } from "./document-store.js";
 export class ScanService {
     options;
     failedFilterBatches = new Map();
@@ -324,7 +325,9 @@ export class ScanService {
                 const resource = await this.options.platform.fetchResource(message.messageId, file.key, "file");
                 if (resource.data.length > 8 * 1024 * 1024)
                     continue;
-                const text = await extractDocumentText(resource.data, resource.mime, file.name);
+                const text = await extractDocumentText(resource.data, resource.mime, file.name, {
+                    maxChars: DOCUMENT_STORE_MAX_CHARS,
+                });
                 if (!text)
                     continue;
                 if (this.options.documentStore) {

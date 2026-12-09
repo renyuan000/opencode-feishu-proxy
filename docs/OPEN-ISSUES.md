@@ -285,3 +285,11 @@ Conclusions:
 - Direct provider mode already exists as `filter.mode=external`, but needs an
   explicit baseUrl/model/apiKeyEnv; provider credentials must not be copied into
   the repository.
+
+## P1 Documents / context hygiene 更新（2026-12-09）
+
+- 已实现 `DocumentStore` 的 `txt + meta + chunks` 持久化；分析复用提取结果。
+- 已加入本地提取质量分与 flags，不调用模型。
+- 任务分析只加载源消息/回复链明确相关的文档，避免无关最近文件注入。
+- 文档先给目录，再在预算内给章节；大文档且有目录时用便宜模型选章节，小文档不额外调用模型。
+- 仍待实现 map-reduce 摘要、无目录大文档的结构化选择、扫描件低文本页的本地 OCR/视觉兜底。

@@ -11,7 +11,7 @@ import type { Classification, IncomingMessage, NotificationView } from "./types.
 import { formatLocalTime, readJsonFile, toErrorMessage, truncate, writeJsonAtomic } from "./util.js";
 import { describeFilterFailure, type FilterFailure } from "./filter-error.js";
 import { OwnerDigestService } from "./owner-digest-service.js";
-import type { DocumentStore } from "./document-store.js";
+import { DOCUMENT_STORE_MAX_CHARS, type DocumentStore } from "./document-store.js";
 
 
 export interface ScanServiceOptions {
@@ -373,7 +373,9 @@ export class ScanService {
           "file",
         );
         if (resource.data.length > 8 * 1024 * 1024) continue;
-        const text = await extractDocumentText(resource.data, resource.mime, file.name);
+        const text = await extractDocumentText(resource.data, resource.mime, file.name, {
+          maxChars: DOCUMENT_STORE_MAX_CHARS,
+        });
         if (!text) continue;
         if (this.options.documentStore) {
           const stored = await this.options.documentStore.save(

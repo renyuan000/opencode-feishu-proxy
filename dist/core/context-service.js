@@ -445,26 +445,34 @@ export class ContextService {
                 ? archivedRecent
                 : contextRecent
             : [];
+        const replyChain = archive && task.messageIds[0]
+            ? archive.replyChain(task.chatId, task.messageIds[0], 5)
+            : [];
+        const explicitDocMessageIds = new Set([
+            ...(task.messageIds ?? []),
+            ...replyChain.map((item) => item.messageId),
+        ]);
         const documentSources = new Map();
-        for (const item of [...recent, ...contextRecent]) {
-            const hasFile = (item.attachments ?? []).some((attachment) => attachment.kind === "file");
-            if (!hasFile && !/^\[文件/u.test(item.text.trim()))
+        for (const item of [...source, ...replyChain]) {
+            const fileAttachment = (item.attachments ?? []).find((attachment) => attachment.kind === "file");
+            if (!fileAttachment &&
+                !(explicitDocMessageIds.has(item.messageId) && /^\[文件/u.test(item.text.trim()))) {
                 continue;
-            const stored = await this.options.documentStore?.load(task.chatId, item.messageId);
-            const text = stored?.trim() || item.text.trim();
+            }
+            const bundle = await this.options.documentStore?.loadBundle(task.chatId, item.messageId, fileAttachment?.name);
+            const text = bundle?.text.trim() || item.text.trim();
             if (text.length < 200)
                 continue;
             const existing = documentSources.get(item.messageId);
             if (!existing || existing.text.length < text.length) {
                 documentSources.set(item.messageId, {
                     text,
+                    ...(fileAttachment?.name ? { name: fileAttachment.name } : {}),
+                    ...(bundle ? { bundle } : {}),
                     ...(item.senderName ? { sender: item.senderName } : {}),
                 });
             }
         }
-        const replyChain = archive && task.messageIds[0]
-            ? archive.replyChain(task.chatId, task.messageIds[0], 5)
-            : [];
         const records = (config.memory.enabled
             ? memory.query({
                 platform: task.platform,
@@ -493,9 +501,69 @@ export class ContextService {
                 .map((attachment) => attachment.name ?? "未命名文件");
             return `${item.senderName ?? item.senderId}: ${truncateMiddle(item.text, 300)}${files.length > 0 ? ` [附件：${files.join("、")}]` : ""}`;
         });
-        const documents = [...documentSources.values()]
-            .slice(-2)
-            .map((item) => `${item.sender ? `${item.sender}: ` : ""}${truncate(item.text, 8_000)}`);
+        const documentEntries = [...documentSources.values()].slice(-2);
+        const documentBudget = documentEntries.length > 0 ? Math.max(3_000, Math.floor(14_000 / documentEntries.length)) : 0;
+        let selectedDocuments;
+        if (this.options.documentSelectFor &&
+            documentEntries.some((item) => item.bundle && item.bundle.text.length > documentBudget && item.bundle.outline.length > 0)) {
+            const candidates = documentEntries
+                .filter((item) => Boolean(item.bundle))
+                .map((item) => ({
+                messageId: item.bundle.messageId,
+                ...(item.bundle.name ? { name: item.bundle.name } : {}),
+                chars: item.bundle.chars,
+                quality: item.bundle.quality,
+                outline: item.bundle.outline,
+                chunks: item.bundle.chunks.slice(0, 120).map((chunk) => ({
+                    id: chunk.id,
+                    headingPath: chunk.headingPath,
+                    preview: truncate(chunk.text, 300),
+                })),
+            }));
+            try {
+                selectedDocuments = await this.options.documentSelectFor({
+                    task,
+                    maxChars: documentBudget,
+                    documents: candidates,
+                });
+            }
+            catch {
+                selectedDocuments = undefined;
+            }
+        }
+        const selectedById = new Map((selectedDocuments?.documents ?? []).map((item) => [item.messageId, item]));
+        const documents = documentEntries.flatMap((item) => {
+            const sender = item.sender ? `${item.sender}: ` : "";
+            if (!item.bundle)
+                return [`${sender}${truncate(item.text, documentBudget)}`];
+            const bundle = item.bundle;
+            const selected = selectedDocuments ? selectedById.get(bundle.messageId) : undefined;
+            if (selectedDocuments && !selected)
+                return [];
+            const requestedChunkIds = selected?.chunkIds;
+            const validChunkIds = requestedChunkIds?.filter((id) => bundle.chunks.some((chunk) => chunk.id === id));
+            if (selectedDocuments && requestedChunkIds && requestedChunkIds.length === 0)
+                return [];
+            const chunkIds = selectedDocuments && requestedChunkIds && requestedChunkIds.length > 0 && validChunkIds?.length === 0
+                ? undefined
+                : validChunkIds;
+            const outline = this.options.documentStore?.outlineText(bundle, 40) ?? "";
+            const body = this.options.documentStore?.renderChunks(bundle, chunkIds, documentBudget) ??
+                truncate(bundle.text, documentBudget);
+            return [
+                [
+                    `${sender}文档：${bundle.name ?? bundle.messageId}`,
+                    `messageId=${bundle.messageId}，字符=${bundle.chars}，分块=${bundle.chunkCount}，提取质量=${bundle.quality.score.toFixed(2)}${bundle.quality.flags.length > 0 ? `（${bundle.quality.flags.join("、")}）` : ""}`,
+                    ...(outline ? ["目录：", outline] : []),
+                    ...(selected?.reason ? [`选择原因：${selected.reason}`] : []),
+                    "章节内容：",
+                    body,
+                    ...(bundle.text.length > documentBudget
+                        ? [`[文档较大，本次只带入了约 ${documentBudget} 字符；未覆盖章节不得当作不存在]`]
+                        : []),
+                ].join("\n"),
+            ];
+        });
         const pinned = records.filter((record) => record.pinned).map(format);
         const memoryItems = records.filter((record) => !record.pinned).map(format);
         const openTasks = (await tasks.list())
@@ -513,6 +581,7 @@ export class ContextService {
             supplements,
             recentContext,
             documents,
+            documentHandled: documentEntries.length > 0,
             pinned,
             memory: memoryItems,
             openTasks,

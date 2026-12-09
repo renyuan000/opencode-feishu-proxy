@@ -196,6 +196,7 @@ export declare class ProxyRuntime {
     private archiveGroupMessage;
     private attachArchivedQuote;
     private isFileRelevant;
+    private selectDocumentContext;
     private handleGroupScan;
     private analyzeTask;
     private autoExecuteOwnerTask;

@@ -796,12 +796,16 @@ ${truncate(this.formatReport(analysis), 3800)}`,
       );
     }
     const ctx = await this.options.contextService.analysisContext(task);
+    const attachmentTexts =
+      ctx.documentHandled
+        ? mediaDocuments.filter((text) => text.startsWith("[图片 OCR]"))
+        : mediaDocuments;
     const prompt = buildAnalysisPrompt({
       task,
       repositoryIds: this.options.config.repos.map((item) => item.id),
       directory: repo.path,
       context: ctx,
-      ...(mediaDocuments.length > 0 ? { attachmentTexts: mediaDocuments } : {}),
+      ...(attachmentTexts.length > 0 ? { attachmentTexts } : {}),
     });
     const analysisAgent =
       this.options.config.opencode.analysisAgent ?? this.options.config.opencode.agent;
@@ -843,6 +847,10 @@ ${truncate(this.formatReport(analysis), 3800)}`,
     onSession?: (sessionId: string) => void | Promise<void>,
   ): Promise<TaskAnalysis> {
     const ctx = await this.options.contextService.analysisContext(task);
+    const attachmentTexts =
+      ctx.documentHandled
+        ? mediaDocuments.filter((text) => text.startsWith("[图片 OCR]"))
+        : mediaDocuments;
     const prompt = buildAnalysisPrompt({
       task,
       repositoryIds: workspaceProjects?.length
@@ -857,7 +865,7 @@ ${truncate(this.formatReport(analysis), 3800)}`,
       ...(task.attachments?.length
         ? { attachmentNames: task.attachments.map((item) => item.name ?? item.kind) }
         : {}),
-      ...(mediaDocuments.length > 0 ? { attachmentTexts: mediaDocuments } : {}),
+      ...(attachmentTexts.length > 0 ? { attachmentTexts } : {}),
     });
     const analysisAgent =
       this.options.config.opencode.analysisAgent ?? this.options.config.opencode.agent;

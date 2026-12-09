@@ -650,12 +650,15 @@ ${truncate(this.formatReport(analysis), 3800)}`);
             return this.buildAnalysisInWorktree(task, project.worktree, signal, undefined, undefined, attachments, mediaDocuments, project.writableProjects, project.referenceProjects, onSession);
         }
         const ctx = await this.options.contextService.analysisContext(task);
+        const attachmentTexts = ctx.documentHandled
+            ? mediaDocuments.filter((text) => text.startsWith("[图片 OCR]"))
+            : mediaDocuments;
         const prompt = buildAnalysisPrompt({
             task,
             repositoryIds: this.options.config.repos.map((item) => item.id),
             directory: repo.path,
             context: ctx,
-            ...(mediaDocuments.length > 0 ? { attachmentTexts: mediaDocuments } : {}),
+            ...(attachmentTexts.length > 0 ? { attachmentTexts } : {}),
         });
         const analysisAgent = this.options.config.opencode.analysisAgent ?? this.options.config.opencode.agent;
         const raw = await this.options.sessionManager.runWorker({
@@ -679,6 +682,9 @@ ${truncate(this.formatReport(analysis), 3800)}`);
     }
     async buildAnalysisInWorktree(task, worktree, signal, workspaceProjects, workspaceDocs, attachments = [], mediaDocuments = [], writableProjects = [], referenceProjects = [], onSession) {
         const ctx = await this.options.contextService.analysisContext(task);
+        const attachmentTexts = ctx.documentHandled
+            ? mediaDocuments.filter((text) => text.startsWith("[图片 OCR]"))
+            : mediaDocuments;
         const prompt = buildAnalysisPrompt({
             task,
             repositoryIds: workspaceProjects?.length
@@ -693,7 +699,7 @@ ${truncate(this.formatReport(analysis), 3800)}`);
             ...(task.attachments?.length
                 ? { attachmentNames: task.attachments.map((item) => item.name ?? item.kind) }
                 : {}),
-            ...(mediaDocuments.length > 0 ? { attachmentTexts: mediaDocuments } : {}),
+            ...(attachmentTexts.length > 0 ? { attachmentTexts } : {}),
         });
         const analysisAgent = this.options.config.opencode.analysisAgent ?? this.options.config.opencode.agent;
         const raw = await this.options.sessionManager.runWorker({
