@@ -109,7 +109,7 @@ This file tracks known open issues that should not be lost during refactors.
 ### Automatic task retry after provider errors
 
 - Critical provider errors during task analysis mark the task `failed` and set
-  `analysisRetryAt` with exponential backoff (1m → 30m, max 6 attempts).
+  `analysisRetryAt` with short backoff (30s → 5m, max 4 attempts).
 - The runtime sweep checks due retries every minute and starts analysis without
   requiring a service restart or manual click.
 - Owner supplements that fail during intent classification are recorded and
