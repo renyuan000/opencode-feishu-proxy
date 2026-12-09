@@ -35,6 +35,7 @@ export declare class OpenCodeLlmClient implements LlmClient {
     constructor(options: OpenCodeLlmOptions);
     complete(messages: LlmMessage[], signal?: AbortSignal, options?: {
         sessionKey?: string;
+        chatId?: string;
     }): Promise<LlmCompletion>;
     private sessionState;
     private clearFilterSession;

@@ -51,7 +51,7 @@ export interface LlmClient {
   complete(
     messages: LlmMessage[],
     signal?: AbortSignal,
-    options?: { sessionKey?: string },
+    options?: { sessionKey?: string; chatId?: string },
   ): Promise<LlmCompletion>;
 }
 
@@ -567,6 +567,7 @@ export class RelevanceService {
       try {
         const completion = await this.options.llm.complete(prompt, signal, {
           sessionKey: batch[0]?.chat.id ?? "unknown",
+          chatId: batch[0]?.chat.id ?? "unknown",
         });
         lastCompletionText = completion.text;
         lastCompletionModel = completion.model;

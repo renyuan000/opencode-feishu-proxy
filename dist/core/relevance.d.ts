@@ -32,6 +32,7 @@ export interface LlmCompletion {
 export interface LlmClient {
     complete(messages: LlmMessage[], signal?: AbortSignal, options?: {
         sessionKey?: string;
+        chatId?: string;
     }): Promise<LlmCompletion>;
 }
 export interface OpenAiCompatibleOptions {

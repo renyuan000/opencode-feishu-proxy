@@ -122,6 +122,12 @@ This file tracks known open issues that should not be lost during refactors.
 - Supplementing a completed task with an analysis request can reopen and
   reanalyze it; previously `done` tasks only recorded the supplement.
 
+### Member profile session isolation
+
+- Member-profile LLM calls now pass the real `chatId` separately from the
+  composite `sessionKey`, so their sessions are stored in the correct per-chat
+  `sessions.json` and reused instead of creating duplicate sessions.
+
 ### Member profile model
 
 - Member profile refresh now uses the filter model chain first

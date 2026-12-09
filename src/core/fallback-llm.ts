@@ -62,7 +62,7 @@ export class FallbackLlmClient implements LlmClient {
   async complete(
     messages: LlmMessage[],
     signal?: AbortSignal,
-    options?: { sessionKey?: string },
+    options?: { sessionKey?: string; chatId?: string },
   ): Promise<LlmCompletion> {
     const now = Date.now();
     if (this.failures < this.blockAfter || now >= this.blockedUntil) {

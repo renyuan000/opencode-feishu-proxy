@@ -22,6 +22,7 @@ export class OpenCodeLlmClient {
         const registryKey = persistentKey
             ? `filter:${agentToken}:${modelToken}:${persistentKey}`
             : undefined;
+        const sessionChatId = options?.chatId ?? persistentKey;
         const title = `${this.options.titlePrefix}:filter:${agentToken}:${modelToken}:${persistentKey ?? Date.now()}`;
         const timeoutMs = this.options.timeoutMs ?? 60_000;
         const startedAt = Date.now();
@@ -97,7 +98,7 @@ export class OpenCodeLlmClient {
                     if (registryKey) {
                         this.options.sessionStore?.set(registryKey, sessionId, this.options.directory, {
                             kind: "filter",
-                            chatId: persistentKey,
+                            ...(sessionChatId ? { chatId: sessionChatId } : {}),
                             modelKey: modelToken,
                         });
                     }

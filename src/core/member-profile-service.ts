@@ -153,7 +153,7 @@ export class MemberProfileService {
         completion = await this.options.llm.complete(
           prompt,
           controller.signal,
-          { sessionKey: `member-profile:${chatId}` },
+          { sessionKey: `member-profile:${chatId}`, chatId },
         );
       } catch (error) {
         this.options.logger.warn("member profile filter model failed; trying core fallback", {

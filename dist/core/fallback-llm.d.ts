@@ -23,5 +23,6 @@ export declare class FallbackLlmClient implements LlmClient {
     private runWithTimeout;
     complete(messages: LlmMessage[], signal?: AbortSignal, options?: {
         sessionKey?: string;
+        chatId?: string;
     }): Promise<LlmCompletion>;
 }

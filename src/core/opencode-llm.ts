@@ -41,7 +41,7 @@ export class OpenCodeLlmClient implements LlmClient {
   async complete(
     messages: LlmMessage[],
     signal?: AbortSignal,
-    options?: { sessionKey?: string },
+    options?: { sessionKey?: string; chatId?: string },
   ): Promise<LlmCompletion> {
     const system = messages.find((message) => message.role === "system")?.content ?? "";
     const user = messages.find((message) => message.role === "user")?.content ?? "";
@@ -55,6 +55,7 @@ export class OpenCodeLlmClient implements LlmClient {
     const registryKey = persistentKey
       ? `filter:${agentToken}:${modelToken}:${persistentKey}`
       : undefined;
+    const sessionChatId = options?.chatId ?? persistentKey;
     const title = `${this.options.titlePrefix}:filter:${agentToken}:${modelToken}:${persistentKey ?? Date.now()}`;
     const timeoutMs = this.options.timeoutMs ?? 60_000;
     const startedAt = Date.now();
@@ -129,7 +130,7 @@ export class OpenCodeLlmClient implements LlmClient {
           if (registryKey) {
             this.options.sessionStore?.set(registryKey, sessionId, this.options.directory, {
               kind: "filter",
-              chatId: persistentKey,
+              ...(sessionChatId ? { chatId: sessionChatId } : {}),
               modelKey: modelToken,
             });
           }
