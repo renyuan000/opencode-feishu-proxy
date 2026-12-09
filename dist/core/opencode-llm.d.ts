@@ -2,6 +2,7 @@ import type { Logger } from "./logger.js";
 import type { OpenCodeBridge } from "./opencode.js";
 import type { LlmClient, LlmCompletion, LlmMessage } from "./relevance.js";
 import type { SessionMeta, SessionRecord } from "./session-store.js";
+import type { LlmErrorContext } from "./llm-error.js";
 export interface FilterSessionStore {
     get(key: string): SessionRecord | undefined;
     set(key: string, sessionId: string, directory: string, meta?: SessionMeta): void;
@@ -21,6 +22,7 @@ export interface OpenCodeLlmOptions {
     systemMode?: "merge" | "override";
     persistentSession?: boolean;
     discardOnTimeout?: boolean;
+    onCriticalError?(error: unknown, context: LlmErrorContext): void;
     sessionHistoryMessages?: number;
     sessionStore?: FilterSessionStore;
     logger?: Logger;

@@ -144,8 +144,20 @@ export class OpenCodeLlmClient {
             const timeoutMessage = /筛选模型请求超时|timed out|timeout|超时/i.test(toErrorMessage(error));
             const kind = rawKind === "model_timeout" || timeoutMessage || controller.signal.aborted
                 ? "model_timeout"
-                : rawKind ?? "model_error";
+                : typeof rawKind === "string"
+                    ? rawKind
+                    : "model_error";
             timedOut = kind === "model_timeout";
+            try {
+                this.options.onCriticalError?.(error, {
+                    model: modelLabel,
+                    ...(sessionId ? { sessionId } : {}),
+                    kind,
+                });
+            }
+            catch {
+                // reporting must never break the filter path
+            }
             this.logger.warn(sessionBusy ? "filter attempt skipped: session busy" : "filter attempt failed", {
                 model: modelLabel,
                 sessionId,

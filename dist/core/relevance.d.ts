@@ -39,6 +39,9 @@ export interface OpenAiCompatibleOptions {
     apiKey: string;
     model: string;
     timeoutMs: number;
+    onCriticalError?(error: unknown, context: {
+        model?: string;
+    }): void;
     logger?: Logger;
 }
 export declare class OpenAiCompatibleClient implements LlmClient {

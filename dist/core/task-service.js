@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { deterministicVerification, mergeVerification, parseVerification, } from "./analysis-verify.js";
 import { parseAnalysis } from "./analysis.js";
 import { buildAnalysisPrompt } from "./prompts.js";
+import { classifyLlmCriticalError } from "./llm-error.js";
 import { makeDedupKey } from "./relevance.js";
 import { formatLocalTime, sha256, sleep, toErrorMessage, truncate, writeJsonAtomic } from "./util.js";
 export class TaskService {
@@ -74,7 +75,14 @@ export class TaskService {
             }
         }
         catch (error) {
-            task.state = "needs_info";
+            const critical = classifyLlmCriticalError(error);
+            const retryCount = (task.analysisRetryCount ?? 0) + 1;
+            task.state = critical && retryCount <= 6 ? "failed" : "needs_info";
+            if (critical && retryCount <= 6) {
+                task.analysisRetryCount = retryCount;
+                task.analysisRetryAt = Date.now() + Math.min(30 * 60_000, 60_000 * 2 ** (retryCount - 1));
+                task.analysisLastError = toErrorMessage(error);
+            }
             task.updatedAt = Date.now();
             await this.options.tasks.save(task);
             await this.options.audit.append({
@@ -92,7 +100,12 @@ export class TaskService {
             await this.notifyTaskAction({
                 title: "任务分析失败",
                 task,
-                detail: `原因：${toErrorMessage(error)}`,
+                detail: [
+                    `原因：${toErrorMessage(error)}`,
+                    ...(critical && retryCount <= 6
+                        ? [`已安排自动重试（${retryCount}/6）；下次尝试：${new Date(task.analysisRetryAt ?? Date.now()).toLocaleString()}`]
+                        : []),
+                ].join("\n"),
                 footer: "可直接重新分析或归档；不会删除任务和审计。",
                 actions: [
                     { label: "重新分析", action: "task_reanalyze", taskId: task.id },
@@ -122,6 +135,9 @@ export class TaskService {
             await writeJsonAtomic(join(workspaceDir, "analysis", task.id, "index.json"), { version: analysis.version });
         }
         this.rememberTaskOutcome(task, analysis);
+        task.analysisRetryAt = undefined;
+        task.analysisRetryCount = undefined;
+        task.analysisLastError = undefined;
         const current = (await this.options.tasks.get(task.id)) ?? task;
         if (current.state === "done" || current.state === "rejected" || current.state === "canceled") {
             current.lastAnalyzedAt = Date.now();

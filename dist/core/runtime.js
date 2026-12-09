@@ -1496,6 +1496,7 @@ export class ProxyRuntime {
             void this.sweepExpiredApprovals();
             void this.sweepTaskArchive();
             void this.sweepTaskRuns();
+            void this.sweepTaskRetries();
             void this.sweepSessions();
             void this.sweepMessageRetention();
             void this.chatContext.flush();
@@ -1998,6 +1999,37 @@ export class ProxyRuntime {
             .filter((item) => item.score > 0);
         const best = Math.max(0, ...scored.map((item) => item.score));
         return scored.filter((item) => item.score === best).map((item) => item.group);
+    }
+    async sweepTaskRetries() {
+        const now = Date.now();
+        const tasks = await this.tasks.list();
+        for (const task of tasks) {
+            if (task.archivedAt || !task.analysisRetryAt || task.analysisRetryAt > now)
+                continue;
+            if (task.state === "analyzing")
+                continue;
+            const retryCount = task.analysisRetryCount ?? 0;
+            if (retryCount > 6) {
+                task.analysisRetryAt = undefined;
+                task.updatedAt = now;
+                await this.tasks.save(task);
+                continue;
+            }
+            task.analysisRetryAt = undefined;
+            task.state = "analyzing";
+            task.updatedAt = now;
+            await this.tasks.save(task);
+            this.logger.info("retrying failed task analysis", {
+                taskId: task.id,
+                retryCount,
+            });
+            this.track(this.analyzeTask(task)).catch((error) => {
+                this.logger.error("retried task analysis failed", {
+                    taskId: task.id,
+                    error: toErrorMessage(error),
+                });
+            });
+        }
     }
     async sweepTaskRuns() {
         const stallMs = 5 * 60_000;

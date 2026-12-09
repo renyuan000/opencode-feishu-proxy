@@ -46,6 +46,15 @@ export class OpenAiCompatibleClient {
                 },
             };
         }
+        catch (error) {
+            try {
+                this.options.onCriticalError?.(error, { model: this.options.model });
+            }
+            catch {
+                // reporting must never break the caller
+            }
+            throw error;
+        }
         finally {
             clearTimeout(timer);
             signal?.removeEventListener("abort", onAbort);

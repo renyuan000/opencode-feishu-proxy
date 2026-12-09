@@ -153,6 +153,7 @@ export declare class ProxyRuntime {
     private analyzeGroupMessages;
     private normalizeGroupQuery;
     private matchGroups;
+    private sweepTaskRetries;
     private sweepTaskRuns;
     private sweepMessageRetention;
     private sweepTaskArchive;

@@ -106,6 +106,15 @@ This file tracks known open issues that should not be lost during refactors.
 - Timeout classification now checks Chinese `超时` and the abort state, so final
   session discard, compact mode and the health circuit actually engage.
 
+### Automatic task retry after provider errors
+
+- Critical provider errors during task analysis mark the task `failed` and set
+  `analysisRetryAt` with exponential backoff (1m → 30m, max 6 attempts).
+- The runtime sweep checks due retries every minute and starts analysis without
+  requiring a service restart or manual click.
+- Owner supplements that fail during intent classification are recorded and
+  queued for automatic retry as well.
+
 ### Model errors are visible
 
 - Provider billing/auth failures during owner instruction classification are now
