@@ -172,7 +172,7 @@ test("persistent filter client reuses one session per chat and clears messages",
   await client.complete([{ role: "user", content: "b" }], undefined, { sessionKey: "oc_1" });
   await client.complete([{ role: "user", content: "c" }], undefined, { sessionKey: "oc_2" });
   assert.equal(bridge.created.length, 2);
-  assert.deepEqual(bridge.cleared, ["ses_1", "ses_1", "ses_1", "ses_2"]);
+  assert.deepEqual(bridge.cleared, ["ses_1"]);
   assert.equal(bridge.deleted.length, 0);
 });
 

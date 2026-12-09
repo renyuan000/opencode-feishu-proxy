@@ -201,9 +201,10 @@ This file tracks known open issues that should not be lost during refactors.
   no-structure messages it also passes the latest 50 candidates for LLM
   semantic selection. The payload carries `message_id`, `context_role`,
   `reply_to`, `thread_id`, mention roles and `addressed_to_other`.
-- Persistent filter sessions keep the session/model cache stable but clear all
-  messages between calls. Recent continuity comes from the explicit history
-  selection, not from duplicating prior filter prompts inside the session.
+- Persistent filter sessions keep their last prompt/assistant messages after a
+  run so the owner can inspect them. Messages are cleared before the next
+  reuse, not immediately after the run. Empty sessions are no longer expected
+  immediately after filtering.
 - Default polling interval is now 300s (5 minutes).
 - Block-lite now checks same-batch/same-sender/short-window/term continuity and
   structural reply/thread links. Remaining gap: semantic topic selection when

@@ -166,45 +166,10 @@ export class OpenCodeLlmClient {
             clearTimeout(timer);
             signal?.removeEventListener("abort", onAbort);
             if (sessionId && !sessionBusy) {
-                const activeSessionId = sessionId;
-                if (timedOut && this.options.discardOnTimeout) {
-                    this.persistentSessions.delete(persistentKey);
-                    if (registryKey)
-                        this.options.sessionStore?.delete(registryKey);
-                    await this.deleteFilterSession(activeSessionId).catch((error) => {
-                        this.logger.warn("failed to discard timed-out filter session", {
-                            sessionId: activeSessionId,
-                            error: toErrorMessage(error),
-                        });
-                    });
-                }
-                else if (persistentKey) {
-                    await this.clearFilterSession(activeSessionId).catch(async (error) => {
-                        if (timedOut) {
-                            this.logger.info("keeping timed-out filter session for recovery", {
-                                sessionId: activeSessionId,
-                                sessionKey: persistentKey,
-                                createdSession,
-                                error: toErrorMessage(error),
-                            });
-                            return;
-                        }
-                        this.persistentSessions.delete(persistentKey);
-                        if (registryKey)
-                            this.options.sessionStore?.delete(registryKey);
-                        this.logger.warn("failed to clear persistent filter session", {
-                            sessionId: activeSessionId,
-                            sessionKey: persistentKey,
-                            createdSession,
-                            error: toErrorMessage(error),
-                        });
-                        await this.deleteFilterSession(activeSessionId).catch(() => { });
-                    });
-                }
-                else {
-                    await this.deleteFilterSession(activeSessionId).catch((error) => {
+                if (!persistentKey) {
+                    await this.deleteFilterSession(sessionId).catch((error) => {
                         this.logger.warn("failed to delete filter session", {
-                            sessionId: activeSessionId,
+                            sessionId,
                             error: toErrorMessage(error),
                         });
                     });
