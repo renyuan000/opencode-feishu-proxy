@@ -2969,6 +2969,22 @@ export class ProxyRuntime {
     } finally {
       clearTimeout(timer);
     }
+    if (instruction.error) {
+      this.logger.warn("owner supplement blocked by model error", {
+        taskId: task.id,
+        messageId: message.messageId,
+        error: instruction.error,
+      });
+      await this.sendToOwner(
+        `${instruction.error}
+任务：${task.title}
+任务ID：${task.id}
+请稍后重试或检查模型余额。`,
+        message.messageId,
+      );
+      await this.markProcessed(message);
+      return true;
+    }
     if (instruction.action === "hold") {
       const result = await this.ownerTaskAdmin.cancelTasks(task.id);
       await this.markProcessed(message);
@@ -3018,7 +3034,11 @@ export class ProxyRuntime {
         });
       });
       replyText = `已开始分析\n${taskLine}\n${contextLine}\n${sourceLine}\n${targetLine}`;
-    } else if (canAnalyze && (state === "awaiting_approval" || state === "needs_info" || state === "failed" || state === "expired")) {
+    } else if (
+      canAnalyze &&
+      ["awaiting_approval", "needs_info", "failed", "expired", "done"].includes(state) &&
+      this.asksForAnalysis(message.text)
+    ) {
       this.pending.deleteForTask(task.id);
       await this.pending.flush();
       task.state = "analyzing";

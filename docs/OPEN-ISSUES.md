@@ -106,6 +106,13 @@ This file tracks known open issues that should not be lost during refactors.
 - Timeout classification now checks Chinese `超时` and the abort state, so final
   session discard, compact mode and the health circuit actually engage.
 
+### Model errors are visible
+
+- Provider billing/auth failures during owner instruction classification are now
+  returned to the owner instead of silently degrading to a generic reply.
+- Supplementing a completed task with an analysis request can reopen and
+  reanalyze it; previously `done` tasks only recorded the supplement.
+
 ### Member profile model
 
 - Member profile refresh now uses the filter model chain first

@@ -24,6 +24,13 @@ export class MeMentionFlow {
         }
         if (classification?.actionability === "task") {
             const instruction = await this.options.intentService.classifyOwnerInstruction(enriched, signal);
+            if (instruction.error) {
+                await this.options.safeReply(enriched, instruction.error);
+                await this.options.markProcessed(message);
+                for (const followup of burst)
+                    await this.options.markProcessed(followup);
+                return;
+            }
             if (instruction.action === "hold") {
                 this.options.logger.info("mention hold/cancel instruction skipped", {
                     messageId: message.messageId,

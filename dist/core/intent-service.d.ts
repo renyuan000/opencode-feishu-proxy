@@ -18,6 +18,7 @@ export interface OwnerInstructionDecision {
     action: "hold" | "task" | "question" | "chat";
     confidence: number;
     reason: string;
+    error?: string;
 }
 export declare class IntentService {
     private readonly options;

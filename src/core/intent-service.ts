@@ -23,6 +23,7 @@ export interface OwnerInstructionDecision {
   action: "hold" | "task" | "question" | "chat";
   confidence: number;
   reason: string;
+  error?: string;
 }
 
 export class IntentService {
@@ -81,6 +82,7 @@ export class IntentService {
           .recent(`${message.platform}:${message.chat.id}`, 6, message.messageId)
           .map((item) => `${item.senderName ?? item.senderId}: ${truncate(item.text, 160)}`)
       : [];
+    let lastError: unknown;
     try {
       const completion = await this.options.llm.complete([
         {
@@ -110,15 +112,24 @@ export class IntentService {
         };
       }
     } catch (error) {
+      lastError = error;
       this.options.logger.warn("owner instruction classification failed", {
         messageId: message.messageId,
         error: toErrorMessage(error),
       });
     }
+    const messageText = toErrorMessage(lastError);
+    const fatalProviderError =
+      /没钱|余额|insufficient|quota|forbidden|unauthorized|401|403|provider error/i.test(
+        messageText,
+      );
     return {
       action: "chat",
       confidence: 0.2,
       reason: "llm unavailable; no local instruction fallback",
+      ...(fatalProviderError
+        ? { error: `模型服务暂时不可用：${messageText}` }
+        : {}),
     };
   }
 
