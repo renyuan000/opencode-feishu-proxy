@@ -233,5 +233,7 @@ export declare class ProxyRuntime {
     private sendToApprover;
     private markProcessed;
     private sanitize;
+    private readonly llmErrorNotifiedAt;
+    private notifyCriticalLlmError;
     stats(): ReturnType<ConcurrentDispatcher["snapshot"]>;
 }

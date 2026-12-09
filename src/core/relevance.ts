@@ -60,6 +60,7 @@ export interface OpenAiCompatibleOptions {
   apiKey: string;
   model: string;
   timeoutMs: number;
+  onCriticalError?(error: unknown, context: { model?: string }): void;
   logger?: Logger;
 }
 
@@ -107,6 +108,13 @@ export class OpenAiCompatibleClient implements LlmClient {
           totalTokens: Number(usage.total_tokens ?? 0),
         },
       };
+    } catch (error) {
+      try {
+        this.options.onCriticalError?.(error, { model: this.options.model });
+      } catch {
+        // reporting must never break the caller
+      }
+      throw error;
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);

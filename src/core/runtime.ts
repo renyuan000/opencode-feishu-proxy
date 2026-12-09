@@ -46,6 +46,7 @@ import { dangerousBashRules, protectedProjectRules, protectedSourceRules } from 
 import { OpenCodeLlmClient } from "./opencode-llm.js";
 import { FallbackLlmClient } from "./fallback-llm.js";
 import { CircuitBreakerLlmClient } from "./circuit-breaker-llm.js";
+import { classifyLlmCriticalError, type LlmErrorContext } from "./llm-error.js";
 import { selectBurstExtensions, selectLateFollowups, selectMentionContext, mergeBurst } from "./burst.js";
 import { ProjectStore } from "./project-store.js";
 import { ChatContextStore, type ContextMessage } from "./chat-context.js";
@@ -731,8 +732,11 @@ export class ProxyRuntime {
       ],
       exclude: this.config.filter.profile.excludeKeywords,
     };
-    const filterLlm = options.llm ?? createFilterClient(options, this.logger, this.sessions);
-    const coreLlm = options.llm ?? createCoreClient(options, this.logger);
+    const reportLlmError = (error: unknown, context: LlmErrorContext): void =>
+      this.notifyCriticalLlmError(error, context);
+    const filterLlm =
+      options.llm ?? createFilterClient(options, this.logger, this.sessions, reportLlmError);
+    const coreLlm = options.llm ?? createCoreClient(options, this.logger, reportLlmError);
     this.llm = filterLlm;
     this.coreLlm = coreLlm;
     this.rollingService = new RollingContextService({
@@ -2369,7 +2373,7 @@ export class ProxyRuntime {
       if (task.archivedAt || !task.analysisRetryAt || task.analysisRetryAt > now) continue;
       if (task.state === "analyzing") continue;
       const retryCount = task.analysisRetryCount ?? 0;
-      if (retryCount > 6) {
+      if (retryCount > 4) {
         task.analysisRetryAt = undefined;
         task.updatedAt = now;
         await this.tasks.save(task);
@@ -5298,6 +5302,32 @@ export class ProxyRuntime {
     return text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "").trim();
   }
 
+  private readonly llmErrorNotifiedAt = new Map<string, number>();
+
+  private notifyCriticalLlmError(error: unknown, context: LlmErrorContext): void {
+    const info = classifyLlmCriticalError(error, context);
+    if (!info) return;
+    const key = `${info.kind}:${context.model ?? "unknown"}`;
+    const now = Date.now();
+    if (now - (this.llmErrorNotifiedAt.get(key) ?? 0) < 30 * 60_000) return;
+    this.llmErrorNotifiedAt.set(key, now);
+    void this.sendOwnerNotification({
+      title: `模型服务异常 · ${info.title}`,
+      headerMeta: { right: info.kind },
+      sections: [
+        {
+          title: info.title,
+          detail: info.detail,
+        },
+      ],
+      footer: `建议：${info.action}`,
+    }).catch((notifyError) => {
+      this.logger.warn("failed to notify owner about LLM error", {
+        error: toErrorMessage(notifyError),
+      });
+    });
+  }
+
   stats(): ReturnType<ConcurrentDispatcher["snapshot"]> {
     return this.dispatcher.snapshot();
   }
@@ -5311,7 +5341,11 @@ function requireStateDir(config: AppConfig): string {
   return stateDir.startsWith("~") ? join(process.env.HOME ?? "", stateDir.slice(2)) : stateDir;
 }
 
-function createCoreClient(options: RuntimeOptions, logger: Logger): LlmClient {
+function createCoreClient(
+  options: RuntimeOptions,
+  logger: Logger,
+  onCriticalError?: (error: unknown, context: LlmErrorContext) => void,
+): LlmClient {
   if (options.llm) return options.llm;
   const { config } = options.loaded;
   const directory = config.project.worktree ?? config.repos[0]?.path ?? process.cwd();
@@ -5322,6 +5356,7 @@ function createCoreClient(options: RuntimeOptions, logger: Logger): LlmClient {
     agent: "compaction",
     ...(config.analysis.model ? { model: config.analysis.model } : {}),
     timeoutMs: Math.min(config.analysis.timeoutMs ?? 180_000, 60_000),
+    ...(onCriticalError ? { onCriticalError } : {}),
     logger: logger.child("core-llm"),
   });
 }
@@ -5330,6 +5365,7 @@ function createFilterClient(
   options: RuntimeOptions,
   logger: Logger,
   sessions: ScopedSessions,
+  onCriticalError?: (error: unknown, context: LlmErrorContext) => void,
 ): LlmClient {
   if (options.llm) return options.llm;
   const { config, secrets } = options.loaded;
@@ -5353,6 +5389,7 @@ function createFilterClient(
         persistentSession: persistent,
         discardOnTimeout,
         ...(persistent ? { sessionStore: sessions } : {}),
+        ...(onCriticalError ? { onCriticalError } : {}),
         timeoutMs,
         logger: logger.child(scope),
       });

@@ -77,10 +77,10 @@ export class TaskService {
         catch (error) {
             const critical = classifyLlmCriticalError(error);
             const retryCount = (task.analysisRetryCount ?? 0) + 1;
-            task.state = critical && retryCount <= 6 ? "failed" : "needs_info";
-            if (critical && retryCount <= 6) {
+            task.state = critical && retryCount <= 4 ? "failed" : "needs_info";
+            if (critical && retryCount <= 4) {
                 task.analysisRetryCount = retryCount;
-                task.analysisRetryAt = Date.now() + Math.min(30 * 60_000, 60_000 * 2 ** (retryCount - 1));
+                task.analysisRetryAt = Date.now() + [30_000, 60_000, 120_000, 300_000][retryCount - 1];
                 task.analysisLastError = toErrorMessage(error);
             }
             task.updatedAt = Date.now();
@@ -102,8 +102,8 @@ export class TaskService {
                 task,
                 detail: [
                     `原因：${toErrorMessage(error)}`,
-                    ...(critical && retryCount <= 6
-                        ? [`已安排自动重试（${retryCount}/6）；下次尝试：${new Date(task.analysisRetryAt ?? Date.now()).toLocaleString()}`]
+                    ...(critical && retryCount <= 4
+                        ? [`已安排自动重试（${retryCount}/4）；下次尝试：${new Date(task.analysisRetryAt ?? Date.now()).toLocaleString()}`]
                         : []),
                 ].join("\n"),
                 footer: "可直接重新分析或归档；不会删除任务和审计。",
