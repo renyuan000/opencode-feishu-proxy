@@ -2289,22 +2289,40 @@ export class ProxyRuntime {
         return undefined;
     }
     async handleGroupLookupIntent(message) {
-        if (message.chat.kind !== "direct")
+        if (message.chat.kind === "group" && message.sender.id !== this.ownerOpenId())
             return undefined;
-        if (!/(群|群里|群消息|东海忠|找一下|查一下|搜一下)/.test(message.text))
+        if (message.text.trim().startsWith("/"))
             return undefined;
-        if (!/(找|查|搜|看|谁|哪|上).*?(群|消息|东海忠)|群.*?(找|查|搜)/.test(message.text)) {
+        if (!/(群|群里|群消息|找一下|查一下|搜一下)/.test(message.text))
+            return undefined;
+        if (!/(找|查|搜|看|谁|哪|上).*?(群|消息)|群.*?(找|查|搜|看)/.test(message.text)) {
             return undefined;
         }
-        const group = this.findGroupMentionedIn(message.text);
-        if (!group)
-            return "请说明群名，例如：去项目群里找某条消息。";
-        const keyword = /kafka/i.test(message.text)
-            ? "kafka"
-            : message.text.includes("东海忠")
-                ? "东海忠"
-                : "";
-        return this.ownerGroupAdmin.queryGroupMessages(`${group.name ?? group.chatId}${keyword ? ` ${keyword}` : ""} 50`);
+        const explicit = this.findGroupMentionedIn(message.text);
+        const current = message.chat.kind === "group"
+            ? this.config.platforms.feishu.groups.find((group) => group.chatId === message.chat.id)
+            : undefined;
+        const wantsOtherGroup = /(去|另一个|别的|其他|另外).{0,6}群/.test(message.text);
+        const group = explicit ?? (!wantsOtherGroup ? current : undefined);
+        if (!group) {
+            return message.chat.kind === "direct"
+                ? "请说明群名，例如：去项目群里找某条消息。"
+                : undefined;
+        }
+        const query = this.groupLookupQuery(message.text, group);
+        return this.ownerGroupAdmin.queryGroupMessages(`${group.name ?? group.chatId}${query ? ` ${query}` : ""} 50`);
+    }
+    groupLookupQuery(text, group) {
+        const names = [group.name, this.groupKnowledge.get(group.chatId)?.product]
+            .filter((value) => Boolean(value))
+            .sort((a, b) => b.length - a.length);
+        let query = text;
+        for (const name of names)
+            query = query.split(name).join(" ");
+        return query
+            .replace(/(帮我|请你|麻烦|去|在|到|从|上|群里|群消息|群|里|找一下|查一下|搜一下|找|查|搜|看一下|看看|看|最近|昨天|今天|前天|消息|内容|记录|关于|相关|的|一下)/g, " ")
+            .replace(/\s+/g, " ")
+            .trim();
     }
     async handlePermissionReply(message) {
         if (message.chat.kind !== "direct" || message.sender.id !== this.ownerOpenId())
@@ -3001,13 +3019,13 @@ export class ProxyRuntime {
             const summary = this.contextService.summaryText("feishu", chatId);
             const recent = this.chatContext
                 .recent(`feishu:${chatId}`, 6, message.messageId)
-                .map((item) => `- ${item.senderName ?? item.senderId}: ${truncateMiddle(item.text, 260)}`);
+                .map((item) => `- ${formatLocalTime(item.at)} ${item.senderName ?? item.senderId}（${item.messageId}）：${truncateMiddle(item.text, 260)}`);
             const files = this.messageArchives
                 .forChat(chatId)
                 .recent(chatId, 30)
                 .flatMap((item) => (item.attachments ?? [])
                 .filter((attachment) => attachment.kind === "file")
-                .map((attachment) => `${attachment.name ?? "未命名文件"}（${formatLocalTime(item.at)}，${item.senderName ?? item.senderId}）`))
+                .map((attachment) => `${attachment.name ?? "未命名文件"}（${formatLocalTime(item.at)}，${item.senderName ?? item.senderId}，${item.messageId}）`))
                 .slice(-5);
             const history = (profile?.directionHistory ?? [])
                 .slice(-3)
@@ -3078,6 +3096,12 @@ export class ProxyRuntime {
             await this.markProcessed(message);
             return;
         }
+        const groupLookupReply = await this.handleGroupLookupIntent(message);
+        if (groupLookupReply) {
+            await this.safeReply(message, groupLookupReply);
+            await this.markProcessed(message);
+            return;
+        }
         const dedupKey = `${message.platform}:${message.messageId}`;
         if (this.dedup.has(dedupKey, message.chat.id) || this.activeMessageIds.has(dedupKey))
             return;
@@ -3108,13 +3132,6 @@ export class ProxyRuntime {
                 this.activeMessageIds.delete(dedupKey);
             }
             await this.markProcessed(message);
-            return;
-        }
-        const groupLookupReply = await this.handleGroupLookupIntent(message);
-        if (groupLookupReply) {
-            await this.safeReply(message, groupLookupReply);
-            await this.markProcessed(message);
-            this.activeMessageIds.delete(dedupKey);
             return;
         }
         const permissionReply = await this.handlePermissionReply(message);
@@ -3497,6 +3514,12 @@ export class ProxyRuntime {
         if (await this.fileDownloadService.handle(message))
             return true;
         if (/(先不改|暂缓|暂不|先停|停止|别改|不要改|不改了|先别|后续再|等前场|待前场)/.test(message.text)) {
+            await this.markProcessed(message);
+            return true;
+        }
+        const groupLookupReply = await this.handleGroupLookupIntent(message);
+        if (groupLookupReply) {
+            await this.safeReply(message, groupLookupReply);
             await this.markProcessed(message);
             return true;
         }

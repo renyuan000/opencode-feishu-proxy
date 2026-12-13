@@ -162,6 +162,7 @@ export declare class ProxyRuntime {
     private sweepTaskArchive;
     private findGroupMentionedIn;
     private handleGroupLookupIntent;
+    private groupLookupQuery;
     private handlePermissionReply;
     private handleTaskAdminIntent;
     private handleOwnerCommand;

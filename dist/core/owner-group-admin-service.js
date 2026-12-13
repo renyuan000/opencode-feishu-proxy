@@ -200,13 +200,22 @@ export class OwnerGroupAdminService {
         const botId = this.options.platform.getBotOpenId?.() ??
             this.options.config.platforms.feishu.botOpenId;
         const keyword = rest.trim();
+        const terms = keyword
+            .split(/[\s,，。；;、:：]+/)
+            .map((term) => term.trim())
+            .filter((term) => term.length >= 2);
         const messages = result.messages
             .filter((message) => message.senderType === "user" && message.text.trim())
             .filter((message) => !mentionsOnly ||
             message.mentions.some((mention) => mention.id === ownerId || mention.id === botId))
-            .filter((message) => !keyword ||
-            message.text.includes(keyword) ||
-            (message.sender.displayName ?? "").includes(keyword))
+            .filter((message) => {
+            if (!keyword)
+                return true;
+            const haystack = `${message.text}\n${message.sender.displayName ?? ""}`;
+            if (haystack.includes(keyword))
+                return true;
+            return terms.length > 0 && terms.every((term) => haystack.includes(term));
+        })
             .slice(-limit);
         if (messages.length === 0) {
             return `没有找到符合条件的群消息。\n群：${group.name ?? "未命名群"}\n时间范围：最近 7 天${keyword ? `\n关键词：${keyword}` : ""}`;
@@ -232,7 +241,10 @@ export class OwnerGroupAdminService {
             `时间范围：最近 7 天${keyword ? `｜关键词：${keyword}` : ""}｜显示最近 ${messages.length} 条`,
             `打开群聊：https://applink.feishu.cn/client/chat/open?openChatId=${encodeURIComponent(chatId)}`,
             "",
-            ...messages.map((message) => `${formatLocalTime(message.createdAt)} ${names.get(message.sender.id) ?? "成员"}：${truncate(message.text.replace(/\s+/g, " "), 300)}`),
+            ...messages.map((message) => {
+                const link = message.messageLink ? ` [打开](${message.messageLink})` : "";
+                return `${formatLocalTime(message.createdAt)} ${names.get(message.sender.id) ?? "成员"}（${message.messageId}）${link}：${truncate(message.text.replace(/\s+/g, " "), 300)}`;
+            }),
         ].join("\n");
     }
 }
