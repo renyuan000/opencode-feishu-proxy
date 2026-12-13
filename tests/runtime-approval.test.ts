@@ -498,3 +498,46 @@ test("owner dm injects durable context and reuses conversation-bound worker", as
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("recalled candidate card archives task and clears reminders", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-card-delete-"));
+  try {
+    const adapter = new Fake();
+    const runtime = new ProxyRuntime({ platform: adapter, bridge: new Bridge(), loaded: cfg(dir) });
+    await runtime.start();
+    const anyRuntime = runtime as any;
+    const task = {
+      id: "task_card",
+      platform: "feishu",
+      chatId: "chat",
+      chatName: "chat",
+      messageIds: ["m1"],
+      sourceAt: Date.now(),
+      source: "group_scan",
+      requester: { platform: "feishu", id: "u1" },
+      title: "候选任务",
+      excerpt: "候选任务正文",
+      keywords: [],
+      relevance: { reason: "", confidence: 1 },
+      dedupKey: "card-delete",
+      state: "candidate",
+      candidateMessageId: "card_1",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    await anyRuntime.tasks.save(task);
+    await anyRuntime.taskLinks.linkMessage("chat", "card_1", task.id);
+    await anyRuntime.onMessageRecalled({
+      platform: "feishu",
+      messageId: "card_1",
+      chatId: "chat",
+      at: Date.now(),
+    });
+    const updated = await anyRuntime.tasks.get(task.id);
+    assert.ok(updated?.archivedAt);
+    assert.equal(updated?.archivedReason, "owner_card_deleted");
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

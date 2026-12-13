@@ -774,6 +774,16 @@ export declare const AppConfigSchema: z.ZodObject<{
             providerID: string;
             modelID: string;
         }>>;
+        scanModel: z.ZodOptional<z.ZodObject<{
+            providerID: z.ZodString;
+            modelID: z.ZodString;
+        }, "strip", z.ZodTypeAny, {
+            providerID: string;
+            modelID: string;
+        }, {
+            providerID: string;
+            modelID: string;
+        }>>;
         filterFallbackModels: z.ZodOptional<z.ZodArray<z.ZodObject<{
             providerID: z.ZodString;
             modelID: z.ZodString;
@@ -805,6 +815,10 @@ export declare const AppConfigSchema: z.ZodObject<{
             providerID: string;
             modelID: string;
         } | undefined;
+        scanModel?: {
+            providerID: string;
+            modelID: string;
+        } | undefined;
         filterFallbackModels?: {
             providerID: string;
             modelID: string;
@@ -823,6 +837,10 @@ export declare const AppConfigSchema: z.ZodObject<{
             modelID: string;
         } | undefined;
         filterModel?: {
+            providerID: string;
+            modelID: string;
+        } | undefined;
+        scanModel?: {
             providerID: string;
             modelID: string;
         } | undefined;
@@ -1353,6 +1371,10 @@ export declare const AppConfigSchema: z.ZodObject<{
             providerID: string;
             modelID: string;
         } | undefined;
+        scanModel?: {
+            providerID: string;
+            modelID: string;
+        } | undefined;
         filterFallbackModels?: {
             providerID: string;
             modelID: string;
@@ -1749,6 +1771,10 @@ export declare const AppConfigSchema: z.ZodObject<{
             modelID: string;
         } | undefined;
         filterModel?: {
+            providerID: string;
+            modelID: string;
+        } | undefined;
+        scanModel?: {
             providerID: string;
             modelID: string;
         } | undefined;

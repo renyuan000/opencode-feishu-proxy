@@ -109,8 +109,17 @@ export class FeishuEventSource {
         if (!this.handlers) return { ok: true };
         const action = parseCardAction(raw);
         if (!action) return { toast: { type: "error", content: "无效操作" } };
-        const result = await this.handlers.onAction(action);
-        return toCardResponse(result);
+        try {
+          const result = await this.handlers.onAction(action);
+          return toCardResponse(result);
+        } catch (error) {
+          this.logger.error("card action failed", {
+            taskId: action.taskId,
+            action: action.action,
+            error: toErrorMessage(error),
+          });
+          return { toast: { type: "error", content: "操作失败，请重试" } };
+        }
       },
       "im.chat.member.bot.added_v1": async (data: any) => {
         const chatId = data?.chat_id;

@@ -122,7 +122,7 @@ export function renderNotificationCard(view) {
     return {
         kind: "card",
         card: {
-            config: { wide_screen_mode: true },
+            config: { wide_screen_mode: true, update_multi: true },
             header: {
                 template: "blue",
                 title: { tag: "plain_text", content: view.title },
@@ -380,7 +380,7 @@ export function renderReplyManagementCard(view) {
     return {
         kind: "card",
         card: {
-            config: { wide_screen_mode: true },
+            config: { wide_screen_mode: true, update_multi: true },
             header: {
                 template: "orange",
                 title: {
@@ -400,7 +400,7 @@ export function renderCancelConfirmCard(input) {
     return {
         kind: "card",
         card: {
-            config: { wide_screen_mode: true },
+            config: { wide_screen_mode: true, update_multi: true },
             header: {
                 template: "red",
                 title: { tag: "plain_text", content: "确认取消草稿" },
@@ -444,7 +444,7 @@ export function renderPermissionCard(view) {
     return {
         kind: "card",
         card: {
-            config: { wide_screen_mode: true },
+            config: { wide_screen_mode: true, update_multi: true },
             header: {
                 template: view.resolution === "allow" ? "green" : view.resolution === "deny" ? "red" : "orange",
                 title: {
@@ -494,19 +494,27 @@ export function renderPermissionCard(view) {
     };
 }
 export function parseCardAction(raw) {
-    const messageId = raw?.context?.open_message_id ?? raw?.open_message_id;
-    const chatId = raw?.context?.open_chat_id ?? raw?.open_chat_id;
-    const operatorOpenId = raw?.operator?.open_id;
-    const value = raw?.action?.value;
+    const event = raw?.event && typeof raw.event === "object" ? raw.event : raw;
+    const messageId = event?.context?.open_message_id ??
+        event?.open_message_id ??
+        raw?.context?.open_message_id ??
+        raw?.open_message_id;
+    const chatId = event?.context?.open_chat_id ??
+        event?.open_chat_id ??
+        raw?.context?.open_chat_id ??
+        raw?.open_chat_id;
+    const operatorOpenId = event?.operator?.open_id ?? raw?.operator?.open_id;
+    const value = event?.action?.value ?? raw?.action?.value;
     if (!operatorOpenId || !value || typeof value !== "object")
         return undefined;
     const taskId = typeof value.t === "string" ? value.t : "";
     const action = typeof value.a === "string" ? value.a : "";
     if (!taskId || !action)
         return undefined;
+    const eventId = raw?.event_id ?? raw?.header?.event_id;
     return {
         platform: "feishu",
-        actionId: typeof raw?.event_id === "string" ? raw.event_id : `${taskId}:${action}`,
+        actionId: typeof eventId === "string" ? eventId : `${taskId}:${action}`,
         taskId,
         ...(typeof value.h === "string" ? { planHash: value.h } : {}),
         ...(typeof value.r === "string" ? { replyId: value.r } : {}),

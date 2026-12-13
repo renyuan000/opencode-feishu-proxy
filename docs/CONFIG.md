@@ -82,7 +82,8 @@ ATME_OPENCODE_URL=http://127.0.0.1:19876
 | `platforms.feishu.groups[].chatId`     | 群 chat_id（`oc_` 开头），可多个            |
 | `filter.baseUrl/model`                 | OpenAI 兼容的低成本模型                  |
 | `filter.timeoutMs`                     | 筛选模型超时，默认 60000ms               |
-| `opencode.filterModel`                 | 筛选专用模型；不配则复用已有 OpenCode session 的模型 |
+| `opencode.filterModel`                 | @我/@机器人筛选模型；不配则复用已有 OpenCode session 的模型 |
+| `opencode.scanModel`                   | 非 @ 群扫描筛选模型；建议 free；不配则复用 `filterModel` |
 | `opencode.baseUrl`                     | `http://127.0.0.1:19876`                 |
 | `groups[].workspace`                   | 群工作空间：root/projects/docs；优先于 project |
 | `project.worktree`                     | 旧模式主项目代码目录；不填则自动解析      |
@@ -133,6 +134,7 @@ ATME_OPENCODE_URL=http://127.0.0.1:19876
 - **OpenCode 已配置的模型**用于：群回复、任务分析、开发执行、评审。这部分不用重复配置，只要 `opencode serve` 在跑。
 - **批量筛选**默认用 OpenCode 的主模型（`filter.mode="opencode"`），不需要额外配置 baseUrl/API Key。
 - OpenCode 模式可以显式指定筛选模型：`opencode.filterModel`；再配置 `opencode.filterFallbackModels` 做多级降级，最后回退到 `analysis.model`。
+- 非 @ 群扫描使用 `opencode.scanModel`，优先免费模型；未配置时复用 `filterModel`。@我/@机器人仍使用 `filterModel`。
 - 免费模型不是安装时自动写死的默认值：默认不设置 `filterModel`，而是复用已有 OpenCode session/默认模型。需要免费模型时显式配置，避免在没装该模型的机器上启动即失败。
 - 想省钱也可改成独立低成本模型：`filter.mode="external"`，再配 `baseUrl/model`。
 - 外部模型的 key 支持三种写法，按优先级：

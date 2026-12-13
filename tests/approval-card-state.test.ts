@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { renderApprovalCard, renderCancelConfirmCard, renderReplyManagementCard } from "../src/adapters/feishu/adapter.js";
+import {
+  parseCardAction,
+  renderApprovalCard,
+  renderCancelConfirmCard,
+  renderNotificationCard,
+  renderReplyManagementCard,
+} from "../src/adapters/feishu/adapter.js";
 import type { ApprovalView } from "../src/core/types.js";
 
 function view(overrides: Partial<ApprovalView> = {}): ApprovalView {
@@ -150,4 +156,43 @@ test("resolved card disables buttons and shows the result", () => {
   assert.match(text, /处理结果/);
   assert.match(text, /已批准/);
   assert.match(card.header.title.content, /已处理/);
+});
+
+test("interactive cards use shared updates", () => {
+  const notification = renderNotificationCard({
+    title: "通知",
+    sections: [{ title: "任务", detail: "内容" }],
+  });
+  assert.equal((notification as { card: any }).card.config.update_multi, true);
+
+  const management = renderReplyManagementCard({ pending: [], sent: [] });
+  assert.equal((management as { card: any }).card.config.update_multi, true);
+
+  const cancel = renderCancelConfirmCard({ taskId: "task_1", planHash: "h1" });
+  assert.equal((cancel as { card: any }).card.config.update_multi, true);
+});
+
+test("parses flattened and nested card callback payloads", () => {
+  const value = { a: "approve", t: "task_1", h: "h1" };
+  const flattened = parseCardAction({
+    event_id: "evt_1",
+    operator: { open_id: "ou_1" },
+    action: { value },
+    context: { open_message_id: "om_1", open_chat_id: "oc_1" },
+  });
+  assert.equal(flattened?.taskId, "task_1");
+  assert.equal(flattened?.messageId, "om_1");
+  assert.equal(flattened?.chatId, "oc_1");
+
+  const nested = parseCardAction({
+    header: { event_id: "evt_2" },
+    event: {
+      operator: { open_id: "ou_1" },
+      action: { value },
+      context: { open_message_id: "om_2", open_chat_id: "oc_2" },
+    },
+  });
+  assert.equal(nested?.taskId, "task_1");
+  assert.equal(nested?.messageId, "om_2");
+  assert.equal(nested?.chatId, "oc_2");
 });

@@ -694,6 +694,16 @@ ${truncate(this.formatReport(analysis), 3800)}`,
         if (result.ok) {
           if (result.messageId) {
             await this.options.linkTaskMessage?.(input.task.chatId, result.messageId, input.task.id);
+            await this.options.recordTaskNotification?.({
+              taskId: input.task.id,
+              chatId: input.task.chatId,
+              kind: "reminder",
+              title: input.title,
+              summary: truncate(input.task.title, 160),
+              cardMessageId: result.messageId,
+              ...(input.task.messageIds[0] ? { sourceMessageId: input.task.messageIds[0] } : {}),
+              ...(input.task.messageLink ? { sourceUrl: input.task.messageLink } : {}),
+            });
           }
           return;
         }

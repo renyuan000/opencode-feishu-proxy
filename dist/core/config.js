@@ -163,6 +163,9 @@ const OpenCodeSchema = z.object({
     filterModel: z
         .object({ providerID: z.string().min(1), modelID: z.string().min(1) })
         .optional(),
+    scanModel: z
+        .object({ providerID: z.string().min(1), modelID: z.string().min(1) })
+        .optional(),
     filterFallbackModels: z
         .array(z.object({
         providerID: z.string().min(1),

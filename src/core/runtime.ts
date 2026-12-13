@@ -741,6 +741,15 @@ export class ProxyRuntime {
       this.notifyCriticalLlmError(error, context);
     const filterLlm =
       options.llm ?? createFilterClient(options, this.logger, this.sessions, reportLlmError);
+    const scanLlm =
+      options.llm ??
+      createFilterClient(
+        options,
+        this.logger,
+        this.sessions,
+        reportLlmError,
+        this.config.opencode.scanModel,
+      );
     const coreLlm = options.llm ?? createCoreClient(options, this.logger, reportLlmError);
     this.llm = filterLlm;
     this.coreLlm = coreLlm;
@@ -1158,7 +1167,7 @@ export class ProxyRuntime {
       logger: this.logger.child("poller"),
     });
     this.relevance = new RelevanceService({
-      llm: filterLlm,
+      llm: scanLlm,
       profile,
       keywords,
       meOpenId: this.config.platforms.feishu.me.openId,
@@ -1678,6 +1687,7 @@ export class ProxyRuntime {
   }
 
   private async onMessageRecalled(event: MessageRecalledEvent): Promise<void> {
+    await this.archiveTaskForDeletedCard(event.messageId);
     const key = `${event.platform}:${event.messageId}`;
     const controller = this.messageControllers.get(key);
     if (controller) {
@@ -1724,6 +1734,38 @@ export class ProxyRuntime {
       chatId: event.chatId,
       aborted: Boolean(controller),
       repliesRecalled: replies.length,
+    });
+  }
+
+  private async archiveTaskForDeletedCard(messageId: string): Promise<void> {
+    const taskId = this.taskLinks.findByMessageAny(messageId);
+    if (!taskId) return;
+    const task = await this.tasks.get(taskId);
+    if (!task || task.archivedAt) return;
+    const isCard =
+      task.candidateMessageId === messageId ||
+      task.approvalMessageId === messageId ||
+      this.taskLinks
+        .notificationsForTask(task.id, 20)
+        .some((notification) => notification.cardMessageId === messageId);
+    if (!isCard) return;
+    if (["executing", "verifying", "approved", "awaiting_merge"].includes(task.state)) return;
+    task.archivedAt = Date.now();
+    task.archivedReason = "owner_card_deleted";
+    task.updatedAt = task.archivedAt;
+    await this.tasks.save(task);
+    this.pending.deleteForTask(task.id);
+    await this.pending.flush();
+    await this.audit.append({
+      actor: { system: true },
+      action: "task_card_deleted",
+      taskId: task.id,
+      details: { messageId },
+    });
+    this.logger.info("task archived after card deletion", {
+      taskId: task.id,
+      messageId,
+      state: task.state,
     });
   }
 
@@ -5457,6 +5499,7 @@ function createFilterClient(
   logger: Logger,
   sessions: ScopedSessions,
   onCriticalError?: (error: unknown, context: LlmErrorContext) => void,
+  primaryOverride?: { providerID: string; modelID: string },
 ): LlmClient {
   if (options.llm) return options.llm;
   const { config, secrets } = options.loaded;
@@ -5484,7 +5527,8 @@ function createFilterClient(
         timeoutMs,
         logger: logger.child(scope),
       });
-    const primaryModel = config.opencode.filterModel ?? config.analysis.model;
+    const primaryModel =
+      primaryOverride ?? config.opencode.filterModel ?? config.analysis.model;
     const models = [
       primaryModel,
       ...(config.opencode.filterFallbackModels ?? []),
