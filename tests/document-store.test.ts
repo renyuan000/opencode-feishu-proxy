@@ -50,3 +50,17 @@ test("stores document outline, chunks and extraction quality", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("inspects a preview without persisting it", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-documents-"));
+  try {
+    const store = new DocumentStore((chatId) => join(dir, chatId));
+    const text = ["# 方案", "第一段", "## 接口", "接口细节"].join("\n");
+    const inspection = store.inspect("msg_inspect", text);
+    assert.equal(inspection.quality.headings, 2);
+    assert.match(inspection.outline[1]?.title ?? "", /接口/);
+    assert.equal(await store.load("chat_1", "msg_inspect"), undefined);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

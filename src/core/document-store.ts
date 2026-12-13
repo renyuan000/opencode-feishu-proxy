@@ -56,6 +56,14 @@ export interface DocumentBundle extends StoredDocument {
   chunks: DocumentChunk[];
 }
 
+export interface DocumentInspection {
+  text: string;
+  chunkCount: number;
+  quality: DocumentQuality;
+  outline: DocumentOutlineItem[];
+  chunks: DocumentChunk[];
+}
+
 export interface DocumentSelection {
   documents: Array<{
     messageId: string;
@@ -236,6 +244,17 @@ export class DocumentStore {
     logger?: Logger,
   ) {
     this.logger = logger ?? createLogger({ scope: "documents" });
+  }
+
+  inspect(messageId: string, text: string): DocumentInspection {
+    const parsed = splitDocument(messageId, text);
+    return {
+      text: parsed.text,
+      chunkCount: parsed.chunks.length,
+      quality: parsed.quality,
+      outline: parsed.outline,
+      chunks: parsed.chunks,
+    };
   }
 
   async save(

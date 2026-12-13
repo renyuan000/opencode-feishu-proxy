@@ -2,7 +2,7 @@ import { extractDocumentText } from "./document.js";
 import { formatLocalTime, readJsonFile, toErrorMessage, truncate, writeJsonAtomic } from "./util.js";
 import { describeFilterFailure } from "./filter-error.js";
 import { OwnerDigestService } from "./owner-digest-service.js";
-import { DOCUMENT_STORE_MAX_CHARS } from "./document-store.js";
+import { DOCUMENT_STORE_MAX_CHARS, } from "./document-store.js";
 export class ScanService {
     options;
     failedFilterBatches = new Map();
@@ -295,7 +295,19 @@ export class ScanService {
             throw new Error("polled batch had failed messages; cursor not advanced");
         }
     }
+    shouldFetchFile(message, fileName) {
+        if (message.sender.id === this.options.ownerOpenId())
+            return true;
+        if (this.options.isMention(message))
+            return true;
+        if (message.replyToMessageId || message.threadId)
+            return true;
+        const local = this.options.isFileRelevant?.(message, fileName);
+        return local !== false;
+    }
     async skipIrrelevantFile(message, content) {
+        if ((message.documents?.length ?? 0) > 0)
+            return false;
         const files = (message.attachments ?? []).filter((item) => item.kind === "file");
         if (files.length === 0 || !this.options.isFileRelevant)
             return false;
@@ -321,17 +333,60 @@ export class ScanService {
         const documents = [];
         const parts = [];
         for (const file of files.slice(0, 2)) {
+            if (!this.shouldFetchFile(message, file.name ?? ""))
+                continue;
             try {
                 const resource = await this.options.platform.fetchResource(message.messageId, file.key, "file");
                 if (resource.data.length > 8 * 1024 * 1024)
                     continue;
-                const text = await extractDocumentText(resource.data, resource.mime, file.name, {
-                    maxChars: DOCUMENT_STORE_MAX_CHARS,
+                const preview = await extractDocumentText(resource.data, resource.mime, file.name, {
+                    maxChars: Math.min(DOCUMENT_STORE_MAX_CHARS, 12_000),
                 });
+                if (!preview)
+                    continue;
+                const messageId = file.messageId ?? message.messageId;
+                const inspection = this.options.documentStore?.inspect(messageId, preview);
+                const localRelevant = this.options.isFileRelevant?.(message, file.name ?? "", preview);
+                const explicitContext = Boolean(message.replyToMessageId || message.threadId) ||
+                    this.options.isMention(message) ||
+                    message.sender.id === this.options.ownerOpenId();
+                let decision;
+                if (explicitContext) {
+                    decision = "read";
+                }
+                else if (localRelevant === false) {
+                    decision = "ignore";
+                }
+                else if (this.options.fileDecisionFor && inspection) {
+                    decision = await this.options.fileDecisionFor({
+                        message,
+                        fileName: file.name ?? "未命名文件",
+                        preview,
+                        outline: inspection.outline.map((item) => item.title),
+                        quality: inspection.quality,
+                    });
+                }
+                if (!decision)
+                    decision = localRelevant === true ? "read" : "ignore";
+                if (decision === "ignore") {
+                    this.options.logger.info("file skipped by context gate", {
+                        messageId: message.messageId,
+                        fileName: file.name,
+                        chatId: message.chat.id,
+                        previewChars: preview.length,
+                        quality: inspection?.quality.score,
+                    });
+                    continue;
+                }
+                const text = decision === "read"
+                    ? await extractDocumentText(resource.data, resource.mime, file.name, {
+                        maxChars: DOCUMENT_STORE_MAX_CHARS,
+                    })
+                    : preview;
                 if (!text)
                     continue;
                 if (this.options.documentStore) {
-                    const stored = await this.options.documentStore.save(message.chat.id, file.messageId ?? message.messageId, file.name, text);
+                    const stored = await this.options.documentStore.save(message.chat.id, messageId, file.name, text);
                     documents.push({
                         messageId: stored.messageId,
                         ...(stored.name ? { name: stored.name } : {}),

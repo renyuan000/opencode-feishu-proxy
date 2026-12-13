@@ -1347,6 +1347,7 @@ export class ProxyRuntime {
       isMention: (message) => this.isMention(message),
       isFileRelevant: (message, fileName, content) =>
         this.isFileRelevant(message, fileName, content),
+      fileDecisionFor: (input) => this.decideFileRead(input),
       onMessage: (message, wait) => this.onMessage(message, wait),
       markProcessed: (message) => this.markProcessed(message),
       sendToApprover: (text) => this.sendToApprover(text),
@@ -2833,6 +2834,27 @@ export class ProxyRuntime {
     }
   }
 
+  private async handleOwnerFileDeletionRequest(message: IncomingMessage): Promise<boolean> {
+    if (message.chat.kind !== "direct" || message.sender.id !== this.ownerOpenId()) return false;
+    if (!/(删除|删掉|移除|不想看到|别让我看到)/.test(message.text)) return false;
+    if (!/(群文件|群聊|文件|文档|附件|手册|\.(docx?|pdf|xlsx?|zip|txt))/i.test(message.text)) {
+      return false;
+    }
+    await this.safeReply(
+      message,
+      [
+        "这个动作我做不了：飞书里“我的视角不想看到”属于客户端本地视图，机器人不能删除别人发送的群文件/群消息。",
+        "我能做的是：",
+        "1. 停止引用/分析这个文件；",
+        "2. 把相关任务归档或忽略；",
+        "3. 如果消息是机器人自己发的，可以撤回。",
+        "要真正从群里删除，需要文件发送者、群主或管理员在飞书里操作。",
+      ].join("\n"),
+    );
+    await this.markProcessed(message);
+    return true;
+  }
+
   private async handleFileListRequest(message: IncomingMessage): Promise<boolean> {
     if (
       !/(文件列表|文档列表|群文件|群文档|列出.{0,30}(文件|文档)|查.{0,30}(文件|文档).{0,20}(列表|清单)|有哪些.{0,20}(文件|文档))/.test(
@@ -3534,6 +3556,9 @@ export class ProxyRuntime {
       await this.markProcessed(message);
       return;
     }
+    if (await this.handleOwnerFileDeletionRequest(message)) {
+      return;
+    }
     const groupLookupReply = await this.handleGroupLookupIntent(message);
     if (groupLookupReply) {
       await this.safeReply(message, groupLookupReply);
@@ -4193,6 +4218,86 @@ export class ProxyRuntime {
     if (terms.length === 0) return undefined;
     const haystack = `${fileName}\n${content ?? ""}`.toLowerCase();
     return terms.some((term) => haystack.includes(term));
+  }
+
+  private async decideFileRead(input: {
+    message: IncomingMessage;
+    fileName: string;
+    preview: string;
+    outline: string[];
+    quality: { score: number; flags: string[] };
+  }): Promise<"read" | "ignore" | undefined> {
+    const group = this.config.platforms.feishu.groups.find(
+      (item) => item.chatId === input.message.chat.id,
+    );
+    const profile = this.groupKnowledge.get(input.message.chat.id);
+    const projects = [
+      ...(group?.project?.primary ?? []),
+      ...(group?.project?.core ?? []),
+      ...(group?.project?.reference ?? []),
+      ...(group?.project?.secondary ?? []),
+      ...(group?.workspace?.projects ?? []).map((item) => item.name),
+    ];
+    const recent = this.chatContext
+      .recent(`feishu:${input.message.chat.id}`, 6, input.message.messageId)
+      .map((item) => `${item.senderName ?? item.senderId}: ${truncate(item.text, 180)}`)
+      .join("\n");
+    try {
+      const completion = await this.llm.complete(
+        [
+          {
+            role: "system",
+            content: [
+              "你是文件相关性分诊器，只判断是否值得读取全文，不分析文件内容。",
+              '只输出严格 JSON：{"decision":"read|ignore","reason":"..."}',
+              "文件名只是弱信号；必须结合群、项目、发送人、消息上下文、引用关系和文件目录判断。",
+              "如果文件可能属于其他团队/前端/无关服务，或没有任务/owner/项目关系，倾向 ignore。",
+              "不确定时不要读全文。",
+            ].join("\n"),
+          },
+          {
+            role: "user",
+            content: [
+              `群：${group?.name ?? input.message.chat.id}`,
+              `发送人：${input.message.sender.displayName ?? input.message.sender.id}`,
+              `是否 owner：${input.message.sender.id === this.ownerOpenId()}`,
+              `是否 @我/@机器人：${this.isMention(input.message)}`,
+              `引用/线程：${input.message.replyToMessageId ?? input.message.threadId ?? "无"}`,
+              `群项目：${projects.join("、") || "无"}`,
+              `群方向：${profile?.currentDirection ?? profile?.initialDirection ?? "无"}`,
+              `当前消息：${truncate(input.message.text, 500)}`,
+              `最近消息：\n${recent || "无"}`,
+              `文件名：${input.fileName}`,
+              `提取质量：${input.quality.score.toFixed(2)} ${input.quality.flags.join("、")}`,
+              `目录/标题：\n${input.outline.slice(0, 30).join("\n") || "无"}`,
+              `预览：\n${truncate(input.preview, 1500)}`,
+            ].join("\n"),
+          },
+        ],
+        undefined,
+        { sessionKey: `file-gate:${input.message.chat.id}`, chatId: input.message.chat.id },
+      );
+      const parsed = parseJsonLoose(completion.text) as {
+        decision?: unknown;
+        read?: unknown;
+      };
+      const decision =
+        parsed.decision === "read" || parsed.decision === "ignore"
+          ? parsed.decision
+          : parsed.read === true
+            ? "read"
+            : parsed.read === false
+              ? "ignore"
+              : undefined;
+      return decision;
+    } catch (error) {
+      this.logger.warn("file context decision failed", {
+        messageId: input.message.messageId,
+        fileName: input.fileName,
+        error: toErrorMessage(error),
+      });
+      return undefined;
+    }
   }
 
   private async selectDocumentContext(input: {

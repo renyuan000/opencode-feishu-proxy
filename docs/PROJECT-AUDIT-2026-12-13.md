@@ -26,6 +26,7 @@ bd6c5a0 fix: use free model for group scans and harden cards
 - 任务提醒卡写入 `task_notifications`，支持按 `cardMessageId` 反查。
 - 交互卡片补 `update_multi: true`，卡片回调兼容扁平/嵌套结构，回调异常返回错误 toast。
 - `cards.deleteAfterAction` 默认让候选/attention/filter/reminder 卡操作后撤回消失；自动删卡不会触发任务归档。
+- 文件门控已改为：先 12k 预览/目录/质量分 + 上下文；有疑问再看便宜模型；`read` 才提取全文。
 
 已知边界：
 
@@ -89,6 +90,7 @@ bd6c5a0 fix: use free model for group scans and harden cards
 | 跨聊天来源元数据 | 部分 | prompt 多数只有 chatId + 文本，缺 messageId/time/link |
 | 跨聊天隐私门控 | 未实现 | 文档说默认 owner-only，代码未强制 |
 | 文档 map-reduce 摘要 | 未完成 | 大文档仍可能只覆盖部分章节 |
+| 文件页级/扫描件 | 未完整实现 | 预览门控已有；PDF 页级、扫描页 OCR/视觉兜底仍待做 |
 | 无目录大文档选章 | 未完成 | 只能按预算截取，相关性不足 |
 | 扫描件 OCR/视觉兜底 | 未完成 | 低文本 PDF 可能分析不可靠 |
 | 事件单元持久化 | 未完成 | 私聊多话题、跨群 block 仍可能串台 |

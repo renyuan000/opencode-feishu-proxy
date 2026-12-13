@@ -168,6 +168,7 @@ export declare class ProxyRuntime {
     private handleOwnerCommand;
     private notifyBlockedDirect;
     private handleDraftCorrection;
+    private handleOwnerFileDeletionRequest;
     private handleFileListRequest;
     private findActiveDmTask;
     private shouldContinueDmAnchor;
@@ -200,6 +201,7 @@ export declare class ProxyRuntime {
     private archiveGroupMessage;
     private attachArchivedQuote;
     private isFileRelevant;
+    private decideFileRead;
     private selectDocumentContext;
     private handleGroupScan;
     private analyzeTask;

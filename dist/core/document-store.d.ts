@@ -42,6 +42,13 @@ export interface DocumentBundle extends StoredDocument {
     text: string;
     chunks: DocumentChunk[];
 }
+export interface DocumentInspection {
+    text: string;
+    chunkCount: number;
+    quality: DocumentQuality;
+    outline: DocumentOutlineItem[];
+    chunks: DocumentChunk[];
+}
 export interface DocumentSelection {
     documents: Array<{
         messageId: string;
@@ -65,6 +72,7 @@ export declare class DocumentStore {
     private readonly dirFor;
     private readonly logger;
     constructor(dirFor: (chatId: string) => string, logger?: Logger);
+    inspect(messageId: string, text: string): DocumentInspection;
     save(chatId: string, messageId: string, name: string | undefined, text: string): Promise<StoredDocument>;
     load(chatId: string, messageId: string): Promise<string | undefined>;
     loadBundle(chatId: string, messageId: string, name?: string): Promise<DocumentBundle | undefined>;

@@ -157,6 +157,16 @@ export class DocumentStore {
         this.dirFor = dirFor;
         this.logger = logger ?? createLogger({ scope: "documents" });
     }
+    inspect(messageId, text) {
+        const parsed = splitDocument(messageId, text);
+        return {
+            text: parsed.text,
+            chunkCount: parsed.chunks.length,
+            quality: parsed.quality,
+            outline: parsed.outline,
+            chunks: parsed.chunks,
+        };
+    }
     async save(chatId, messageId, name, text) {
         const dir = this.dirFor(chatId);
         await mkdir(dir, { recursive: true });

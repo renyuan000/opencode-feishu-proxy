@@ -7,7 +7,7 @@ import type { PlatformAdapter } from "./ports.js";
 import type { HistoryMessage, RelevanceService } from "./relevance.js";
 import type { TaskService } from "./task-service.js";
 import type { Classification, IncomingMessage, NotificationView } from "./types.js";
-import { type DocumentStore } from "./document-store.js";
+import { type DocumentQuality, type DocumentStore } from "./document-store.js";
 export interface ScanServiceOptions {
     config: AppConfig;
     logger: Logger;
@@ -27,6 +27,13 @@ export interface ScanServiceOptions {
     conversationIdFor?(message: IncomingMessage): string;
     isMention(message: IncomingMessage): boolean;
     isFileRelevant?(message: IncomingMessage, fileName: string, content?: string): boolean | undefined;
+    fileDecisionFor?(input: {
+        message: IncomingMessage;
+        fileName: string;
+        preview: string;
+        outline: string[];
+        quality: DocumentQuality;
+    }): Promise<"read" | "ignore" | undefined>;
     onMessage(message: IncomingMessage, wait: boolean): Promise<void>;
     markProcessed(message: IncomingMessage): Promise<void>;
     sendToApprover(text: string): Promise<boolean>;
@@ -58,6 +65,7 @@ export declare class ScanService {
     skipFilterBatch(id: string): Promise<string>;
     private takeFailedMessages;
     handlePolledBatch(messages: IncomingMessage[]): Promise<void>;
+    private shouldFetchFile;
     private skipIrrelevantFile;
     private enrichFile;
     private enrichedFileText;
