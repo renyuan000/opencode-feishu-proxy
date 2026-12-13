@@ -5499,7 +5499,7 @@ function createFilterClient(
   logger: Logger,
   sessions: ScopedSessions,
   onCriticalError?: (error: unknown, context: LlmErrorContext) => void,
-  primaryOverride?: { providerID: string; modelID: string },
+  primaryOverride?: { providerID: string; modelID: string; enabled?: boolean },
 ): LlmClient {
   if (options.llm) return options.llm;
   const { config, secrets } = options.loaded;
@@ -5534,8 +5534,12 @@ function createFilterClient(
       ...(config.opencode.filterFallbackModels ?? []),
       config.analysis.model,
     ].filter(
-      (model): model is { providerID: string; modelID: string } =>
-        Boolean(model?.providerID && model.modelID),
+      (model): model is { providerID: string; modelID: string; enabled?: boolean } =>
+        Boolean(
+          model?.providerID &&
+            model.modelID &&
+            (model as { enabled?: boolean }).enabled !== false,
+        ),
     );
     const unique = models.filter(
       (model, index, all) =>
@@ -5555,7 +5559,7 @@ function createFilterClient(
     }
     const primaryTimeout = Math.min(
       config.filter.timeoutMs,
-      config.filter.primaryTimeoutMs ?? 25_000,
+      config.filter.primaryTimeoutMs ?? 35_000,
     );
     const finalTimeout = Math.min(
       config.filter.finalTimeoutMs ?? 70_000,

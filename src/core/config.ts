@@ -174,16 +174,25 @@ const OpenCodeSchema = z.object({
     .object({ providerID: z.string().min(1), modelID: z.string().min(1) })
     .optional(),
   filterModel: z
-    .object({ providerID: z.string().min(1), modelID: z.string().min(1) })
+    .object({
+      providerID: z.string().min(1),
+      modelID: z.string().min(1),
+      enabled: z.boolean().default(true),
+    })
     .optional(),
   scanModel: z
-    .object({ providerID: z.string().min(1), modelID: z.string().min(1) })
+    .object({
+      providerID: z.string().min(1),
+      modelID: z.string().min(1),
+      enabled: z.boolean().default(true),
+    })
     .optional(),
   filterFallbackModels: z
     .array(
       z.object({
         providerID: z.string().min(1),
         modelID: z.string().min(1),
+        enabled: z.boolean().default(true),
       }),
     )
     .optional(),
@@ -385,7 +394,7 @@ const ConcurrencySchema = z.object({
   mentionTimeoutMs: z.number().int().min(1000).default(240_000),
   intentTimeoutMs: z.number().int().min(1000).optional(),
   replyTimeoutMs: z.number().int().min(1000).optional(),
-  scanTimeoutMs: z.number().int().min(1000).default(120_000),
+  scanTimeoutMs: z.number().int().min(1000).default(160_000),
   analysisTimeoutMs: z.number().int().min(1000).default(180_000),
   maxRetries: z.number().int().min(0).default(1),
   retryDelayMs: z.number().int().min(0).default(1000),

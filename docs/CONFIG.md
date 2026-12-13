@@ -125,8 +125,8 @@ ATME_OPENCODE_URL=http://127.0.0.1:19876
 - `concurrency.mentionConcurrency=4`：同一群 @ 消息并发数。
 - `concurrency.scanConcurrency=1`：同群批量筛选串行，避免上下文串台。
 - `polling.intervalSeconds` 默认 300 秒；单群独立游标，上一轮未完成时跳过下一轮。
-- `filter.primaryTimeoutMs` 默认 25 秒；免费/付费层保留可尝试窗口。
-- `filter.finalTimeoutMs` 默认 70 秒；与 25s primary 组合后不超过 120s 扫描上限。
+- `filter.primaryTimeoutMs` 默认 35 秒；免费/付费层保留可尝试窗口。
+- `filter.finalTimeoutMs` 默认 70 秒；与 35s primary 组合后 scan 上限默认 160s，留网络抖动余量。
 - `filter.primaryCooldownMs` 默认 5 分钟；`filter.primaryBlockAfter` 默认 2，避免一次抖动就整整 30 分钟跳过 free/paid。
 
 ### 2.1 关于“配置 LLM”
@@ -135,6 +135,7 @@ ATME_OPENCODE_URL=http://127.0.0.1:19876
 - **批量筛选**默认用 OpenCode 的主模型（`filter.mode="opencode"`），不需要额外配置 baseUrl/API Key。
 - OpenCode 模式可以显式指定筛选模型：`opencode.filterModel`；再配置 `opencode.filterFallbackModels` 做多级降级，最后回退到 `analysis.model`。
 - 非 @ 群扫描使用 `opencode.scanModel`，优先免费模型；未配置时复用 `filterModel`。@我/@机器人仍使用 `filterModel`。
+- `opencode.filterModel`、`scanModel`、`filterFallbackModels` 支持 `enabled:false`；禁用后自动跳过该层。
 - 免费模型不是安装时自动写死的默认值：默认不设置 `filterModel`，而是复用已有 OpenCode session/默认模型。需要免费模型时显式配置，避免在没装该模型的机器上启动即失败。
 - 想省钱也可改成独立低成本模型：`filter.mode="external"`，再配 `baseUrl/model`。
 - 外部模型的 key 支持三种写法，按优先级：

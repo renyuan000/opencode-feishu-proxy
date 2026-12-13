@@ -767,32 +767,41 @@ export declare const AppConfigSchema: z.ZodObject<{
         filterModel: z.ZodOptional<z.ZodObject<{
             providerID: z.ZodString;
             modelID: z.ZodString;
+            enabled: z.ZodDefault<z.ZodBoolean>;
         }, "strip", z.ZodTypeAny, {
+            enabled: boolean;
             providerID: string;
             modelID: string;
         }, {
             providerID: string;
             modelID: string;
+            enabled?: boolean | undefined;
         }>>;
         scanModel: z.ZodOptional<z.ZodObject<{
             providerID: z.ZodString;
             modelID: z.ZodString;
+            enabled: z.ZodDefault<z.ZodBoolean>;
         }, "strip", z.ZodTypeAny, {
+            enabled: boolean;
             providerID: string;
             modelID: string;
         }, {
             providerID: string;
             modelID: string;
+            enabled?: boolean | undefined;
         }>>;
         filterFallbackModels: z.ZodOptional<z.ZodArray<z.ZodObject<{
             providerID: z.ZodString;
             modelID: z.ZodString;
+            enabled: z.ZodDefault<z.ZodBoolean>;
         }, "strip", z.ZodTypeAny, {
+            enabled: boolean;
             providerID: string;
             modelID: string;
         }, {
             providerID: string;
             modelID: string;
+            enabled?: boolean | undefined;
         }>, "many">>;
         keepSessions: z.ZodDefault<z.ZodBoolean>;
         sessionListVisible: z.ZodDefault<z.ZodBoolean>;
@@ -812,14 +821,17 @@ export declare const AppConfigSchema: z.ZodObject<{
             modelID: string;
         } | undefined;
         filterModel?: {
+            enabled: boolean;
             providerID: string;
             modelID: string;
         } | undefined;
         scanModel?: {
+            enabled: boolean;
             providerID: string;
             modelID: string;
         } | undefined;
         filterFallbackModels?: {
+            enabled: boolean;
             providerID: string;
             modelID: string;
         }[] | undefined;
@@ -839,14 +851,17 @@ export declare const AppConfigSchema: z.ZodObject<{
         filterModel?: {
             providerID: string;
             modelID: string;
+            enabled?: boolean | undefined;
         } | undefined;
         scanModel?: {
             providerID: string;
             modelID: string;
+            enabled?: boolean | undefined;
         } | undefined;
         filterFallbackModels?: {
             providerID: string;
             modelID: string;
+            enabled?: boolean | undefined;
         }[] | undefined;
         keepSessions?: boolean | undefined;
         sessionListVisible?: boolean | undefined;
@@ -1368,14 +1383,17 @@ export declare const AppConfigSchema: z.ZodObject<{
             modelID: string;
         } | undefined;
         filterModel?: {
+            enabled: boolean;
             providerID: string;
             modelID: string;
         } | undefined;
         scanModel?: {
+            enabled: boolean;
             providerID: string;
             modelID: string;
         } | undefined;
         filterFallbackModels?: {
+            enabled: boolean;
             providerID: string;
             modelID: string;
         }[] | undefined;
@@ -1773,14 +1791,17 @@ export declare const AppConfigSchema: z.ZodObject<{
         filterModel?: {
             providerID: string;
             modelID: string;
+            enabled?: boolean | undefined;
         } | undefined;
         scanModel?: {
             providerID: string;
             modelID: string;
+            enabled?: boolean | undefined;
         } | undefined;
         filterFallbackModels?: {
             providerID: string;
             modelID: string;
+            enabled?: boolean | undefined;
         }[] | undefined;
         keepSessions?: boolean | undefined;
         sessionListVisible?: boolean | undefined;

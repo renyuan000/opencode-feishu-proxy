@@ -4924,7 +4924,9 @@ function createFilterClient(options, logger, sessions, onCriticalError, primaryO
             primaryModel,
             ...(config.opencode.filterFallbackModels ?? []),
             config.analysis.model,
-        ].filter((model) => Boolean(model?.providerID && model.modelID));
+        ].filter((model) => Boolean(model?.providerID &&
+            model.modelID &&
+            model.enabled !== false));
         const unique = models.filter((model, index, all) => all.findIndex((item) => item.providerID === model.providerID && item.modelID === model.modelID) === index);
         if (unique.length === 0) {
             return makeClient(undefined, config.filter.timeoutMs, "filter", false);
@@ -4935,7 +4937,7 @@ function createFilterClient(options, logger, sessions, onCriticalError, primaryO
         if (unique.length === 1) {
             return makeClient(unique[0], config.filter.timeoutMs, "filter", true);
         }
-        const primaryTimeout = Math.min(config.filter.timeoutMs, config.filter.primaryTimeoutMs ?? 25_000);
+        const primaryTimeout = Math.min(config.filter.timeoutMs, config.filter.primaryTimeoutMs ?? 35_000);
         const finalTimeout = Math.min(config.filter.finalTimeoutMs ?? 70_000, 100_000);
         let client = new CircuitBreakerLlmClient({
             inner: makeClient(unique.at(-1), finalTimeout, "filter-final", true, false),

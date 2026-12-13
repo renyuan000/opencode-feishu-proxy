@@ -83,6 +83,7 @@ export async function runSetup(defaults = {}) {
                 filterModel: {
                     providerID: detected.providerID,
                     modelID: detected.modelID,
+                    enabled: true,
                 },
             };
             output.write(`自动使用免费筛选模型：${detected.label}\n`);

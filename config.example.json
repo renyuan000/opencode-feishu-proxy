@@ -68,6 +68,8 @@
     "maxMessagesPerBatch": 50,
     "maxCharsPerMessage": 800,
     "timeoutMs": 60000,
+    "primaryTimeoutMs": 35000,
+    "finalTimeoutMs": 70000,
     "minTaskConfidence": 0.7,
     "minReviewConfidence": 0.5,
     "profile": {
@@ -87,7 +89,13 @@
     "baseUrl": "http://127.0.0.1:19876",
     "passwordEnv": "ATME_OPENCODE_PASSWORD",
     "sessionTitlePrefix": "atme",
-    "filterFallbackModels": [],
+    "filterFallbackModels": [
+      {
+        "providerID": "opencode",
+        "modelID": "deepseek-v4.1-flash-ultra-fast",
+        "enabled": false
+      }
+    ],
     "keepSessions": true,
     "sessionListVisible": true
   },
@@ -189,7 +197,7 @@
     "perChat": 1,
     "maxQueue": 200,
     "mentionTimeoutMs": 120000,
-    "scanTimeoutMs": 120000,
+    "scanTimeoutMs": 160000,
     "analysisTimeoutMs": 180000,
     "maxRetries": 1,
     "retryDelayMs": 1000

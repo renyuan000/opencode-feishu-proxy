@@ -21,6 +21,7 @@
     "dev": "tsx src/cli.ts start",
     "start": "node dist/cli.js start",
     "probe": "tsx src/scripts/probe-history.ts",
+    "replay:cards": "tsx src/scripts/replay-cards.ts",
     "typecheck": "tsc -p tsconfig.json",
     "test": "tsx --test tests/*.test.ts",
     "check": "npm run typecheck && npm test",

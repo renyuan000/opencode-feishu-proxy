@@ -127,6 +127,7 @@ export async function runSetup(defaults: WizardDefaults = {}): Promise<void> {
         filterModel: {
           providerID: detected.providerID,
           modelID: detected.modelID,
+          enabled: true,
         },
       };
       output.write(`自动使用免费筛选模型：${detected.label}\n`);

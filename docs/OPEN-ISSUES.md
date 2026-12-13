@@ -15,10 +15,10 @@ This file tracks known open issues that should not be lost during refactors.
   - filters eventually complete through the final fallback
   - one 17-message poll reached the 120s job timeout before retry
 - Current mitigation:
-  - primary levels: 25s
+  - primary levels: 35s
   - final level: 70s (configurable via `filter.finalTimeoutMs`)
   - primary circuit breaker: two failures -> 5m cooldown
-  - chain cap: 100s
+  - scan job cap: 160s; model-chain fallback cap: 100s
   - session creation is now inside the timeout and accepts abort
   - filter prompts use `tools:{}`
   - filter system prompt now overrides OpenCode base prompt instead of merging it
