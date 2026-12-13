@@ -184,6 +184,9 @@
     "ackText": "收到，处理中…",
     "ackReaction": "OK"
   },
+  "cards": {
+    "deleteAfterAction": ["candidate", "attention", "filter", "reminder"]
+  },
   "ocr": {
     "provider": "auto",
     "timeoutMs": 30000,

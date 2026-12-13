@@ -25,6 +25,7 @@ bd6c5a0 fix: use free model for group scans and harden cards
 - 候选卡、审批卡、任务提醒卡被撤回时，按卡片消息 ID 归档任务并删除 pending。
 - 任务提醒卡写入 `task_notifications`，支持按 `cardMessageId` 反查。
 - 交互卡片补 `update_multi: true`，卡片回调兼容扁平/嵌套结构，回调异常返回错误 toast。
+- `cards.deleteAfterAction` 默认让候选/attention/filter/reminder 卡操作后撤回消失；自动删卡不会触发任务归档。
 
 已知边界：
 
@@ -100,8 +101,8 @@ bd6c5a0 fix: use free model for group scans and harden cards
 | 事项 | 当前状态 | 风险 |
 |------|----------|------|
 | 筛选超时/降级 | 部分 | free/paid/final 仍可能超时；final circuit 和 compact 可能掩盖质量下降 |
-| LLM 连接/质量持续检测 | 未实现 | 只在启动时调用 `healthCheck`；无定时探活、无 per-model 成功/延迟/解析失败指标 |
-| 模型健康动态管理 | 未实现 | 只有失败 fallback、连续失败熔断、final circuit；不会按质量/延迟动态排序或恢复 |
+| LLM 连接/质量持续检测 | 被动统计已实现 | 真实请求记录 success/timeout/error/耗时/token，写入 `model-health.json`；无主动探活 |
+| 模型健康动态管理 | 未实现 | 有被动指标，但不会按质量/延迟自动排序、降级或恢复；需先定义质量标签和阈值 |
 | token 硬预算 | 部分 | 筛选有统计；回复/分析/摘要未完整计入；每日执行次数未强制 |
 | 飞书 429 退避 | 部分 | 发送限流有，入站退避不完整 |
 | 多审批人/超时重发 | 未完成 | 审批超时只能重新发起或手动处理 |

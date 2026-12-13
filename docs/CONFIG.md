@@ -128,6 +128,7 @@ ATME_OPENCODE_URL=http://127.0.0.1:19876
 - `filter.primaryTimeoutMs` 默认 35 秒；免费/付费层保留可尝试窗口。
 - `filter.finalTimeoutMs` 默认 70 秒；与 35s primary 组合后 scan 上限默认 160s，留网络抖动余量。
 - `filter.primaryCooldownMs` 默认 5 分钟；`filter.primaryBlockAfter` 默认 2，避免一次抖动就整整 30 分钟跳过 free/paid。
+- `cards.deleteAfterAction` 默认 `["candidate","attention","filter","reminder"]`：这些卡片操作成功后，回调返回并调用飞书撤回接口，卡片原地消失；审批卡、回复管理卡、删除确认卡保留。
 
 ### 2.1 关于“配置 LLM”
 

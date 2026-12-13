@@ -120,10 +120,11 @@ export class OpenCodeLlmClient {
                     text: await this.options.bridge.prompt(sessionId, input),
                     usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
                 };
+            const durationMs = Date.now() - startedAt;
             this.logger.info("filter attempt complete", {
                 model: modelLabel,
                 sessionId,
-                durationMs: Date.now() - startedAt,
+                durationMs,
                 timeoutMs,
                 persistent: Boolean(persistentKey),
                 promptTokens: result.usage.promptTokens,
@@ -132,6 +133,21 @@ export class OpenCodeLlmClient {
                 cacheRead: result.usage.cacheRead ?? 0,
                 cacheWrite: result.usage.cacheWrite ?? 0,
             });
+            try {
+                this.options.onAttempt?.({
+                    model: modelLabel,
+                    ok: true,
+                    durationMs,
+                    promptTokens: result.usage.promptTokens,
+                    completionTokens: result.usage.completionTokens,
+                    totalTokens: result.usage.totalTokens,
+                    cacheRead: result.usage.cacheRead ?? 0,
+                    cacheWrite: result.usage.cacheWrite ?? 0,
+                });
+            }
+            catch {
+                // metrics must never break the filter path
+            }
             return {
                 text: result.text,
                 model: modelLabel,
@@ -159,15 +175,27 @@ export class OpenCodeLlmClient {
             catch {
                 // reporting must never break the filter path
             }
+            const durationMs = Date.now() - startedAt;
             this.logger.warn(sessionBusy ? "filter attempt skipped: session busy" : "filter attempt failed", {
                 model: modelLabel,
                 sessionId,
-                durationMs: Date.now() - startedAt,
+                durationMs,
                 timeoutMs,
                 persistent: Boolean(persistentKey),
                 kind,
                 error: toErrorMessage(error),
             });
+            try {
+                this.options.onAttempt?.({
+                    model: modelLabel,
+                    ok: false,
+                    durationMs,
+                    kind,
+                });
+            }
+            catch {
+                // metrics must never break the filter path
+            }
             Object.assign(wrapped, {
                 kind,
                 model: modelLabel,

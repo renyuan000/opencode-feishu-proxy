@@ -12,6 +12,7 @@ import { GitExecutor } from "./executor.js";
 import { ProjectResolver, candidateLogFields, isActiveProject } from "./project-resolver.js";
 import { dangerousBashRules, protectedProjectRules, protectedSourceRules } from "./safety.js";
 import { OpenCodeLlmClient } from "./opencode-llm.js";
+import { ModelHealthStore } from "./model-health.js";
 import { FallbackLlmClient } from "./fallback-llm.js";
 import { CircuitBreakerLlmClient } from "./circuit-breaker-llm.js";
 import { classifyLlmCriticalError } from "./llm-error.js";
@@ -181,6 +182,7 @@ export class ProxyRuntime {
     logger;
     config;
     stateDir;
+    modelHealth;
     dedup;
     historyMentions;
     outbound;
@@ -261,6 +263,7 @@ export class ProxyRuntime {
     jobsByGroup = new Map();
     blockedDirectAlerts = new Map();
     messageControllers = new Map();
+    ignoredCardRecallsMap = new Map();
     mentionDecisions = new Map();
     pendingDeleteViews = new Map();
     mentionDecisionsLoaded = false;
@@ -285,6 +288,7 @@ export class ProxyRuntime {
             ...protectedProjectRules(projectPaths),
         ];
         this.stateDir = requireStateDir(this.config);
+        this.modelHealth = new ModelHealthStore(join(this.stateDir, "model-health.json"), this.logger.child("model-health"));
         this.groupState = new GroupStateLayout(join(this.stateDir, "groups"), this.logger.child("group-state"));
         this.groupWorkspace = new GroupWorkspaceManager(this.config.workspace?.root ??
             (this.stateDir.startsWith("/tmp/") ? join(this.stateDir, "atme-groups") : "/mnt/d/Work/atme-groups"), this.logger.child("group-workspace"));
@@ -532,10 +536,11 @@ export class ProxyRuntime {
             exclude: this.config.filter.profile.excludeKeywords,
         };
         const reportLlmError = (error, context) => this.notifyCriticalLlmError(error, context);
-        const filterLlm = options.llm ?? createFilterClient(options, this.logger, this.sessions, reportLlmError);
+        const filterLlm = options.llm ??
+            createFilterClient(options, this.logger, this.sessions, reportLlmError, undefined, this.modelHealth);
         const scanLlm = options.llm ??
-            createFilterClient(options, this.logger, this.sessions, reportLlmError, this.config.opencode.scanModel);
-        const coreLlm = options.llm ?? createCoreClient(options, this.logger, reportLlmError);
+            createFilterClient(options, this.logger, this.sessions, reportLlmError, this.config.opencode.scanModel, this.modelHealth);
+        const coreLlm = options.llm ?? createCoreClient(options, this.logger, reportLlmError, this.modelHealth);
         this.llm = filterLlm;
         this.coreLlm = coreLlm;
         this.rollingService = new RollingContextService({
@@ -1362,6 +1367,13 @@ export class ProxyRuntime {
         return () => signal.removeEventListener("abort", onAbort);
     }
     async onMessageRecalled(event) {
+        if (this.ignoredCardRecallsMap.delete(event.messageId)) {
+            this.logger.info("ignored auto-deleted card recall", {
+                messageId: event.messageId,
+                chatId: event.chatId,
+            });
+            return;
+        }
         await this.archiveTaskForDeletedCard(event.messageId);
         const key = `${event.platform}:${event.messageId}`;
         const controller = this.messageControllers.get(key);
@@ -1426,7 +1438,7 @@ export class ProxyRuntime {
                 .some((notification) => notification.cardMessageId === messageId);
         if (!isCard)
             return;
-        if (["executing", "verifying", "approved", "awaiting_merge"].includes(task.state))
+        if (["analyzing", "executing", "verifying", "approved", "awaiting_merge"].includes(task.state))
             return;
         task.archivedAt = Date.now();
         task.archivedReason = "owner_card_deleted";
@@ -1477,6 +1489,7 @@ export class ProxyRuntime {
             });
         }
         await this.dmContext.load();
+        await this.modelHealth.load();
         await this.relevanceFeedback.load();
         for (const group of this.config.platforms.feishu.groups) {
             await this.ensureGroupWorkspace(group.chatId, group.name, group.project, group.workspace);
@@ -1541,6 +1554,7 @@ export class ProxyRuntime {
             void this.sweepMessageRetention();
             void this.chatContext.flush();
             void this.memory.flush();
+            void this.modelHealth.flush();
         }, 60_000);
         this.sweepTimer.unref?.();
         this.profileTimer = setInterval(() => {
@@ -1606,6 +1620,7 @@ export class ProxyRuntime {
             this.projectStore.flush(),
             this.chatContext.flush(),
             this.memory.flush(),
+            this.modelHealth.flush(),
             this.groupContext.flush(),
             this.ownerAccess.flush(),
             this.ownerTargets.flush(),
@@ -3936,42 +3951,66 @@ export class ProxyRuntime {
         return this.approvalService.sweepExpiredApprovals();
     }
     async onAction(action) {
+        let result;
+        let cardKind;
         if (action.action === "candidate_analyze" || action.action === "candidate_skip") {
-            return this.onCandidateAction(action);
+            result = await this.onCandidateAction(action);
+            cardKind = "candidate";
         }
-        if (action.action === "filter_retry" || action.action === "filter_skip") {
-            return this.onFilterFailureAction(action);
+        else if (action.action === "filter_retry" || action.action === "filter_skip") {
+            result = await this.onFilterFailureAction(action);
+            cardKind = "filter";
         }
-        if (action.action.startsWith("attention_")) {
-            return this.onAttentionAction(action);
+        else if (action.action.startsWith("attention_")) {
+            result = await this.onAttentionAction(action);
+            cardKind = "attention";
         }
-        if (action.action.startsWith("mention_")) {
-            return this.onMentionDecisionAction(action);
+        else if (action.action.startsWith("mention_")) {
+            result = await this.onMentionDecisionAction(action);
+            cardKind = "mention";
         }
-        if (action.action === "task_reanalyze" ||
+        else if (action.action === "task_reanalyze" ||
             action.action === "task_archive" ||
             action.action === "task_delete_request" ||
             action.action === "task_delete_confirm" ||
             action.action === "task_delete_cancel" ||
             action.action === "task_retry" ||
             action.action === "task_cancel") {
-            return this.onTaskNoticeAction(action);
+            result = await this.onTaskNoticeAction(action);
+            cardKind =
+                action.action === "task_delete_request" || action.action === "task_delete_cancel"
+                    ? undefined
+                    : "reminder";
         }
-        if (action.action === "permission_allow" || action.action === "permission_deny") {
+        else if (action.action === "permission_allow" || action.action === "permission_deny") {
             if (action.actor.id !== this.ownerOpenId())
                 return { ok: false, toast: "无权操作" };
             const allow = action.action === "permission_allow";
             const view = this.permissionBridge.requestView(action.taskId);
-            const result = await this.permissionBridge.reply(action.taskId, allow ? "once" : "reject");
+            const text = await this.permissionBridge.reply(action.taskId, allow ? "once" : "reject");
             const card = view
                 ? this.options.platform.renderPermissionRequest?.({
                     ...view,
                     resolution: allow ? "allow" : "deny",
                 })
                 : undefined;
-            return { ok: true, toast: result, ...(card?.kind === "card" ? { card: card.card } : {}) };
+            result = { ok: true, toast: text, ...(card?.kind === "card" ? { card: card.card } : {}) };
         }
-        return this.approvalService.onAction(action);
+        else {
+            result = await this.approvalService.onAction(action);
+        }
+        return this.applyCardDeletion(action, result, cardKind);
+    }
+    applyCardDeletion(action, result, kind) {
+        if (!kind || !result.ok || !action.chatId || !action.messageId)
+            return result;
+        if (!(this.config.cards?.deleteAfterAction ?? []).includes(kind))
+            return result;
+        const messageId = action.messageId;
+        this.ignoredCardRecallsMap.set(messageId, Date.now());
+        const timer = setTimeout(() => this.ignoredCardRecallsMap.delete(messageId), 60_000);
+        timer.unref?.();
+        return { ...result, deleteMessage: true };
     }
     async loadMentionDecisions() {
         if (this.mentionDecisionsLoaded)
@@ -4882,7 +4921,7 @@ function requireStateDir(config) {
         throw new Error("app.stateDir is required");
     return stateDir.startsWith("~") ? join(process.env.HOME ?? "", stateDir.slice(2)) : stateDir;
 }
-function createCoreClient(options, logger, onCriticalError) {
+function createCoreClient(options, logger, onCriticalError, modelHealth) {
     if (options.llm)
         return options.llm;
     const { config } = options.loaded;
@@ -4895,10 +4934,11 @@ function createCoreClient(options, logger, onCriticalError) {
         ...(config.analysis.model ? { model: config.analysis.model } : {}),
         timeoutMs: Math.min(config.analysis.timeoutMs ?? 180_000, 60_000),
         ...(onCriticalError ? { onCriticalError } : {}),
+        ...(modelHealth ? { onAttempt: (input) => modelHealth.record(input) } : {}),
         logger: logger.child("core-llm"),
     });
 }
-function createFilterClient(options, logger, sessions, onCriticalError, primaryOverride) {
+function createFilterClient(options, logger, sessions, onCriticalError, primaryOverride, modelHealth) {
     if (options.llm)
         return options.llm;
     const { config, secrets } = options.loaded;
@@ -4916,6 +4956,7 @@ function createFilterClient(options, logger, sessions, onCriticalError, primaryO
             discardOnTimeout,
             ...(persistent ? { sessionStore: sessions } : {}),
             ...(onCriticalError ? { onCriticalError } : {}),
+            ...(modelHealth ? { onAttempt: (input) => modelHealth.record(input) } : {}),
             timeoutMs,
             logger: logger.child(scope),
         });

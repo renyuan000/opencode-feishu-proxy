@@ -358,6 +358,13 @@ const ReplySchema = z.object({
     ackText: z.string().default("收到，处理中…"),
     ackReaction: z.string().optional(),
 });
+const CardsSchema = z
+    .object({
+    deleteAfterAction: z
+        .array(z.enum(["candidate", "attention", "filter", "mention", "reminder"]))
+        .default(["candidate", "attention", "filter", "reminder"]),
+})
+    .default({});
 const ConcurrencySchema = z.object({
     global: z.number().int().min(1).default(8),
     mentionConcurrency: z.number().int().min(1).default(4),
@@ -441,6 +448,7 @@ export const AppConfigSchema = z.object({
     project: ProjectSchema,
     botReply: BotReplySchema,
     reply: ReplySchema.default({}),
+    cards: CardsSchema.optional(),
     ocr: OcrSchema.optional(),
     concurrency: ConcurrencySchema.default({}),
     repos: z.array(RepoSchema).default([]),

@@ -5,6 +5,7 @@ import type { LlmClient, LlmCompletion, LlmMessage } from "./relevance.js";
 import type { SessionMeta, SessionRecord } from "./session-store.js";
 import { toErrorMessage } from "./util.js";
 import type { LlmErrorContext } from "./llm-error.js";
+import type { ModelAttempt } from "./model-health.js";
 
 export interface FilterSessionStore {
   get(key: string): SessionRecord | undefined;
@@ -24,6 +25,7 @@ export interface OpenCodeLlmOptions {
   persistentSession?: boolean;
   discardOnTimeout?: boolean;
   onCriticalError?(error: unknown, context: LlmErrorContext): void;
+  onAttempt?(input: ModelAttempt): void;
   sessionHistoryMessages?: number;
   sessionStore?: FilterSessionStore;
   logger?: Logger;
@@ -152,10 +154,11 @@ export class OpenCodeLlmClient implements LlmClient {
             text: await this.options.bridge.prompt(sessionId, input),
             usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
           };
+      const durationMs = Date.now() - startedAt;
       this.logger.info("filter attempt complete", {
         model: modelLabel,
         sessionId,
-        durationMs: Date.now() - startedAt,
+        durationMs,
         timeoutMs,
         persistent: Boolean(persistentKey),
         promptTokens: result.usage.promptTokens,
@@ -164,6 +167,20 @@ export class OpenCodeLlmClient implements LlmClient {
         cacheRead: result.usage.cacheRead ?? 0,
         cacheWrite: result.usage.cacheWrite ?? 0,
       });
+      try {
+        this.options.onAttempt?.({
+          model: modelLabel,
+          ok: true,
+          durationMs,
+          promptTokens: result.usage.promptTokens,
+          completionTokens: result.usage.completionTokens,
+          totalTokens: result.usage.totalTokens,
+          cacheRead: result.usage.cacheRead ?? 0,
+          cacheWrite: result.usage.cacheWrite ?? 0,
+        });
+      } catch {
+        // metrics must never break the filter path
+      }
       return {
         text: result.text,
         model: modelLabel,
@@ -193,15 +210,26 @@ export class OpenCodeLlmClient implements LlmClient {
       } catch {
         // reporting must never break the filter path
       }
+      const durationMs = Date.now() - startedAt;
       this.logger.warn(sessionBusy ? "filter attempt skipped: session busy" : "filter attempt failed", {
         model: modelLabel,
         sessionId,
-        durationMs: Date.now() - startedAt,
+        durationMs,
         timeoutMs,
         persistent: Boolean(persistentKey),
         kind,
         error: toErrorMessage(error),
       });
+      try {
+        this.options.onAttempt?.({
+          model: modelLabel,
+          ok: false,
+          durationMs,
+          kind,
+        });
+      } catch {
+        // metrics must never break the filter path
+      }
       Object.assign(wrapped, {
         kind,
         model: modelLabel,

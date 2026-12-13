@@ -1194,6 +1194,13 @@ export declare const AppConfigSchema: z.ZodObject<{
         ackText?: string | undefined;
         ackReaction?: string | undefined;
     }>>;
+    cards: z.ZodOptional<z.ZodDefault<z.ZodObject<{
+        deleteAfterAction: z.ZodDefault<z.ZodArray<z.ZodEnum<["candidate", "attention", "filter", "mention", "reminder"]>, "many">>;
+    }, "strip", z.ZodTypeAny, {
+        deleteAfterAction: ("filter" | "candidate" | "attention" | "mention" | "reminder")[];
+    }, {
+        deleteAfterAction?: ("filter" | "candidate" | "attention" | "mention" | "reminder")[] | undefined;
+    }>>>;
     ocr: z.ZodOptional<z.ZodDefault<z.ZodObject<{
         provider: z.ZodDefault<z.ZodEnum<["auto", "tesseract", "rapidocr"]>>;
         timeoutMs: z.ZodDefault<z.ZodNumber>;
@@ -1660,6 +1667,9 @@ export declare const AppConfigSchema: z.ZodObject<{
         summaryMinNewChars?: number | undefined;
         summaryMaxAgeMinutes?: number | undefined;
     } | undefined;
+    cards?: {
+        deleteAfterAction: ("filter" | "candidate" | "attention" | "mention" | "reminder")[];
+    } | undefined;
     ocr?: {
         timeoutMs: number;
         maxChars: number;
@@ -1959,6 +1969,9 @@ export declare const AppConfigSchema: z.ZodObject<{
         ackDelayMs?: number | undefined;
         ackText?: string | undefined;
         ackReaction?: string | undefined;
+    } | undefined;
+    cards?: {
+        deleteAfterAction?: ("filter" | "candidate" | "attention" | "mention" | "reminder")[] | undefined;
     } | undefined;
     ocr?: {
         timeoutMs?: number | undefined;

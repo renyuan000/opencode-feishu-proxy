@@ -96,6 +96,19 @@ export class FeishuEventSource {
                     return { toast: { type: "error", content: "无效操作" } };
                 try {
                     const result = await this.handlers.onAction(action);
+                    if (result.deleteMessage && action.chatId && action.messageId) {
+                        const timer = setTimeout(() => {
+                            void this.options.adapter
+                                .recallMessage(action.chatId, action.messageId)
+                                .catch((error) => {
+                                this.logger.warn("failed to delete handled card", {
+                                    messageId: action.messageId,
+                                    error: toErrorMessage(error),
+                                });
+                            });
+                        }, 150);
+                        timer.unref?.();
+                    }
                     return toCardResponse(result);
                 }
                 catch (error) {

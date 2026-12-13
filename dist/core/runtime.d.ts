@@ -17,6 +17,7 @@ export declare class ProxyRuntime {
     private readonly logger;
     private readonly config;
     private readonly stateDir;
+    private readonly modelHealth;
     private readonly dedup;
     private readonly historyMentions;
     private readonly outbound;
@@ -97,6 +98,7 @@ export declare class ProxyRuntime {
     private readonly jobsByGroup;
     private readonly blockedDirectAlerts;
     private readonly messageControllers;
+    private readonly ignoredCardRecallsMap;
     private readonly mentionDecisions;
     private readonly pendingDeleteViews;
     private mentionDecisionsLoaded;
@@ -207,6 +209,7 @@ export declare class ProxyRuntime {
     private onReconnected;
     private sweepExpiredApprovals;
     private onAction;
+    private applyCardDeletion;
     private loadMentionDecisions;
     private flushMentionDecisions;
     private sendMentionDecision;

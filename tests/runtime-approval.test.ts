@@ -541,3 +541,58 @@ test("recalled candidate card archives task and clears reminders", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("auto-deleted candidate card recall does not archive task", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-auto-delete-"));
+  try {
+    const loaded = cfg(dir);
+    loaded.config.cards = { deleteAfterAction: ["candidate"] };
+    const adapter = new Fake();
+    const runtime = new ProxyRuntime({ platform: adapter, bridge: new Bridge(), loaded });
+    await runtime.start();
+    const anyRuntime = runtime as any;
+    const task = {
+      id: "task_auto_delete",
+      platform: "feishu",
+      chatId: "chat",
+      chatName: "chat",
+      messageIds: ["m1"],
+      sourceAt: Date.now(),
+      source: "group_scan",
+      requester: { platform: "feishu", id: "me" },
+      title: "候选任务",
+      excerpt: "候选任务正文",
+      keywords: [],
+      relevance: { reason: "", confidence: 1 },
+      dedupKey: "auto-delete",
+      state: "candidate",
+      candidateMessageId: "card_auto",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    await anyRuntime.tasks.save(task);
+    await anyRuntime.taskLinks.linkMessage("chat", "card_auto", task.id);
+    const action = {
+      platform: "feishu",
+      actionId: "auto-delete",
+      taskId: task.id,
+      action: "candidate_skip",
+      chatId: "chat",
+      messageId: "card_auto",
+      actor: { platform: "feishu", id: "me" },
+    };
+    const result = await anyRuntime.onAction(action);
+    assert.equal(result.deleteMessage, true);
+    await anyRuntime.onMessageRecalled({
+      platform: "feishu",
+      messageId: "card_auto",
+      chatId: "chat",
+      at: Date.now(),
+    });
+    const updated = await anyRuntime.tasks.get(task.id);
+    assert.equal(updated?.archivedAt, undefined);
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

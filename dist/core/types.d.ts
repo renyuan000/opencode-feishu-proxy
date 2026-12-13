@@ -270,6 +270,7 @@ export interface PlatformActionResult {
     ok: boolean;
     toast?: string;
     card?: unknown;
+    deleteMessage?: boolean;
 }
 export interface NotificationSection {
     title: string;
