@@ -743,3 +743,48 @@ test("reply approval cards update in place for progress, final, and old-card reu
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+
+test("reply approval card falls back to new card when update fails", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-card-fallback-"));
+  try {
+    const adapter = new Fake();
+    adapter.updateMessage = async () => { throw new Error("PATCH failed"); };
+    const runtime = new ProxyRuntime({ platform: adapter, bridge: new Bridge(), loaded: cfg(dir) });
+    await runtime.start();
+    const anyRuntime = runtime as any;
+    adapter.renderApproval = (view: ApprovalView): OutboundMessage => ({
+      kind: "card",
+      card: { header: { title: { content: view.analyzing ? "正在分析" : "需要你确认" } }, view },
+    });
+    const task = {
+      id: "task_reply_fallback",
+      platform: "feishu",
+      chatId: "chat",
+      chatName: "产品群",
+      messageIds: ["m-card"],
+      source: "mention_me",
+      requester: { platform: "feishu", id: "u1", displayName: "李四" },
+      title: "支付灰度什么时候上",
+      excerpt: "支付灰度什么时候上",
+      keywords: [],
+      relevance: { reason: "ask", confidence: 0.9 },
+      dedupKey: "reply-card-fallback",
+      actionability: "question",
+      state: "awaiting_approval",
+      approvalMessageId: "old_card",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    await anyRuntime.tasks.save(task);
+    anyRuntime.replyService.draft = async () => "今天先放 5%";
+    await anyRuntime.replyService.sendReplyApproval(task, mention("m-card"));
+    assert.equal(adapter.updates.length, 0);
+    assert.equal(adapter.sent.length, 1);
+    const saved = await anyRuntime.tasks.get("task_reply_fallback");
+    assert.equal(saved?.approvalMessageId, "s1");
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
