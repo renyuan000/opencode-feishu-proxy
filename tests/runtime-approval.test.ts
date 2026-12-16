@@ -113,6 +113,7 @@ class Fake implements PlatformAdapter {
   readonly platform = "feishu";
   sent: Array<{ target: OutboundTarget; message: OutboundMessage }> = [];
   replies: string[] = [];
+  updates: Array<{ messageId: string; message: OutboundMessage }> = [];
   handlers?: Parameters<PlatformAdapter["start"]>[0];
   async start(h: Parameters<PlatformAdapter["start"]>[0]) { this.handlers = h; }
   async stop() {}
@@ -120,6 +121,7 @@ class Fake implements PlatformAdapter {
   async healthCheck() { return { ok: true }; }
   async listMessages() { return { messages: [] }; }
   async send(target: OutboundTarget, message: OutboundMessage) { this.sent.push({ target, message }); return { messageId: `s${this.sent.length}` }; }
+  async updateMessage(messageId: string, message: OutboundMessage) { this.updates.push({ messageId, message }); }
   async reply(_t: { chatId: string; messageId: string }, message: OutboundMessage) { this.replies.push(message.kind === "text" ? message.text : "[card]"); return { messageId: `r${this.replies.length}` }; }
   renderApproval(view: ApprovalView): OutboundMessage { return { kind: "text", text: `approval:${view.draft ?? ""}` }; }
   async verifyActor(actor: { platform: string; id: string }) { return actor.id === "me"; }
@@ -677,6 +679,65 @@ test("ignoring a reply approval deletes the card", async () => {
     assert.equal(result.ok, true);
     assert.equal(result.deleteMessage, true);
     assert.equal(adapter.replies.length, 0);
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("reply approval cards update in place for progress, final, and old-card reuse", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-card-update-"));
+  try {
+    const adapter = new Fake();
+    const runtime = new ProxyRuntime({ platform: adapter, bridge: new Bridge(), loaded: cfg(dir) });
+    await runtime.start();
+    const anyRuntime = runtime as any;
+    adapter.renderApproval = (view: ApprovalView): OutboundMessage => ({
+      kind: "card",
+      card: {
+        header: { title: { content: view.analyzing ? "正在分析" : `需要你确认：是否代答${view.chatLabel ? ` · ${view.chatLabel}` : ""}` } },
+        elements: [],
+        view,
+      },
+    });
+    const task = {
+      id: "task_reply_card",
+      platform: "feishu",
+      chatId: "chat",
+      chatName: "产品群",
+      messageIds: ["m-card"],
+      source: "mention_me",
+      requester: { platform: "feishu", id: "u1", displayName: "李四" },
+      title: "支付灰度什么时候上",
+      excerpt: "支付灰度什么时候上",
+      keywords: [],
+      relevance: { reason: "ask", confidence: 0.9 },
+      dedupKey: "reply-card-test",
+      actionability: "question",
+      state: "awaiting_approval",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    await anyRuntime.tasks.save(task);
+    anyRuntime.replyService.draft = async () => "今天先放 5%";
+    const message = mention("m-card");
+    await anyRuntime.replyService.sendReplyApproval(task, message);
+    assert.equal(adapter.updates.length, 0);
+    assert.equal(adapter.sent.length, 1);
+    const firstCardId = "s1";
+
+    task.messageIds = ["m-old"];
+    const newer = mention("m-card-new");
+    anyRuntime.replyService.draft = async () => "今天先放 10%";
+    await anyRuntime.replyService.sendReplyApproval(task, newer);
+    assert.equal(adapter.updates.length, 1);
+    assert.equal(adapter.updates[0]?.messageId, firstCardId);
+    assert.equal(adapter.sent.length, 1);
+
+    const updatedCard = (adapter.updates[0]?.message as any).card;
+    assert.equal(updatedCard.header.title.content, "需要你确认：是否代答 · 产品群");
+    assert.equal(updatedCard.view.draft, "今天先放 10%");
+    assert.equal(updatedCard.view.updated, true);
     await runtime.stop();
   } finally {
     await rm(dir, { recursive: true, force: true });
