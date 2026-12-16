@@ -13,6 +13,8 @@ export interface PendingCard {
     style?: "concise" | "detailed";
     draft?: string;
     view?: ApprovalView;
+    sentReplyId?: string;
+    sentMessageId?: string;
     createdAt: number;
 }
 export declare class PendingStore {

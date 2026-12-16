@@ -155,7 +155,7 @@ test("resolved card disables buttons and shows the result", () => {
     .join("\n");
   assert.match(text, /处理结果/);
   assert.match(text, /已批准/);
-  assert.match(card.header.title.content, /已处理/);
+  assert.match(card.header.title.content, /已经代答/);
 });
 
 test("interactive cards use shared updates", () => {
@@ -195,4 +195,37 @@ test("parses flattened and nested card callback payloads", () => {
   assert.equal(nested?.taskId, "task_1");
   assert.equal(nested?.messageId, "om_2");
   assert.equal(nested?.chatId, "oc_2");
+});
+
+test("reply approval shows the full draft and disables approve when empty", () => {
+  const card = (renderApprovalCard(view()) as { card: any }).card;
+  const text = card.elements
+    .filter((element: any) => element.tag === "div")
+    .map((element: any) => element.text.content)
+    .join("\n");
+  assert.match(text, /代答内容/);
+  assert.match(text, /今天先放 5%/);
+
+  const empty = (renderApprovalCard(view({ draft: "" })) as { card: any }).card;
+  const emptyText = empty.elements
+    .filter((element: any) => element.tag === "div")
+    .map((element: any) => element.text.content)
+    .join("\n");
+  assert.match(emptyText, /草稿生成失败/);
+  assert.equal(buttons(empty)[0]?.disabled, true);
+});
+
+test("approved reply card exposes undo and done actions", () => {
+  const card = (renderApprovalCard(
+    view({ resolution: "approved", replyId: "sent_1" }),
+  ) as { card: any }).card;
+  assert.equal(card.header.title.content, "已经代答");
+  const actions = buttons(card);
+  assert.deepEqual(
+    actions.map((item: any) => [item.text.content, item.value?.a]),
+    [
+      ["撤销", "reply_undo"],
+      ["完成", "reply_done"],
+    ],
+  );
 });

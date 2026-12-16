@@ -4331,7 +4331,7 @@ export class ProxyRuntime {
         }
         const task = await this.tasks.get(action.taskId);
         if (!task)
-            return { ok: false, toast: "任务不存在或已清理" };
+            return { ok: true, toast: "任务已清理，已关闭卡片", deleteMessage: true };
         if (action.action === "task_cancel") {
             const result = await this.ownerTaskAdmin.cancelTasks(task.id);
             return { ok: true, toast: result };
@@ -4587,15 +4587,26 @@ export class ProxyRuntime {
             rawType: "text",
         };
         const style = pending.style ?? this.replyOptions.defaultStyle;
+        if (!pending.draft?.trim()) {
+            await this.sendToApprover("代答草稿未生成，未发送；请回复补充信息后重新生成。");
+            return false;
+        }
         try {
-            const reply = pending.draft
-                ? enforceReplyLength(pending.draft, style, this.replyOptions)
-                : await this.askOpenCode(original, style, new AbortController().signal);
-            const sent = await this.safeReply(original, `${ASSISTANT_LABEL} ${this.sanitize(reply)}`);
-            if (!sent) {
+            const reply = enforceReplyLength(pending.draft, style, this.replyOptions);
+            const sent = await this.safeReplyResult(original, `${ASSISTANT_LABEL} ${this.sanitize(reply)}`);
+            if (!sent.ok) {
                 await this.sendToApprover(`代答发送失败，草稿已保留：${task.title}`);
                 return false;
             }
+            const sentRecord = sent.messageId
+                ? this.sentReplies
+                    .listBySource(sourceMessageId)
+                    .find((item) => item.sentMessageId === sent.messageId)
+                : undefined;
+            if (sent.messageId)
+                pending.sentMessageId = sent.messageId;
+            if (sentRecord)
+                pending.sentReplyId = sentRecord.id;
             task.state = "done";
             task.updatedAt = Date.now();
             await this.tasks.save(task);

@@ -168,6 +168,55 @@ export class ApprovalService {
                 card: this.pendingApprovalCard(pending, task),
             };
         }
+        if (action.action === "reply_done") {
+            if (!(await this.isAuthorizedActor(action.actor))) {
+                return { ok: false, toast: "无权操作" };
+            }
+            return { ok: true, toast: "已完成", deleteMessage: true };
+        }
+        if (action.action === "reply_undo") {
+            if (!(await this.isAuthorizedActor(action.actor))) {
+                return { ok: false, toast: "无权操作" };
+            }
+            if (!action.replyId)
+                return { ok: false, toast: "缺少回复标识" };
+            const record = this.options.sentReplies.get(action.replyId);
+            if (!record)
+                return { ok: false, toast: "找不到这条回复" };
+            if (record.status === "recalled") {
+                return { ok: true, toast: "该回复已撤销", deleteMessage: true };
+            }
+            if (!this.options.platform.recallMessage) {
+                return { ok: false, toast: "当前平台不支持撤回" };
+            }
+            try {
+                await this.options.platform.recallMessage(record.chatId, record.sentMessageId);
+            }
+            catch (error) {
+                return {
+                    ok: false,
+                    toast: `撤销失败：${error instanceof Error ? error.message : String(error)}`,
+                };
+            }
+            await this.options.sentReplies.markRecalled(record.id);
+            const task = await this.options.tasks.findByMessageId(record.sourceMessageId);
+            if (task) {
+                task.state = "awaiting_approval";
+                task.updatedAt = Date.now();
+                await this.options.tasks.save(task);
+                await this.restorePendingDraft(task, record);
+            }
+            await this.options.audit.append({
+                actor: action.actor,
+                action: "reply_recalled",
+                details: {
+                    messageId: record.sentMessageId,
+                    chatId: record.chatId,
+                    ...(task ? { taskId: task.id } : {}),
+                },
+            });
+            return { ok: true, toast: "已撤销代答", deleteMessage: true };
+        }
         if (action.action === "recall_reply") {
             if (!(await this.isAuthorizedActor(action.actor))) {
                 return { ok: false, toast: "无权操作" };
@@ -301,6 +350,7 @@ ${task.title}
             planHash: pending.planHash,
             mode: pending.mode,
             resolution,
+            ...(pending.sentReplyId ? { replyId: pending.sentReplyId } : {}),
         };
         const rendered = this.options.platform.renderApproval(view);
         return rendered.kind === "card" ? rendered.card : undefined;

@@ -596,3 +596,30 @@ test("auto-deleted candidate card recall does not archive task", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+
+test("stale task reminder card is deleted when task no longer exists", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-stale-card-"));
+  try {
+    const loaded = cfg(dir);
+    loaded.config.cards = { deleteAfterAction: ["reminder"] };
+    const adapter = new Fake();
+    const runtime = new ProxyRuntime({ platform: adapter, bridge: new Bridge(), loaded });
+    await runtime.start();
+    const anyRuntime = runtime as any;
+    const result = await anyRuntime.onAction({
+      platform: "feishu",
+      actionId: "stale-delete",
+      taskId: "task_already_purged",
+      action: "task_delete_request",
+      chatId: "chat",
+      messageId: "card_stale",
+      actor: { platform: "feishu", id: "me" },
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.deleteMessage, true);
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

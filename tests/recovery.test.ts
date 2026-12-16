@@ -255,6 +255,8 @@ test("groups pending task reminders by chat into one card", async () => {
     assert.match(reminders[0]!, /任务 B/);
     assert.match(reminders[0]!, /打开原消息/);
     assert.match(reminders[0]!, /position=7/);
+    assert.match(reminders[0]!, /启动恢复：续作 2 个未完成任务，中断 0 个执行。/);
+    assert.equal(adapter.sent.filter((text) => text.startsWith("启动恢复：")).length, 0);
     await runtime.stop();
   } finally {
     await rm(dir, { recursive: true, force: true });

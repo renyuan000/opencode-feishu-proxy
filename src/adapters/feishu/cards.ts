@@ -145,6 +145,49 @@ export function renderNotificationCard(view: NotificationView): OutboundMessage 
 export function renderApprovalCard(view: Parameters<PlatformAdapter["renderApproval"]>[0]): OutboundMessage {
   const resolved = Boolean(view.resolution);
   if (view.mode === "reply") {
+    const hasDraft = Boolean(view.draft?.trim());
+    const actions =
+      resolved && view.resolution === "approved" && view.replyId
+        ? [
+            {
+              tag: "button",
+              text: { tag: "plain_text", content: "撤销" },
+              type: "danger",
+              value: { a: "reply_undo", t: view.taskId, r: view.replyId },
+            },
+            {
+              tag: "button",
+              text: { tag: "plain_text", content: "完成" },
+              type: "primary",
+              value: { a: "reply_done", t: view.taskId },
+            },
+          ]
+        : [
+            buttonState(resolved || !hasDraft, {
+              tag: "button",
+              text: { tag: "plain_text", content: "代答" },
+              type: "primary",
+              value: { a: "approve", t: view.taskId, h: view.planHash },
+            }),
+            buttonState(resolved, {
+              tag: "button",
+              text: { tag: "plain_text", content: "忽略" },
+              type: "default",
+              value: { a: "reject", t: view.taskId, h: view.planHash },
+            }),
+            buttonState(resolved, {
+              tag: "button",
+              text: { tag: "plain_text", content: "我自己回" },
+              type: "default",
+              value: { a: "self", t: view.taskId, h: view.planHash },
+            }),
+            {
+              tag: "button",
+              text: { tag: "plain_text", content: "回复管理" },
+              type: "default",
+              value: { a: "reply_manage", t: "__manage__" },
+            },
+          ];
     return {
       kind: "card",
       card: {
@@ -154,7 +197,9 @@ export function renderApprovalCard(view: Parameters<PlatformAdapter["renderAppro
           title: {
           tag: "plain_text",
           content: resolved
-            ? "已处理：代答审批"
+            ? view.resolution === "approved"
+              ? "已经代答"
+              : "已处理：代答审批"
             : `需要你确认：是否代答${view.chatLabel ? ` · ${view.chatLabel}` : ""}`,
         },
         },
@@ -169,39 +214,16 @@ export function renderApprovalCard(view: Parameters<PlatformAdapter["renderAppro
                 ...(view.sourceLink
                   ? [`**原消息**：[${view.sourceLink.label}](${view.sourceLink.url})`]
                   : []),
-                ...(view.draft ? [`**拟回复**：${view.draft}`] : []),
+                ...(hasDraft
+                  ? ["**代答内容**：", `> ${view.draft}`]
+                  : ["**代答内容**：（草稿生成失败，暂无内容）"]),
                 `**方式**：${view.title}`,
               ].join("\n") + resolutionLine(view),
             },
           },
           {
             tag: "action",
-            actions: [
-              buttonState(resolved, {
-                tag: "button",
-                text: { tag: "plain_text", content: "代答" },
-                type: "primary",
-                value: { a: "approve", t: view.taskId, h: view.planHash },
-              }),
-              buttonState(resolved, {
-                tag: "button",
-                text: { tag: "plain_text", content: "忽略" },
-                type: "default",
-                value: { a: "reject", t: view.taskId, h: view.planHash },
-              }),
-              buttonState(resolved, {
-                tag: "button",
-                text: { tag: "plain_text", content: "我自己回" },
-                type: "default",
-                value: { a: "self", t: view.taskId, h: view.planHash },
-              }),
-              {
-                tag: "button",
-                text: { tag: "plain_text", content: "回复管理" },
-                type: "default",
-                value: { a: "reply_manage", t: "__manage__" },
-              },
-            ],
+            actions,
           },
         ],
       },

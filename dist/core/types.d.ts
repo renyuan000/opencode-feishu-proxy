@@ -356,6 +356,7 @@ export interface ApprovalView {
     openQuestions: string[];
     resolution?: "approved" | "rejected" | "self" | "revised" | "expired";
     resolutionNote?: string;
+    replyId?: string;
 }
 export type OutboundMessage = {
     kind: "text";
