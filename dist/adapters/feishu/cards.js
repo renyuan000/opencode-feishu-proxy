@@ -80,6 +80,7 @@ function notificationActionElement(actions) {
                 a: item.action,
                 ...(item.taskId ? { t: item.taskId } : {}),
                 ...(item.planHash ? { h: item.planHash } : {}),
+                ...(item.replyId ? { r: item.replyId } : {}),
             },
         })),
     };

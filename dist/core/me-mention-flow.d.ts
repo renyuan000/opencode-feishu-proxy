@@ -5,7 +5,7 @@ import type { Logger } from "./logger.js";
 import type { ReplyService } from "./reply-service.js";
 import type { TaskService } from "./task-service.js";
 import type { TaskStore } from "./task-store.js";
-import type { IncomingMessage } from "./types.js";
+import type { IncomingMessage, TaskRecord } from "./types.js";
 export interface MeMentionFlowOptions {
     config: AppConfig;
     logger: Logger;
@@ -21,6 +21,16 @@ export interface MeMentionFlowOptions {
     collectFollowups?(message: IncomingMessage, knownIds: Set<string>): Promise<IncomingMessage[]>;
     markProcessed(message: IncomingMessage): Promise<void>;
     safeReply(message: IncomingMessage, text: string): Promise<boolean>;
+    safeReplyResult?(message: IncomingMessage, text: string): Promise<{
+        ok: boolean;
+        messageId?: string;
+    }>;
+    notifyAutoReply?(input: {
+        task: TaskRecord;
+        message: IncomingMessage;
+        reply: string;
+        sentMessageId?: string;
+    }): Promise<void>;
     sendToApprover(text: string): Promise<boolean>;
 }
 export declare class MeMentionFlow {

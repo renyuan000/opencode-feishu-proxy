@@ -144,3 +144,20 @@ test("section actions render directly under each task", () => {
   assert.equal(actions[0].actions[1].value.a, "task_delete_request");
   assert.equal(actions[0].actions[1].type, "danger");
 });
+
+
+test("auto reply action carries reply id", () => {
+  const rendered = card(
+    renderNotificationCard(
+      view({
+        actions: [
+          { label: "撤回", action: "reply_undo", taskId: "task_a", replyId: "sent_1", type: "danger" },
+          { label: "接受", action: "reply_done", taskId: "task_a", type: "primary" },
+        ],
+      }),
+    ),
+  );
+  const actions = rendered.elements.filter((item: any) => item.tag === "action");
+  assert.equal(actions[0].actions[0].value.r, "sent_1");
+  assert.equal(actions[0].actions[0].value.a, "reply_undo");
+});

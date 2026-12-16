@@ -433,7 +433,12 @@ test("auto reply on mention sends without approval when enabled", async () => {
     await runtime.start();
     await runtime.ingest(mention("m1"));
     await new Promise((r) => setTimeout(r, 150));
-    assert.equal(adapter.sent.length, 0);
+    assert.equal(adapter.sent.length, 1);
+    assert.equal(adapter.sent[0]?.message.kind, "text");
+    const autoCard = adapter.sent[0]?.message.kind === "text" ? adapter.sent[0].message.text : "";
+    assert.match(autoCard, /已经自动代答/);
+    assert.match(autoCard, /撤回/);
+    assert.match(autoCard, /接受/);
     assert.equal(adapter.replies.length, 1);
     assert.match(adapter.replies[0]!, /助手代答/);
     await runtime.stop();
@@ -618,6 +623,30 @@ test("stale task reminder card is deleted when task no longer exists", async () 
     });
     assert.equal(result.ok, true);
     assert.equal(result.deleteMessage, true);
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("model billing card retry action closes card when no failed tasks", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-model-retry-"));
+  try {
+    const adapter = new Fake();
+    const runtime = new ProxyRuntime({ platform: adapter, bridge: new Bridge(), loaded: cfg(dir) });
+    await runtime.start();
+    const result = await (runtime as any).onAction({
+      platform: "feishu",
+      actionId: "model-retry",
+      taskId: "__failed__",
+      action: "model_retry_failed",
+      chatId: "dm",
+      messageId: "card_model",
+      actor: { platform: "feishu", id: "me" },
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.deleteMessage, true);
+    assert.match(result.toast ?? "", /没有可重新分析/);
     await runtime.stop();
   } finally {
     await rm(dir, { recursive: true, force: true });

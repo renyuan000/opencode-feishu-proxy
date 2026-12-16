@@ -122,6 +122,7 @@ export declare class ProxyRuntime {
     private resolveMessageLink;
     private resolveSenderLabel;
     private sendToOwner;
+    private notifyAutoReply;
     private sendOwnerNotification;
     private sendOwnerNotificationResult;
     private rememberOwnerAnchor;

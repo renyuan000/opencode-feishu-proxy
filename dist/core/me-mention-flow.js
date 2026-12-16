@@ -101,8 +101,11 @@ export class MeMentionFlow {
                 const reply = depth === "ack"
                     ? "收到"
                     : await this.options.replyService.draft(enriched, style, signal, depth);
-                const replied = await this.options.safeReply(message, `${ASSISTANT_LABEL} ${this.sanitize(reply)}`);
-                if (!replied)
+                const safeText = this.sanitize(reply);
+                const sent = this.options.safeReplyResult
+                    ? await this.options.safeReplyResult(message, `${ASSISTANT_LABEL} ${safeText}`)
+                    : { ok: await this.options.safeReply(message, `${ASSISTANT_LABEL} ${safeText}`) };
+                if (!sent.ok)
                     throw new Error("reply failed");
                 await this.complete(task);
                 await this.options.audit.append({
@@ -111,6 +114,20 @@ export class MeMentionFlow {
                     taskId: task.id,
                     details: { messageId: message.messageId, style },
                 });
+                try {
+                    await this.options.notifyAutoReply?.({
+                        task,
+                        message,
+                        reply: safeText,
+                        ...(sent.messageId ? { sentMessageId: sent.messageId } : {}),
+                    });
+                }
+                catch (error) {
+                    this.options.logger.warn("failed to notify auto reply card", {
+                        taskId: task.id,
+                        error: toErrorMessage(error),
+                    });
+                }
                 await this.options.markProcessed(message);
                 for (const followup of burst)
                     await this.options.markProcessed(followup);

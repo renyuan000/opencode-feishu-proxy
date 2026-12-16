@@ -292,6 +292,7 @@ export interface NotificationAction {
     action: string;
     taskId?: string;
     planHash?: string;
+    replyId?: string;
     type?: "primary" | "default" | "danger";
 }
 export interface NotificationView {

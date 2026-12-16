@@ -28,6 +28,13 @@ export interface MeMentionFlowOptions {
   collectFollowups?(message: IncomingMessage, knownIds: Set<string>): Promise<IncomingMessage[]>;
   markProcessed(message: IncomingMessage): Promise<void>;
   safeReply(message: IncomingMessage, text: string): Promise<boolean>;
+  safeReplyResult?(message: IncomingMessage, text: string): Promise<{ ok: boolean; messageId?: string }>;
+  notifyAutoReply?(input: {
+    task: TaskRecord;
+    message: IncomingMessage;
+    reply: string;
+    sentMessageId?: string;
+  }): Promise<void>;
   sendToApprover(text: string): Promise<boolean>;
 }
 
@@ -137,11 +144,11 @@ export class MeMentionFlow {
           depth === "ack"
             ? "收到"
             : await this.options.replyService.draft(enriched, style, signal, depth);
-        const replied = await this.options.safeReply(
-          message,
-          `${ASSISTANT_LABEL} ${this.sanitize(reply)}`,
-        );
-        if (!replied) throw new Error("reply failed");
+        const safeText = this.sanitize(reply);
+        const sent = this.options.safeReplyResult
+          ? await this.options.safeReplyResult(message, `${ASSISTANT_LABEL} ${safeText}`)
+          : { ok: await this.options.safeReply(message, `${ASSISTANT_LABEL} ${safeText}`) };
+        if (!sent.ok) throw new Error("reply failed");
         await this.complete(task);
         await this.options.audit.append({
           actor: { system: true },
@@ -149,6 +156,19 @@ export class MeMentionFlow {
           taskId: task.id,
           details: { messageId: message.messageId, style },
         });
+        try {
+          await this.options.notifyAutoReply?.({
+            task,
+            message,
+            reply: safeText,
+            ...(sent.messageId ? { sentMessageId: sent.messageId } : {}),
+          });
+        } catch (error) {
+          this.options.logger.warn("failed to notify auto reply card", {
+            taskId: task.id,
+            error: toErrorMessage(error),
+          });
+        }
         await this.options.markProcessed(message);
         for (const followup of burst) await this.options.markProcessed(followup);
         return;

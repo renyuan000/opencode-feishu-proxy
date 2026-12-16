@@ -1028,6 +1028,8 @@ export class ProxyRuntime {
             collectFollowups: (message, knownIds) => this.collectLateFollowups(message, knownIds),
             markProcessed: (message) => this.markProcessed(message),
             safeReply: (message, text) => this.safeReply(message, text),
+            safeReplyResult: (message, text) => this.safeReplyResult(message, text),
+            notifyAutoReply: (input) => this.notifyAutoReply(input),
             sendToApprover: (text) => this.sendToApprover(text),
         });
         this.botMentionFlow = new BotMentionFlow({
@@ -1280,6 +1282,57 @@ export class ProxyRuntime {
             await this.rememberOwnerAnchor({ text, ...(sourceMessageId ? { sourceMessageId } : {}) });
         }
         return ok;
+    }
+    async notifyAutoReply(input) {
+        const record = input.sentMessageId
+            ? this.sentReplies
+                .listBySource(input.message.messageId)
+                .find((item) => item.sentMessageId === input.sentMessageId)
+            : undefined;
+        if (!record) {
+            this.logger.warn("auto reply card skipped: sent reply record missing", {
+                taskId: input.task.id,
+                messageId: input.message.messageId,
+            });
+            return;
+        }
+        const group = (await this.describeTask(input.task).catch(() => ({ chatLabel: input.task.chatName ?? input.task.chatId }))).chatLabel;
+        const sender = input.message.sender.displayName ?? input.message.sender.id;
+        const sourceLink = input.message.messageLink ??
+            `https://applink.feishu.cn/client/chat/open?openChatId=${encodeURIComponent(input.message.chat.id)}`;
+        const view = {
+            title: `已经自动代答 · ${group}`,
+            headerMeta: { right: "自动回复" },
+            sections: [
+                {
+                    title: input.task.title,
+                    meta: "已发送",
+                    detail: [
+                        `**来源**：${group} / ${sender}`,
+                        `**代答内容**：`,
+                        `> ${input.reply}`,
+                        `[打开原消息](${sourceLink})`,
+                    ].join("\n"),
+                },
+            ],
+            footer: "确认无误点「接受」；不合适点「撤回」，撤回后草稿回到待审批。",
+            actions: [
+                {
+                    label: "撤回",
+                    action: "reply_undo",
+                    taskId: input.task.id,
+                    replyId: record.id,
+                    type: "danger",
+                },
+                {
+                    label: "接受",
+                    action: "reply_done",
+                    taskId: input.task.id,
+                    type: "primary",
+                },
+            ],
+        };
+        await this.sendOwnerNotification(view);
     }
     async sendOwnerNotification(view) {
         return (await this.sendOwnerNotificationResult(view)).ok;
@@ -4102,6 +4155,15 @@ export class ProxyRuntime {
                     ? undefined
                     : "reminder";
         }
+        else if (action.action === "model_retry_failed") {
+            if (!(await this.approvalService.isAuthorizedActor(action.actor))) {
+                result = { ok: false, toast: "无权操作" };
+            }
+            else {
+                const text = await this.ownerTaskAdmin.reanalyzeTasks("failed");
+                result = { ok: true, toast: text, deleteMessage: true };
+            }
+        }
         else if (action.action === "permission_allow" || action.action === "permission_deny") {
             if (action.actor.id !== this.ownerOpenId())
                 return { ok: false, toast: "无权操作" };
@@ -5026,17 +5088,46 @@ export class ProxyRuntime {
         if (now - (this.llmErrorNotifiedAt.get(key) ?? 0) < 30 * 60_000)
             return;
         this.llmErrorNotifiedAt.set(key, now);
-        void this.sendOwnerNotification({
-            title: `模型服务异常 · ${info.title}`,
-            headerMeta: { right: info.kind },
-            sections: [
-                {
-                    title: info.title,
-                    detail: info.detail,
-                },
-            ],
-            footer: `建议：${info.action}`,
-        }).catch((notifyError) => {
+        void (async () => {
+            const sessionRecord = context.sessionId
+                ? this.sessions
+                    .list()
+                    .map(([, record]) => record)
+                    .find((record) => record.sessionId === context.sessionId)
+                : undefined;
+            const linkedTask = sessionRecord?.taskId
+                ? await this.tasks.get(sessionRecord.taskId)
+                : undefined;
+            const actions = linkedTask && !linkedTask.archivedAt
+                ? [
+                    {
+                        label: "充值后重新分析",
+                        action: "task_reanalyze",
+                        taskId: linkedTask.id,
+                        type: "primary",
+                    },
+                ]
+                : [
+                    {
+                        label: "唤醒失败任务",
+                        action: "model_retry_failed",
+                        taskId: "__failed__",
+                        type: "primary",
+                    },
+                ];
+            await this.sendOwnerNotification({
+                title: `模型服务异常 · ${info.title}`,
+                headerMeta: { right: info.kind },
+                sections: [
+                    {
+                        title: info.title,
+                        detail: info.detail,
+                    },
+                ],
+                footer: `建议：${info.action}`,
+                actions,
+            });
+        })().catch((notifyError) => {
             this.logger.warn("failed to notify owner about LLM error", {
                 error: toErrorMessage(notifyError),
             });
