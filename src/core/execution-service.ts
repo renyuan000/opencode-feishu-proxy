@@ -254,7 +254,7 @@ export class ExecutionService {
           await this.notifyTaskAction({
             title: "任务完成",
             task,
-            detail: `分支：${execution.branch}\n${execution.diffStat}`,
+            detail: `分支：${execution.branch}\n${review?.text ? `${review.text}\n` : ""}${execution.diffStat}`,
             footer: "任务已完成；可以归档，不会删除审计和分析。",
             actions: [{ label: "归档", action: "task_archive", taskId: task.id }],
           });
@@ -469,7 +469,7 @@ export class ExecutionService {
           await this.notifyTaskAction({
             title: "任务完成",
             task,
-            detail: `工作空间：${taskWorkspace}\n${checkSummary}\n${execution.diffStat}`,
+            detail: `工作空间：${taskWorkspace}\n${review?.text ? `${review.text}\n` : ""}${checkSummary}\n${execution.diffStat}`,
             footer: "任务已完成；可以归档，不会删除审计和分析。",
             actions: [{ label: "归档", action: "task_archive", taskId: task.id }],
           });
@@ -624,7 +624,7 @@ export class ExecutionService {
         await this.notifyTaskAction({
           title: "任务完成",
           task,
-          detail: `目录：${worktree}\n${execution.diffStat}`,
+          detail: `目录：${worktree}\n${review?.text ? `${review.text}\n` : ""}${execution.diffStat}`,
           footer: "任务已完成；可以归档，不会删除审计和分析。",
           actions: [{ label: "归档", action: "task_archive", taskId: task.id }],
         });
@@ -699,9 +699,6 @@ export class ExecutionService {
           ].join("\n"),
         });
         const text = truncate(review.trim(), 800);
-        await this.options.sendToOwner(
-          `评审结果：${input.task.title}\n${text}`,
-        );
         const conclusion = /结论\s*[:：]\s*(通过|需修改)/.exec(text)?.[1];
         const verdict =
           conclusion === "需修改" || /不通过|未通过/.test(text)

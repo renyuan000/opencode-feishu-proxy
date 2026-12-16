@@ -272,9 +272,16 @@ ${truncate(this.formatReport(analysis), 3800)}`,
         latest.analysisPendingAt = undefined;
         latest.updatedAt = Date.now();
         await this.options.tasks.save(latest);
-        await this.options.sendToApprover(
-          `收到分析中的补充，但自动重跑已达上限：${latest.title}\n任务ID：${latest.id}\n请确认后发送 /分析 ${latest.id} 手动重跑。`,
-        );
+        await this.notifyTaskAction({
+          title: "分析补充重跑已达上限",
+          task: latest,
+          detail: "收到分析中的补充，但自动重跑已达 2 次。",
+          footer: "可重新分析或归档；不会删除任务和审计。",
+          actions: [
+            { label: "重新分析", action: "task_reanalyze", taskId: latest.id },
+            { label: "归档/不再提醒", action: "task_archive", taskId: latest.id },
+          ],
+        });
         if (run) await this.options.finishTaskRun?.(run.id, latest.chatId, latest.state);
         return;
       }
@@ -284,9 +291,13 @@ ${truncate(this.formatReport(analysis), 3800)}`,
       latest.updatedAt = Date.now();
       await this.options.tasks.save(latest);
       this.options.startAnalysis(latest);
-      await this.options.sendToApprover(
-        `收到分析中的补充，已重新开始分析（${reruns + 1}/2）：${latest.title}\n任务ID：${latest.id}`,
-      );
+      await this.notifyTaskAction({
+        title: "补充后重新分析",
+        task: latest,
+        detail: `收到分析中的补充，已重新开始分析（${reruns + 1}/2）。`,
+        footer: "分析完成后会发送结果；不会静默丢弃。",
+        actions: [{ label: "取消任务", action: "task_cancel", taskId: latest.id }],
+      });
       if (run) await this.options.finishTaskRun?.(run.id, latest.chatId, "analyzing");
       return;
     }
@@ -621,9 +632,13 @@ ${truncate(this.formatReport(analysis), 3800)}`,
   }
 
   private async notifyLongAnalysis(task: TaskRecord): Promise<void> {
-    await this.options.sendToApprover(
-      `任务分析耗时较长，仍在进行：${task.title}\n任务ID：${task.id}\n完成后会发送结果。`,
-    );
+    await this.notifyTaskAction({
+      title: "任务分析中",
+      task,
+      detail: "任务分析耗时较长，仍在进行。",
+      footer: "完成后会发送结果；不会静默丢弃。",
+      actions: [{ label: "取消任务", action: "task_cancel", taskId: task.id }],
+    });
   }
 
   private isReportTask(task: TaskRecord): boolean {
