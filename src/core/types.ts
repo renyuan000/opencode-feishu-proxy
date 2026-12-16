@@ -407,6 +407,7 @@ export interface ApprovalView {
   replyId?: string;
   analyzing?: boolean;
   progressText?: string;
+  updated?: boolean;
 }
 
 export type OutboundMessage =

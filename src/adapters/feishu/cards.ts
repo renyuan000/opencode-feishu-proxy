@@ -197,7 +197,7 @@ export function renderApprovalCard(view: Parameters<PlatformAdapter["renderAppro
       card: {
         config: { wide_screen_mode: true, update_multi: true },
         header: {
-          template: "blue",
+          template: view.updated && !resolved ? "orange" : "blue",
           title: {
           tag: "plain_text",
           content: analyzing
@@ -206,7 +206,7 @@ export function renderApprovalCard(view: Parameters<PlatformAdapter["renderAppro
               ? view.resolution === "approved"
                 ? "已经代答"
                 : "已处理：代答审批"
-              : `需要你确认：是否代答${view.chatLabel ? ` · ${view.chatLabel}` : ""}`,
+              : `${view.updated ? "有新消息：" : ""}需要你确认：是否代答${view.chatLabel ? ` · ${view.chatLabel}` : ""}`,
         },
         },
         elements: [

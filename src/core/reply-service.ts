@@ -313,6 +313,29 @@ export class ReplyService {
     const detailTitle = style === "detailed" ? "对方要求详细回答，将给出完整信息" : "将用极简格式代答";
     const existingMessageId =
       task.approvalMessageId ?? this.options.pending.get(`${task.id}:reply`)?.messageId;
+    const reusingCard = Boolean(existingMessageId);
+    let cardUpdated = false;
+    if (reusingCard) {
+      let changed = false;
+      if (!task.messageIds.includes(message.messageId)) {
+        task.messageIds.push(message.messageId);
+        changed = true;
+        cardUpdated = true;
+      }
+      if (task.state !== "awaiting_approval") {
+        task.state = "awaiting_approval";
+        changed = true;
+        cardUpdated = true;
+      }
+      if (task.excerpt !== truncate(message.text, 500)) {
+        task.excerpt = truncate(message.text, 500);
+        changed = true;
+      }
+      if (changed) {
+        task.updatedAt = Date.now();
+        await this.options.tasks.save(task);
+      }
+    }
     const progressView: ApprovalView = {
       taskId: task.id,
       planHash: sha256(`${task.id}:${message.messageId}:${style}:analyzing`).slice(0, 16),
@@ -337,6 +360,7 @@ export class ReplyService {
       openQuestions: [],
       analyzing: true,
       progressText: "正在整理上下文，稍后原地更新拟代答内容。",
+      ...(cardUpdated ? { updated: true } : {}),
     };
     let progressPromise: Promise<string | undefined> | undefined;
     let progressMessageId: string | undefined;
@@ -416,6 +440,7 @@ export class ReplyService {
       risks: ["代答会以机器人身份发送并标注（助手代答）"],
       acceptanceCriteria: ["引用原消息", "简洁回复，除非对方要求详细"],
       openQuestions: [],
+      ...(cardUpdated ? { updated: true } : {}),
     };
     const outbound = this.options.platform.renderApproval(view);
     let result: { messageId: string };

@@ -243,3 +243,9 @@ test("analyzing reply card shows progress and no action buttons", () => {
   assert.match(text, /正在整理上下文/);
   assert.equal(buttons(card).length, 0);
 });
+
+test("reused approval card highlights new message", () => {
+  const card = (renderApprovalCard(view({ updated: true })) as { card: any }).card;
+  assert.match(card.header.title.content, /有新消息/);
+  assert.equal(card.header.template, "orange");
+});
