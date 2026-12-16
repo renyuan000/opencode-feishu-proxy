@@ -297,12 +297,15 @@ Conclusions:
 - 文档先给目录，再在预算内给章节；大文档且有目录时用便宜模型选章节，小文档不额外调用模型。
 - 仍待实现 map-reduce 摘要、无目录大文档的结构化选择、扫描件低文本页的本地 OCR/视觉兜底。
 
-## P1 Card deletion / reminder cleanup（2026-12-13）
+## P1 Card deletion / reminder cleanup（2026-12-13 / 2026-12-16 更新）
 
 - 候选任务/审批卡/任务提醒卡被撤回（`im.message.recalled_v1`）时，会按卡片消息 ID 找到任务并归档，删除 pending，后续不再提醒。
-- 任务提醒卡现在会写入 `task_notifications`，用于按 cardMessageId 反查任务。
+- 任务提醒卡会写入 `task_notifications`，用于按 cardMessageId 反查任务。
 - 飞书没有“用户本地删除消息”事件；如果客户端删除不触发撤回事件，服务端无法可靠感知，仍需按钮归档或 TTL 兜底。
 - 已开始执行/验证/已批准的任务不会因卡片撤回而归档，避免误停执行。
+- 代答审批忽略/完成/自动代答接受/撤回会按语义删卡；已代答卡提供撤销/完成，撤销会恢复待审批草稿。
+- 筛选失败卡手动删除按 `cardMessageId` 跳过批次；旧批次无 `cardMessageId` 的迁移仍未完成。
+- 生产 `HybridFeishuAdapter` 已转发 `updateMessage`，进度卡/最终卡/旧卡复用可以原地更新；更新失败才降级发新卡。
 
 
 ## Current gaps (2026-12-16)
