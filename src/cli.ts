@@ -278,12 +278,13 @@ async function main(): Promise<void> {
         ? process.argv[process.argv.indexOf("--config") + 1]
         : undefined,
     );
-    let failed = 0;
-    for (const check of checks) {
-      process.stdout.write(`${check.ok ? "✅" : "❌"} ${check.label}${check.detail ? ` — ${check.detail}` : ""}\n`);
-      if (!check.ok) {
-        failed++;
-        if (check.fix) process.stdout.write(`   fix: ${check.fix}\n`);
+    const failed = checks.filter((check) => !check.ok).length;
+    if (process.argv.includes("--json")) {
+      process.stdout.write(`${JSON.stringify({ ok: failed === 0, failed, checks }, null, 2)}\n`);
+    } else {
+      for (const check of checks) {
+        process.stdout.write(`${check.ok ? "✅" : "❌"} ${check.label}${check.detail ? ` — ${check.detail}` : ""}\n`);
+        if (!check.ok && check.fix) process.stdout.write(`   fix: ${check.fix}\n`);
       }
     }
     if (failed > 0) process.exitCode = 1;
@@ -293,17 +294,61 @@ async function main(): Promise<void> {
     const stateDir = process.env.ATME_STATE_DIR ?? join(homedir(), ".local", "state", "opencode-atme-proxy");
     const lockPath = join(stateDir, "instance.lock");
     if (!existsSync(lockPath)) {
-      process.stdout.write("stopped\n");
+      if (process.argv.includes("--json")) {
+        process.stdout.write(`${JSON.stringify({ state: "stopped", stateDir })}\n`);
+      } else {
+        process.stdout.write("stopped\n");
+      }
       process.exitCode = 1;
       return;
     }
-    const raw = JSON.parse(readFileSync(lockPath, "utf8")) as { pid?: number };
+    const raw = JSON.parse(readFileSync(lockPath, "utf8")) as { pid?: number; startedAt?: string };
+    let alive = false;
     try {
       process.kill(raw.pid ?? 0, 0);
-      process.stdout.write(`running (pid ${raw.pid})\n`);
-    } catch {
-      process.stdout.write(`stale lock (pid ${raw.pid})\n`);
+      alive = true;
+    } catch {}
+    const payload = {
+      state: alive ? "running" : "stale",
+      pid: raw.pid ?? null,
+      startedAt: raw.startedAt ?? null,
+      stateDir,
+    };
+    if (process.argv.includes("--json")) {
+      process.stdout.write(`${JSON.stringify(payload)}\n`);
+    } else {
+      process.stdout.write(alive ? `running (pid ${raw.pid})\n` : `stale lock (pid ${raw.pid})\n`);
+    }
+    if (!alive) process.exitCode = 1;
+    return;
+  }
+  if (command === "logs") {
+    const stateDir = process.env.ATME_STATE_DIR ?? join(homedir(), ".local", "state", "opencode-atme-proxy");
+    const logPath = process.env.ATME_LOG_FILE ?? join(stateDir, "proxy.log");
+    if (!existsSync(logPath)) {
+      process.stdout.write(`log file not found: ${logPath}\n`);
       process.exitCode = 1;
+      return;
+    }
+    const args = process.argv.slice(3);
+    const nIndex = args.indexOf("-n");
+    const limit = nIndex >= 0 ? Math.max(1, Number(args[nIndex + 1]) || 50) : 50;
+    const follow = args.includes("-f") || args.includes("--follow");
+    const lines = readFileSync(logPath, "utf8").split(/\r?\n/).filter(Boolean).slice(-limit);
+    process.stdout.write(`${lines.join("\n")}\n`);
+    if (follow) {
+      let offset = readFileSync(logPath).length;
+      const timer = setInterval(() => {
+        try {
+          const buf = readFileSync(logPath);
+          if (buf.length <= offset) return;
+          process.stdout.write(buf.subarray(offset).toString("utf8"));
+          offset = buf.length;
+        } catch {}
+      }, 1000);
+      process.once("SIGINT", () => { clearInterval(timer); process.exit(0); });
+      process.once("SIGTERM", () => { clearInterval(timer); process.exit(0); });
+      await new Promise(() => {});
     }
     return;
   }
@@ -339,9 +384,10 @@ async function main(): Promise<void> {
         "  atme-proxy setup [--auto-filter-model]  interactive configuration wizard",
         "  atme-proxy init [--auto-filter-model]   setup + agents + chats --sync + doctor",
         "  atme-proxy chats [--sync]   list groups; --sync writes chat ids and names to config",
-        "  atme-proxy doctor           check config, credentials, OpenCode and project",
+        "  atme-proxy doctor [--json]  check config, credentials, OpenCode and project",
         "  atme-proxy agents           install bundled agents to ~/.config/opencode/agents",
-        "  atme-proxy status           show daemon status",
+        "  atme-proxy status [--json]  show daemon status",
+        "  atme-proxy logs [-n N] [-f] show/tail proxy.log",
         "  atme-proxy stop             stop the daemon",
         "  atme-proxy start            start the daemon",
         "  atme-proxy version          print version",
