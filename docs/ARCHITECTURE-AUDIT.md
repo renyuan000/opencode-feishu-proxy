@@ -1,5 +1,11 @@
 # 架构与实现审核
 
+> Updated: 2026-11-23
+> Baseline: see document body / commit history
+> Status: history
+> Note: 历史架构评审快照，不代表当前状态。
+
+
 | 项目 | 内容 |
 |---|---|
 | 日期 | 2026-11-23 |

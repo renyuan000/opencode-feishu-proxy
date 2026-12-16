@@ -1,5 +1,11 @@
 # opencode-atme-proxy 需求文档
 
+> Updated: 2026-11-15
+> Baseline: see document body / commit history
+> Status: design
+> Note: 原始需求基线；后续实现与设计修订以 Current/Design 文档为准。
+
+
 | 项目     | 内容                                                               |
 |----------|--------------------------------------------------------------------|
 | 版本     | v0.2（完成稿）                                                       |

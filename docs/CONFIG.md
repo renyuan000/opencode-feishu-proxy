@@ -1,6 +1,10 @@
 # 配置参考
 
-包含安装向导、飞书权限、模型配置、关键并发/回复配置。
+> Updated: 2026-12-16
+> Baseline: `0e655a1`
+> Status: current
+
+包含安装向导、飞书权限、模型配置、关键并发/回复/卡片配置。
 
 ### 2. 配置（推荐用 setup）
 
@@ -81,7 +85,14 @@ ATME_OPENCODE_URL=http://127.0.0.1:19876
 | `platforms.feishu.approvers[0].openId` | 审批人 open_id，通常是我                  |
 | `platforms.feishu.groups[].chatId`     | 群 chat_id（`oc_` 开头），可多个            |
 | `filter.baseUrl/model`                 | OpenAI 兼容的低成本模型                  |
-| `filter.timeoutMs`                     | 筛选模型超时，默认 60000ms               |
+| `filter.timeoutMs`                     | 筛选模型基础超时；模型链会与 primary/final 超时组合 |
+| `filter.primaryTimeoutMs`              | 每个 primary 模型超时，默认 35000ms        |
+| `filter.finalTimeoutMs`                | final 模型超时，默认 70000ms；外层 fallback 链上限 120000ms |
+| `filter.primaryBlockAfter`             | primary 连续失败多少次后冷却，默认 2        |
+| `filter.primaryCooldownMs`             | primary 冷却时间，默认 300000ms             |
+| `cards.deleteAfterAction`              | 操作成功后自动删卡类型，默认 `["candidate","attention","filter","reminder"]` |
+| `reply.fastReply`                      | 极简高置信直接代答策略；见下文说明 |
+| `messageRetention`                     | 原始消息保留策略；当前部署默认 `enabled=false` |
 | `opencode.filterModel`                 | @我/@机器人筛选模型；不配则复用已有 OpenCode session 的模型 |
 | `opencode.scanModel`                   | 非 @ 群扫描筛选模型；建议 free；不配则复用 `filterModel` |
 | `opencode.baseUrl`                     | `http://127.0.0.1:19876`                 |
@@ -125,10 +136,12 @@ ATME_OPENCODE_URL=http://127.0.0.1:19876
 - `concurrency.mentionConcurrency=4`：同一群 @ 消息并发数。
 - `concurrency.scanConcurrency=1`：同群批量筛选串行，避免上下文串台。
 - `polling.intervalSeconds` 默认 300 秒；单群独立游标，上一轮未完成时跳过下一轮。
-- `filter.primaryTimeoutMs` 默认 35 秒；免费/付费层保留可尝试窗口。
-- `filter.finalTimeoutMs` 默认 70 秒；与 35s primary 组合后 scan 上限默认 160s，留网络抖动余量。
-- `filter.primaryCooldownMs` 默认 5 分钟；`filter.primaryBlockAfter` 默认 2，避免一次抖动就整整 30 分钟跳过 free/paid。
-- `cards.deleteAfterAction` 默认 `["candidate","attention","filter","reminder"]`：这些卡片操作成功后，回调返回并调用飞书撤回接口，卡片原地消失；审批卡、回复管理卡、删除确认卡保留。
+- `filter.primaryTimeoutMs` 默认 35 秒；`filter.finalTimeoutMs` 默认 70 秒；模型链外层 fallback 超时上限为 120 秒，避免外层过早截断内层真实错误。
+- `filter.primaryCooldownMs` 默认 5 分钟；`filter.primaryBlockAfter` 默认 2，避免一次抖动就进入长时间冷却。
+- `cards.deleteAfterAction` 默认 `["candidate","attention","filter","reminder"]`：这些卡片操作成功后回调返回并撤回原卡；审批卡、回复管理卡、删除确认卡按语义保留/替换；代答忽略、自动代答接受/撤回和 `reply_done` 会删卡。
+- 飞书卡片通过 `HybridFeishuAdapter` 走 `updateMessage` 原地更新；更新失败且无法复用旧卡时才发送新卡。
+- `reply.fastReply`：默认在当前配置缺失时按 `enabled=true, maxChars=160, minConfidence=0.9` 兜底；只有 actionability=question、置信度达标、文本短且不含承诺/排期词时自动回复，否则走审批。若要显式配置对象，请写明 `enabled: true`。
+- 飞书 PATCH 有 14 天限制；旧卡更新失败应标记/降级为新卡，不要假设可永久更新。
 
 ### 2.1 关于“配置 LLM”
 

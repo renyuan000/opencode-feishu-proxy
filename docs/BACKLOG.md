@@ -1,5 +1,11 @@
 # opencode-atme-proxy 待办与决策记录
 
+> Updated: 2026-11-24
+> Baseline: see document body / commit history
+> Status: history
+> Note: 历史计划快照，不代表当前状态；当前状态看 docs/INDEX.md 中 Current 文档。
+
+
 > 历史计划快照：部分 P0/P1 已在后续实现，当前状态以 README、`docs/ARCHITECTURE.md` 和代码为准。
 
 | 项目 | 内容                                                               |

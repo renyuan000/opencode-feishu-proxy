@@ -1,5 +1,11 @@
 # 可靠性与文件处理优化设计
 
+> Updated: 2026-12-03
+> Baseline: see document body / commit history
+> Status: design
+> Note: 设计稿，部分已实现；实现状态以代码与 CURRENT 文档为准。
+
+
 > 版本：v1  
 > 状态：设计稿，待评审  
 > 目标读者：项目维护者、二次开发者、部署同事  

@@ -1,5 +1,10 @@
 # 运维与 Session 清理
 
+> Updated: 2026-12-16
+> Baseline: `0e655a1`
+> Status: current
+
+
 ### Session 清理脚本
 
 仓库提供 `scripts/session-cleanup.mjs`。先做只读审计，确认哪些 session 空闲或异常：

@@ -1,5 +1,11 @@
 # 消息存储与消息管理设计
 
+> Updated: 2026-12-03
+> Baseline: see document body / commit history
+> Status: design
+> Note: 目标方案与当前实现差距见文内；当前运行事实以 FEATURES/ARCHITECTURE 为准。
+
+
 | 项目 | 内容 |
 |---|---|
 | 日期 | 2026-12-03 |

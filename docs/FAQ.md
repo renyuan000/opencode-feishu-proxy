@@ -1,5 +1,10 @@
 # 常见问题
 
+> Updated: 2026-12-16
+> Baseline: `0e655a1`
+> Status: current
+
+
 | 现象                           | 排查                                                |
 |--------------------------------|-----------------------------------------------------|
 | `Feishu app secret is missing` | `.env` 或 `FEISHU_APP_SECRET` 未设置                |

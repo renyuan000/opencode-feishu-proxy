@@ -1,5 +1,10 @@
 # 快速开始
 
+> Updated: 2026-12-16
+> Baseline: `0e655a1`
+> Status: current
+
+
 从零安装、配置飞书应用、启动和验证。完整配置项见 [CONFIG.md](CONFIG.md)，能力列表见 [FEATURES.md](FEATURES.md)。
 
 ### 环境要求

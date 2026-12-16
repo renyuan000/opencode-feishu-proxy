@@ -1,5 +1,11 @@
 # opencode-atme-proxy 审计与未完成事项
 
+> Updated: 2026-12-13
+> Baseline: see document body / commit history
+> Status: history
+> Note: 历史审计快照，当前基线请以最新审计和 docs/INDEX.md 为准。
+
+
 > 日期：2026-12-13
 > 基线：`bd6c5a0 fix: use free model for group scans and harden cards`
 > 工作区：还有超时、模型 enabled、回放脚本等待提交改动。

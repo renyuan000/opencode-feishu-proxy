@@ -54,6 +54,8 @@
 
 完整能力见 [docs/FEATURES.md](docs/FEATURES.md)。
 
+> 定位补充：本项目是**飞书上的任务型 AI Agent Harness**（筛选/任务/审批/执行/评审/审计/卡片治理），不是简单聊天桥接。文档总入口见 [docs/INDEX.md](docs/INDEX.md)。
+
 ## 5 分钟跑起来
 
 ### 1. 前置
@@ -135,15 +137,17 @@ npm run check     # typecheck + 测试
 | Session 清理、运维 | [docs/OPS.md](docs/OPS.md) |
 | 常见报错 | [docs/FAQ.md](docs/FAQ.md) |
 | 多语言/i18n 待办 | [docs/I18N-BACKLOG.md](docs/I18N-BACKLOG.md) |
+| 文档总索引（Current/Design/History/Audit） | [docs/INDEX.md](docs/INDEX.md) |
 | English | [README.en.md](README.en.md) |
 
 ## 当前状态
 
 - 飞书适配器已实现
 - 群工作空间、多项目、审批、执行、评审、审计已打通
-- 核心状态机与并发路径有测试覆盖
-- 真实飞书 + 真实 OpenCode 的完整 E2E 仍在持续验证
+- 核心状态机与并发路径有测试覆盖（当前基线 272/272）
+- 真实飞书 + 真实 OpenCode 的完整 E2E 仍需固定回归门禁
 - push / PR / merge 尚未实现，执行器不会自动推送
+- 卡片/通知已大部分卡片化；剩余纯文本与低风险路径见 `docs/OPEN-ISSUES.md`
 
 ## 安全边界
 

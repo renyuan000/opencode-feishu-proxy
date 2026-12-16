@@ -1,5 +1,11 @@
 # 上下文组装与画像设计
 
+> Updated: 2026-12-03
+> Baseline: see document body / commit history
+> Status: design
+> Note: 分层框架已实现；事件单元/自动方向/精确定价等仍待实现。
+
+
 | 项目 | 内容 |
 |---|---|
 | 日期 | 2026-12-03 |

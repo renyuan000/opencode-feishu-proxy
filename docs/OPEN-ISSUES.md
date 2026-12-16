@@ -1,8 +1,12 @@
 # Open Issues
 
-Updated: 2026-12-08
+Updated: 2026-12-16
+Baseline: `0e655a1`
+Status: current (issues / gaps only)
 
-This file tracks known open issues that should not be lost during refactors.
+This file tracks known open issues and current gaps. **Historical issues already
+fixed should not remain as current blockers.** Current behavior reference:
+`README.md`, `docs/FEATURES.md`, `docs/ARCHITECTURE.md`, `docs/CONFIG.md`.
 
 ## P0 Reliability
 
@@ -18,7 +22,7 @@ This file tracks known open issues that should not be lost during refactors.
   - primary levels: 35s
   - final level: 70s (configurable via `filter.finalTimeoutMs`)
   - primary circuit breaker: two failures -> 5m cooldown
-  - scan job cap: 160s; model-chain fallback cap: 100s
+  - scan job cap: 160s; model-chain outer fallback cap: 120s (inner primary 35s + final 70s)
   - session creation is now inside the timeout and accepts abort
   - filter prompts use `tools:{}`
   - filter system prompt now overrides OpenCode base prompt instead of merging it
@@ -160,11 +164,10 @@ This file tracks known open issues that should not be lost during refactors.
   (8 messages / 600 chars, no 50-message candidate pool) to reduce latency.
 - A successful filter call clears the compact state.
 
-### Filter final timeout isolation
+### Filter final timeout isolation (historical note; superseded)
 
-- A timed-out final filter session is now discarded instead of kept for reuse;
-  a busy/stuck final session can otherwise poison the next poll.
-- Primary levels keep the existing timeout/recovery behavior.
+- Earlier behavior discarded a timed-out final filter session. Current behavior keeps the
+  session by default unless it cannot be prepared/reused; see the filter latency section above.
 
 ### Filter output parse failures
 
@@ -300,3 +303,36 @@ Conclusions:
 - 任务提醒卡现在会写入 `task_notifications`，用于按 cardMessageId 反查任务。
 - 飞书没有“用户本地删除消息”事件；如果客户端删除不触发撤回事件，服务端无法可靠感知，仍需按钮归档或 TTL 兜底。
 - 已开始执行/验证/已批准的任务不会因卡片撤回而归档，避免误停执行。
+
+
+## Current gaps (2026-12-16)
+
+### P0 / Harness reliability
+
+- Real Feishu + real OpenCode E2E is still not a mandatory CI gate.
+- Task analysis late-result / resume on the original session is incomplete.
+- Old tasks (`needs_info/group_scan`) and old OpenCode sessions lack full automated cleanup/migration.
+- push / PR / merge second approval is not implemented; executor never pushes.
+- Legacy filter retry batches created before `cardMessageId` persistence cannot be skipped by manual card deletion without fallback migration.
+
+### P1 / Notification and card lifecycle
+
+- Owner notification behavior is mostly card-based, but these plain-text paths remain intentional or low-risk:
+  - security/claim/bot-joined/missing-project alerts
+  - owner supplement model error/hold and group non-routine responses (`runtime.ts`)
+  - task report body and card-send fallbacks
+  - `bot-mention-flow` missing attachment context / model failure / empty reply / explicit private analysis result
+  - filter budget/token overrun alerts
+  - permission/recall fallback when card capability unavailable
+- No formal CI assertion yet that new business notifications must use cards instead of `sendToOwner`/`sendToApprover`.
+- Card lifecycle is split across `ApprovalService`, `ReplyService`, `TaskService`, `NotificationService`, `Runtime`; no single CardLifecycle abstraction yet.
+- Feishu card update uses PATCH; old cards (>14 days) or deleted cards need explicit fallback behavior.
+- No streaming card (phase-level updates exist for reply progress; task analysis/execution mostly send start/end cards).
+
+### P1 / Context, docs, operations
+
+- Document map-reduce summary, structure selection without outline, scanned PDF OCR/vision fallback remain incomplete.
+- Cross-chat source metadata and owner-only privacy gating remain partial.
+- Token hard budget and daily execution cap are not fully enforced.
+- worktree cleanup TTL, log rotation, CI/Mock Feishu, plugin-mode verification remain open.
+- Docs are now indexed by `docs/INDEX.md`, but historical snapshots (`BACKLOG`, `HANDOFF`, old audits) still need periodic pruning.

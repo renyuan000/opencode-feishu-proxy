@@ -1,5 +1,11 @@
 # 文件与多模态信息送入 LLM 的设计参考
 
+> Updated: 2026-11-24
+> Baseline: see document body / commit history
+> Status: design
+> Note: 设计参考；门控已实现，页级/扫描件等仍待实现。
+
+
 | 项目 | 内容 |
 |---|---|
 | 日期 | 2026-11-24 |

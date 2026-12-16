@@ -1,5 +1,11 @@
 # 元哥的飞书研发助手：开发过程记录
 
+> Updated: historical
+> Baseline: see document body / commit history
+> Status: history
+> Note: 开发过程记录，不作为当前实现规格。
+
+
 > 一个“群消息 → 任务 → 分析 → 批准 → 开发”的机器人，跑在 OpenCode 上。
 > 本文只讲做了什么、为什么这么做、踩过什么坑，适合内部分享。
 
