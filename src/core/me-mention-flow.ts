@@ -123,6 +123,20 @@ export class MeMentionFlow {
       return;
     }
     const task = await this.options.replyService.createReplyTask(enriched, classification);
+    if (
+      task.archivedAt ||
+      (task.messageIds.includes(message.messageId) &&
+        ["done", "rejected", "canceled", "expired"].includes(task.state))
+    ) {
+      this.options.logger.info("mention skipped for terminal task", {
+        messageId: message.messageId,
+        taskId: task.id,
+        state: task.state,
+      });
+      await this.options.markProcessed(message);
+      for (const followup of burst) await this.options.markProcessed(followup);
+      return;
+    }
     const autoReply =
       this.options.config.policy.autoReplyOnMention &&
       classification?.actionability !== "task" &&

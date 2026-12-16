@@ -652,3 +652,33 @@ test("model billing card retry action closes card when no failed tasks", async (
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("ignoring a reply approval deletes the card", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-appr-ignore-"));
+  try {
+    const adapter = new Fake();
+    const runtime = new ProxyRuntime({ platform: adapter, bridge: new Bridge(), loaded: cfg(dir) });
+    await runtime.start();
+    await runtime.ingest(mention("m-ignore"));
+    await new Promise((r) => setTimeout(r, 100));
+    const pending = JSON.parse(await readGroupStateFile(dir, "pending.json"));
+    const key = Object.keys(pending.cards)[0]!;
+    const card = pending.cards[key];
+    const result = await adapter.act({
+      platform: "feishu",
+      actionId: "ignore-1",
+      taskId: card.taskId,
+      planHash: card.planHash,
+      action: "reject",
+      chatId: "dm",
+      messageId: "card_ignore",
+      actor: { platform: "feishu", id: "me" },
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.deleteMessage, true);
+    assert.equal(adapter.replies.length, 0);
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

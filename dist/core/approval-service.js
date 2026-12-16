@@ -294,6 +294,9 @@ ${task.title}
         }
         if (action.action === "reject") {
             await this.rejectTask(action);
+            if (pending.mode === "reply") {
+                return { ok: true, toast: "已忽略", deleteMessage: true };
+            }
             return {
                 ok: true,
                 toast: "已拒绝",

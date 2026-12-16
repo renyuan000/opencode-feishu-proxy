@@ -189,6 +189,7 @@ export class ReplyService {
         const baseLink = message.messageLink ??
             `https://applink.feishu.cn/client/chat/open?openChatId=${encodeURIComponent(message.chat.id)}`;
         const detailTitle = style === "detailed" ? "对方要求详细回答，将给出完整信息" : "将用极简格式代答";
+        const existingMessageId = task.approvalMessageId ?? this.options.pending.get(`${task.id}:reply`)?.messageId;
         const progressView = {
             taskId: task.id,
             planHash: sha256(`${task.id}:${message.messageId}:${style}:analyzing`).slice(0, 16),
@@ -219,8 +220,14 @@ export class ReplyService {
         const progressTimer = setTimeout(() => {
             progressPromise = (async () => {
                 try {
+                    const progressOutbound = this.options.platform.renderApproval(progressView);
+                    if (existingMessageId && this.options.platform.updateMessage) {
+                        await this.options.platform.updateMessage(existingMessageId, progressOutbound);
+                        progressMessageId = existingMessageId;
+                        return existingMessageId;
+                    }
                     await this.options.sendLimiter.take();
-                    const sentProgress = await this.options.platform.send(target, this.options.platform.renderApproval(progressView));
+                    const sentProgress = await this.options.platform.send(target, progressOutbound);
                     progressMessageId = sentProgress.messageId;
                     return sentProgress.messageId;
                 }
@@ -293,13 +300,14 @@ export class ReplyService {
         };
         const outbound = this.options.platform.renderApproval(view);
         let result;
-        if (progressMessageId && this.options.platform.updateMessage) {
+        const updateTarget = progressMessageId ?? existingMessageId;
+        if (updateTarget && this.options.platform.updateMessage) {
             try {
-                await this.options.platform.updateMessage(progressMessageId, outbound);
-                result = { messageId: progressMessageId };
+                await this.options.platform.updateMessage(updateTarget, outbound);
+                result = { messageId: updateTarget };
             }
             catch (error) {
-                this.options.logger.warn("reply progress card update failed; sending a new card", {
+                this.options.logger.warn("reply approval card update failed; sending a new card", {
                     taskId: task.id,
                     error: toErrorMessage(error),
                 });
