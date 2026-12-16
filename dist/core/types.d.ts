@@ -357,6 +357,8 @@ export interface ApprovalView {
     resolution?: "approved" | "rejected" | "self" | "revised" | "expired";
     resolutionNote?: string;
     replyId?: string;
+    analyzing?: boolean;
+    progressText?: string;
 }
 export type OutboundMessage = {
     kind: "text";

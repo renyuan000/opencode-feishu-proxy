@@ -172,26 +172,10 @@ export class ReplyService {
     }
     async sendReplyApproval(task, message, draftSource = message, depth = "answer") {
         const style = detectReplyStyle(draftSource, this.options.replyOptions);
-        let draft = "";
-        if (depth === "ack") {
-            draft = "收到";
-        }
-        else {
-            try {
-                draft = await this.draft(draftSource, style, new AbortController().signal, depth);
-            }
-            catch (error) {
-                this.options.logger.warn("failed to generate reply draft", {
-                    taskId: task.id,
-                    error: toErrorMessage(error),
-                });
-            }
-        }
-        if (draft && isUnusableReplyDraft(draft)) {
-            this.options.logger.warn("unusable reply draft replaced", { taskId: task.id });
-            draft = "这条消息里的图片或内容我没有读出有效信息。请补充关键文字或明确问题，我再回答。";
-        }
-        const planHash = sha256(`${task.id}:${message.messageId}:${style}:${draft}`).slice(0, 16);
+        const ownerId = this.options.ownerOpenId();
+        if (!ownerId)
+            throw new Error("owner is not bound; cannot send approval card");
+        const target = { kind: "user", userId: ownerId };
         const rawChatName = message.chat.name;
         const taskChatName = task.chatName && !task.chatName.startsWith("oc_") ? task.chatName : undefined;
         const chatLabel = taskChatName ??
@@ -202,6 +186,81 @@ export class ReplyService {
         const senderLabel = (rawSenderName && !rawSenderName.startsWith("ou_") ? rawSenderName : undefined) ??
             (await this.options.senderLabelFor?.(message.sender.id, message.messageId)) ??
             "成员";
+        const baseLink = message.messageLink ??
+            `https://applink.feishu.cn/client/chat/open?openChatId=${encodeURIComponent(message.chat.id)}`;
+        const detailTitle = style === "detailed" ? "对方要求详细回答，将给出完整信息" : "将用极简格式代答";
+        const progressView = {
+            taskId: task.id,
+            planHash: sha256(`${task.id}:${message.messageId}:${style}:analyzing`).slice(0, 16),
+            mode: "reply",
+            title: detailTitle,
+            summary: `【${chatLabel}】${senderLabel} 在群里提到你：${truncate(message.text, 120)}`,
+            chatLabel,
+            sourceTime: formatLocalTime(message.createdAt),
+            sourceLink: {
+                label: message.messageLink ? "打开原消息" : "打开群聊",
+                url: baseLink,
+            },
+            chatId: message.chat.id,
+            sourceMessageId: message.messageId,
+            senderId: message.sender.id,
+            repo: "—",
+            baseBranch: "—",
+            targetBranch: "—",
+            commands: [],
+            risks: ["代答会以机器人身份发送并标注（助手代答）"],
+            acceptanceCriteria: ["引用原消息", "简洁回复，除非对方要求详细"],
+            openQuestions: [],
+            analyzing: true,
+            progressText: "正在整理上下文，稍后原地更新拟代答内容。",
+        };
+        let progressPromise;
+        let progressMessageId;
+        const progressTimer = setTimeout(() => {
+            progressPromise = (async () => {
+                try {
+                    await this.options.sendLimiter.take();
+                    const sentProgress = await this.options.platform.send(target, this.options.platform.renderApproval(progressView));
+                    progressMessageId = sentProgress.messageId;
+                    return sentProgress.messageId;
+                }
+                catch (error) {
+                    this.options.logger.warn("failed to send reply progress card", {
+                        taskId: task.id,
+                        error: toErrorMessage(error),
+                    });
+                    return undefined;
+                }
+            })();
+        }, 1_500);
+        progressTimer.unref?.();
+        let draft = "";
+        try {
+            if (depth === "ack") {
+                draft = "收到";
+            }
+            else {
+                try {
+                    draft = await this.draft(draftSource, style, new AbortController().signal, depth);
+                }
+                catch (error) {
+                    this.options.logger.warn("failed to generate reply draft", {
+                        taskId: task.id,
+                        error: toErrorMessage(error),
+                    });
+                }
+            }
+        }
+        finally {
+            clearTimeout(progressTimer);
+            if (progressPromise)
+                await progressPromise;
+        }
+        if (draft && isUnusableReplyDraft(draft)) {
+            this.options.logger.warn("unusable reply draft replaced", { taskId: task.id });
+            draft = "这条消息里的图片或内容我没有读出有效信息。请补充关键文字或明确问题，我再回答。";
+        }
+        const planHash = sha256(`${task.id}:${message.messageId}:${style}:${draft}`).slice(0, 16);
         const fetched = !message.messageLink && this.options.platform.fetchMessage
             ? await this.options.platform.fetchMessage(message.messageId).catch(() => undefined)
             : undefined;
@@ -212,7 +271,7 @@ export class ReplyService {
             taskId: task.id,
             planHash,
             mode: "reply",
-            title: style === "detailed" ? "对方要求详细回答，将给出完整信息" : "将用极简格式代答",
+            title: detailTitle,
             summary: `【${chatLabel}】${senderLabel} 在群里提到你：${truncate(message.text, 120)}`,
             chatLabel,
             sourceTime: formatLocalTime(message.createdAt),
@@ -233,12 +292,25 @@ export class ReplyService {
             openQuestions: [],
         };
         const outbound = this.options.platform.renderApproval(view);
-        const ownerId = this.options.ownerOpenId();
-        if (!ownerId)
-            throw new Error("owner is not bound; cannot send approval card");
-        const target = { kind: "user", userId: ownerId };
-        await this.options.sendLimiter.take();
-        const result = await this.options.platform.send(target, outbound);
+        let result;
+        if (progressMessageId && this.options.platform.updateMessage) {
+            try {
+                await this.options.platform.updateMessage(progressMessageId, outbound);
+                result = { messageId: progressMessageId };
+            }
+            catch (error) {
+                this.options.logger.warn("reply progress card update failed; sending a new card", {
+                    taskId: task.id,
+                    error: toErrorMessage(error),
+                });
+                await this.options.sendLimiter.take();
+                result = await this.options.platform.send(target, outbound);
+            }
+        }
+        else {
+            await this.options.sendLimiter.take();
+            result = await this.options.platform.send(target, outbound);
+        }
         if (result.messageId) {
             task.approvalMessageId = result.messageId;
             await this.options.tasks.save(task);

@@ -229,3 +229,17 @@ test("approved reply card exposes undo and done actions", () => {
     ],
   );
 });
+
+test("analyzing reply card shows progress and no action buttons", () => {
+  const card = (renderApprovalCard(
+    view({ analyzing: true, progressText: "正在整理上下文。", draft: undefined }),
+  ) as { card: any }).card;
+  assert.match(card.header.title.content, /正在分析/);
+  const text = card.elements
+    .filter((element: any) => element.tag === "div")
+    .map((element: any) => element.text.content)
+    .join("\n");
+  assert.match(text, /状态.*正在分析中/);
+  assert.match(text, /正在整理上下文/);
+  assert.equal(buttons(card).length, 0);
+});

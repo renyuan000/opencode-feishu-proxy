@@ -1353,6 +1353,7 @@ export class ProxyRuntime {
       sendToApprover: (text) => this.sendToApprover(text),
       sendToOwner: (text) => this.sendToOwner(text),
       sendOwnerNotification: (view) => this.sendOwnerNotification(view),
+      sendOwnerNotificationResult: (view) => this.sendOwnerNotificationResult(view),
       recordFeedback: (chatId, message, verdict) =>
         this.relevanceFeedback.add(chatId, message.text, verdict, message.messageId),
       chatLabelFor: (chatId) => this.notificationService.fetchChatName(chatId),
@@ -1704,6 +1705,13 @@ export class ProxyRuntime {
         chatId: event.chatId,
       });
       return;
+    }
+    const skippedFilterBatch = await this.scanService.skipFilterBatchByCard(event.messageId);
+    if (skippedFilterBatch) {
+      this.logger.info("filter failure card deleted; batch skipped", {
+        messageId: event.messageId,
+        result: skippedFilterBatch,
+      });
     }
     await this.archiveTaskForDeletedCard(event.messageId);
     const key = `${event.platform}:${event.messageId}`;
@@ -3213,7 +3221,9 @@ export class ProxyRuntime {
     if (replyText) {
       if (message.chat.kind === "group") {
         // Owner group replies are recorded privately; a group reply is optional.
-        await this.sendToOwner(replyText, message.messageId);
+        if (!replyText.startsWith("已记录补充")) {
+          await this.sendToOwner(replyText, message.messageId);
+        }
         const decision = await this.intentService.decideSupplementGroupReply(message, task.title);
         if (decision.reply && decision.text) {
           const mentions = new Map<string, { id: string; name?: string }>();
@@ -5751,6 +5761,7 @@ function createFilterClient(
       config.filter.finalTimeoutMs ?? 70_000,
       100_000,
     );
+    const fallbackChainTimeout = primaryTimeout * Math.max(0, unique.length - 1) + finalTimeout + 5_000;
     let client: LlmClient = new CircuitBreakerLlmClient({
       inner: makeClient(unique.at(-1), finalTimeout, "filter-final", true, false),
       logger: logger.child("filter-final-health"),
@@ -5766,7 +5777,7 @@ function createFilterClient(
         blockAfter: config.filter.primaryBlockAfter ?? 2,
         cooldownMs: config.filter.primaryCooldownMs ?? 5 * 60_000,
         primaryTimeoutMs: primaryTimeout,
-        fallbackTimeoutMs: 100_000,
+        fallbackTimeoutMs: fallbackChainTimeout,
       });
     }
     return client;

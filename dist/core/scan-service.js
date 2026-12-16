@@ -153,6 +153,13 @@ export class ScanService {
             return `重试失败：${toErrorMessage(error)}`;
         }
     }
+    async skipFilterBatchByCard(messageId) {
+        await this.loadFailedBatches();
+        const batch = [...this.failedFilterBatches.values()].find((item) => item.cardMessageId === messageId);
+        if (!batch)
+            return undefined;
+        return this.skipFilterBatch(batch.id);
+    }
     async skipFilterBatch(id) {
         await this.loadFailedBatches();
         const batch = this.failedFilterBatches.get(id);
@@ -642,7 +649,7 @@ export class ScanService {
                             : {}),
                     })),
                 ];
-                const sent = await this.options.sendOwnerNotification({
+                const view = {
                     title: `筛选失败 · ${group}`,
                     headerMeta: { right: `${failed.length} 条` },
                     sections,
@@ -651,8 +658,22 @@ export class ScanService {
                         { label: "重试本轮", action: "filter_retry", taskId: batchId, type: "primary" },
                         { label: "跳过本轮", action: "filter_skip", taskId: batchId },
                     ],
-                });
-                if (!sent)
+                };
+                const sent = this.options.sendOwnerNotificationResult
+                    ? await this.options.sendOwnerNotificationResult(view)
+                    : {
+                        ok: this.options.sendOwnerNotification
+                            ? await this.options.sendOwnerNotification(view)
+                            : false,
+                    };
+                if (sent.ok && sent.messageId) {
+                    const batch = this.failedFilterBatches.get(batchId);
+                    if (batch) {
+                        batch.cardMessageId = sent.messageId;
+                        await this.flushFailedBatches();
+                    }
+                }
+                if (!sent.ok)
                     await this.options.sendToApprover(text);
             }
             else if (shouldNotifyFailure) {

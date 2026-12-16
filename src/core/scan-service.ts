@@ -47,6 +47,7 @@ export interface ScanServiceOptions {
   sendToApprover(text: string): Promise<boolean>;
   sendToOwner(text: string): Promise<boolean>;
   sendOwnerNotification?(view: NotificationView): Promise<boolean>;
+  sendOwnerNotificationResult?(view: NotificationView): Promise<{ ok: boolean; messageId?: string }>;
   recordFeedback?(chatId: string, message: IncomingMessage, verdict: "related" | "unrelated"): Promise<void>;
   chatLabelFor?(chatId: string): Promise<string | undefined>;
   logPath?: string;
@@ -59,6 +60,7 @@ interface FailedFilterBatch {
   id: string;
   chatId: string;
   createdAt: number;
+  cardMessageId?: string;
   messages: IncomingMessage[];
 }
 
@@ -207,6 +209,15 @@ export class ScanService {
     } catch (error) {
       return `重试失败：${toErrorMessage(error)}`;
     }
+  }
+
+  async skipFilterBatchByCard(messageId: string): Promise<string | undefined> {
+    await this.loadFailedBatches();
+    const batch = [...this.failedFilterBatches.values()].find(
+      (item) => item.cardMessageId === messageId,
+    );
+    if (!batch) return undefined;
+    return this.skipFilterBatch(batch.id);
   }
 
   async skipFilterBatch(id: string): Promise<string> {
@@ -723,7 +734,7 @@ export class ScanService {
               : {}),
           })),
         ];
-        const sent = await this.options.sendOwnerNotification({
+        const view: NotificationView = {
           title: `筛选失败 · ${group}`,
           headerMeta: { right: `${failed.length} 条` },
           sections,
@@ -732,8 +743,22 @@ export class ScanService {
             { label: "重试本轮", action: "filter_retry", taskId: batchId, type: "primary" },
             { label: "跳过本轮", action: "filter_skip", taskId: batchId },
           ],
-        });
-        if (!sent) await this.options.sendToApprover(text);
+        };
+        const sent = this.options.sendOwnerNotificationResult
+          ? await this.options.sendOwnerNotificationResult(view)
+          : {
+              ok: this.options.sendOwnerNotification
+                ? await this.options.sendOwnerNotification(view)
+                : false,
+            };
+        if (sent.ok && sent.messageId) {
+          const batch = this.failedFilterBatches.get(batchId);
+          if (batch) {
+            batch.cardMessageId = sent.messageId;
+            await this.flushFailedBatches();
+          }
+        }
+        if (!sent.ok) await this.options.sendToApprover(text);
       } else if (shouldNotifyFailure) {
         await this.options.sendToApprover(text);
       } else {
