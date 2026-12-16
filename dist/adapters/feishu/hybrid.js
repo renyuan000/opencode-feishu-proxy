@@ -38,6 +38,9 @@ export class HybridFeishuAdapter {
     send(target, message) {
         return this.adapter.send(target, message);
     }
+    updateMessage(messageId, message) {
+        return this.adapter.updateMessage(messageId, message);
+    }
     reply(target, message) {
         return this.adapter.reply(target, message);
     }

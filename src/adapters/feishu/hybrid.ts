@@ -64,6 +64,10 @@ export class HybridFeishuAdapter implements PlatformAdapter {
     return this.adapter.send(target, message);
   }
 
+  updateMessage(messageId: string, message: OutboundMessage): Promise<void> {
+    return this.adapter.updateMessage(messageId, message);
+  }
+
   reply(
     target: { chatId: string; messageId: string },
     message: OutboundMessage,
