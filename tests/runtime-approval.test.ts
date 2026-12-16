@@ -114,6 +114,7 @@ class Fake implements PlatformAdapter {
   sent: Array<{ target: OutboundTarget; message: OutboundMessage }> = [];
   replies: string[] = [];
   updates: Array<{ messageId: string; message: OutboundMessage }> = [];
+  recalled: Array<{ chatId: string; messageId: string }> = [];
   handlers?: Parameters<PlatformAdapter["start"]>[0];
   async start(h: Parameters<PlatformAdapter["start"]>[0]) { this.handlers = h; }
   async stop() {}
@@ -122,6 +123,7 @@ class Fake implements PlatformAdapter {
   async listMessages() { return { messages: [] }; }
   async send(target: OutboundTarget, message: OutboundMessage) { this.sent.push({ target, message }); return { messageId: `s${this.sent.length}` }; }
   async updateMessage(messageId: string, message: OutboundMessage) { this.updates.push({ messageId, message }); }
+  async recallMessage(chatId: string, messageId: string) { this.recalled.push({ chatId, messageId }); }
   async reply(_t: { chatId: string; messageId: string }, message: OutboundMessage) { this.replies.push(message.kind === "text" ? message.text : "[card]"); return { messageId: `r${this.replies.length}` }; }
   renderApproval(view: ApprovalView): OutboundMessage { return { kind: "text", text: `approval:${view.draft ?? ""}` }; }
   async verifyActor(actor: { platform: string; id: string }) { return actor.id === "me"; }
@@ -432,6 +434,7 @@ test("auto reply on mention sends without approval when enabled", async () => {
         stats: { messages: messages.length, batches: 1, promptTokens: 0, completionTokens: 0, totalTokens: 0, durationMs: 0, model: "t", failures: 0, failedMessageIds: [] },
       }),
     };
+    const anyRuntime = runtime as any;
     await runtime.start();
     await runtime.ingest(mention("m1"));
     await new Promise((r) => setTimeout(r, 150));
@@ -443,6 +446,27 @@ test("auto reply on mention sends without approval when enabled", async () => {
     assert.match(autoCard, /接受/);
     assert.equal(adapter.replies.length, 1);
     assert.match(adapter.replies[0]!, /助手代答/);
+
+    const view = anyRuntime.notificationService.getNotificationView("s1");
+    assert.ok(view);
+    const replyUndo = view.actions?.find((a: any) => a.action === "reply_undo");
+    assert.ok(replyUndo?.replyId);
+    const cardRecord = anyRuntime.sentReplies.get(replyUndo.replyId);
+    assert.ok(cardRecord?.sentMessageId);
+
+    const recalled = await adapter.act({
+      platform: "feishu",
+      actionId: "auto-undo",
+      taskId: replyUndo.taskId,
+      action: "reply_undo",
+      replyId: replyUndo.replyId,
+      chatId: "dm",
+      messageId: "s1",
+      actor: { platform: "feishu", id: "me" },
+    });
+    assert.equal(recalled.ok, true);
+    assert.equal(recalled.deleteMessage, true);
+    assert.equal(anyRuntime.sentReplies.get(replyUndo.replyId)?.status, "recalled");
     await runtime.stop();
   } finally {
     await rm(dir, { recursive: true, force: true });
