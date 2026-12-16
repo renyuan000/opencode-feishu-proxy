@@ -5858,7 +5858,10 @@ function createFilterClient(
       config.filter.finalTimeoutMs ?? 70_000,
       100_000,
     );
-    const fallbackChainTimeout = primaryTimeout * Math.max(0, unique.length - 1) + finalTimeout + 5_000;
+    const fallbackChainTimeout = Math.min(
+      120_000,
+      primaryTimeout * Math.max(0, unique.length - 1) + finalTimeout + 5_000,
+    );
     let client: LlmClient = new CircuitBreakerLlmClient({
       inner: makeClient(unique.at(-1), finalTimeout, "filter-final", true, false),
       logger: logger.child("filter-final-health"),
