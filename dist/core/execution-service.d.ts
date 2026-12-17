@@ -5,7 +5,7 @@ import type { Logger } from "./logger.js";
 import type { OpenCodeBridge } from "./opencode.js";
 import type { SessionManager, SessionPermission } from "./session-manager.js";
 import type { TaskStore } from "./task-store.js";
-import type { NotificationView, TaskAnalysis, TaskRecord } from "./types.js";
+import type { ActorRef, NotificationView, TaskAnalysis, TaskRecord } from "./types.js";
 import type { GitExecutor } from "./executor.js";
 import type { TaskRun } from "./task-state-db.js";
 export interface ExecutionServiceOptions {
@@ -40,6 +40,9 @@ export interface ExecutionServiceOptions {
             defaultBranch?: string;
             testCommand?: string[][];
             lintCommand?: string[][];
+            allowPush?: boolean;
+            allowMerge?: boolean;
+            allowTag?: boolean;
         }>;
         workspaceDocs?: string[];
         writableProjects?: string[];
@@ -70,6 +73,15 @@ export declare class ExecutionService {
     private readonly runHeartbeats;
     constructor(options: ExecutionServiceOptions);
     private notifyTaskAction;
+    private deliveryActions;
+    private finishAfterReview;
+    private executionPath;
+    private readExecution;
+    private writeExecution;
+    deliverTask(task: TaskRecord, kind: "push" | "merge" | "tag" | "hold", actor: ActorRef): Promise<{
+        ok: boolean;
+        text: string;
+    }>;
     private startRun;
     private attachRun;
     private finishRun;

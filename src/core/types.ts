@@ -266,6 +266,26 @@ export interface ApprovalRecord {
   createdAt: number;
 }
 
+export interface DeliveryTarget {
+  repoId: string;
+  repoPath: string;
+  defaultBranch: string;
+  worktree: string;
+  branch: string;
+  baseCommit: string;
+  allowPush: boolean;
+  allowMerge: boolean;
+  allowTag: boolean;
+}
+
+export interface DeliveryRecord {
+  kind: "push" | "merge" | "tag" | "hold";
+  actorId: string;
+  at: number;
+  tag?: string;
+  detail?: string;
+}
+
 export interface ExecutionRecord {
   taskId: string;
   approvalPlanHash: string;
@@ -278,6 +298,8 @@ export interface ExecutionRecord {
   testResult?: { passed: boolean; summary: string };
   diffStat?: string;
   prUrl?: string;
+  deliveries?: DeliveryTarget[];
+  delivery?: DeliveryRecord;
   startedAt: number;
   finishedAt?: number;
   error?: string;

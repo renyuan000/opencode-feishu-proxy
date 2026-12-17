@@ -228,6 +228,7 @@ export declare class ProxyRuntime {
     private onMentionDecisionAction;
     private onAttentionAction;
     private onFilterFailureAction;
+    private onDeliveryAction;
     private onTaskNoticeAction;
     private onCandidateAction;
     private approveReply;

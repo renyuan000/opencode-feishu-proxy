@@ -4,7 +4,7 @@ const transitions = {
     needs_info: ["analyzing", "canceled", "rejected"],
     awaiting_approval: ["approved", "rejected", "expired", "canceled", "done"],
     approved: ["executing", "canceled", "failed"],
-    executing: ["verifying", "failed", "canceled", "approved", "awaiting_approval"],
+    executing: ["verifying", "awaiting_merge", "done", "failed", "canceled", "approved", "awaiting_approval"],
     verifying: ["awaiting_merge", "done", "failed", "canceled", "executing", "awaiting_approval"],
     awaiting_merge: ["done", "failed", "canceled", "awaiting_approval"],
     done: [],

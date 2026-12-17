@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type { AppConfig, RepoConfig } from "./config.js";
 import type { ApprovalStore } from "./approval-store.js";
@@ -6,8 +7,15 @@ import type { Logger } from "./logger.js";
 import type { OpenCodeBridge } from "./opencode.js";
 import type { SessionManager, SessionPermission } from "./session-manager.js";
 import type { TaskStore } from "./task-store.js";
-import type { ExecutionRecord, NotificationView, TaskAnalysis, TaskRecord } from "./types.js";
-import type { GitExecutor } from "./executor.js";
+import type {
+  ActorRef,
+  DeliveryTarget,
+  ExecutionRecord,
+  NotificationView,
+  TaskAnalysis,
+  TaskRecord,
+} from "./types.js";
+import type { GitExecutor, Worktree } from "./executor.js";
 import { repoById } from "./opencode.js";
 import { Semaphore } from "./rate-limit.js";
 import { toErrorMessage, truncate, writeJsonAtomic } from "./util.js";
@@ -38,14 +46,17 @@ export interface ExecutionServiceOptions {
     resolved: boolean;
     workspace?: boolean;
     workspaceRoot?: string;
-    workspaceProjects?: Array<{
-      name: string;
-      path: string;
-      description?: string;
-      defaultBranch?: string;
-      testCommand?: string[][];
-      lintCommand?: string[][];
-    }>;
+      workspaceProjects?: Array<{
+        name: string;
+        path: string;
+        description?: string;
+        defaultBranch?: string;
+        testCommand?: string[][];
+        lintCommand?: string[][];
+        allowPush?: boolean;
+        allowMerge?: boolean;
+        allowTag?: boolean;
+      }>;
     workspaceDocs?: string[];
     writableProjects?: string[];
     referenceProjects?: string[];
@@ -120,6 +131,239 @@ export class ExecutionService {
         `任务ID：${input.task.id}`,
       ].join("\n"),
     );
+  }
+
+  private deliveryActions(
+    taskId: string,
+    deliveries: DeliveryTarget[],
+  ): NonNullable<NotificationView["actions"]> {
+    const canPush = deliveries.some((target) => target.allowPush);
+    const canMerge = deliveries.some((target) => target.allowMerge);
+    const canTag = deliveries.some((target) => target.allowTag);
+    return [
+      ...(canPush
+        ? [{ label: "推送分支", action: "deliver_push", taskId, type: "primary" as const }]
+        : []),
+      ...(canMerge
+        ? [{ label: "合并主干", action: "deliver_merge", taskId, type: "primary" as const }]
+        : []),
+      ...(canTag
+        ? [{ label: "打 tag", action: "deliver_tag", taskId }]
+        : []),
+      { label: "暂不处理", action: "deliver_hold", taskId },
+    ];
+  }
+
+  private async finishAfterReview(
+    task: TaskRecord,
+    execution: ExecutionRecord,
+    input: { detail: string; reviewText?: string },
+  ): Promise<void> {
+    const deliveries = execution.deliveries ?? [];
+    const reviewLine = input.reviewText ? `\n评审：${input.reviewText}` : "";
+    if (!deliveries.some((target) => target.allowPush || target.allowMerge || target.allowTag)) {
+      task.state = "done";
+      task.updatedAt = Date.now();
+      await this.options.tasks.save(task);
+      await this.notifyTaskAction({
+        title: "任务完成",
+        task,
+        detail: `${input.detail}${reviewLine}`,
+        footer: "任务已完成；可以归档，不会删除审计和分析。",
+        actions: [{ label: "归档", action: "task_archive", taskId: task.id }],
+      });
+      return;
+    }
+    task.state = "awaiting_merge";
+    task.updatedAt = Date.now();
+    await this.options.tasks.save(task);
+    const branches = deliveries.map((target) => `${target.repoId}:${target.branch}`).join("；");
+    await this.notifyTaskAction({
+      title: "交付待确认",
+      task,
+      detail: [
+        input.detail,
+        reviewLine.trim(),
+        `分支：${branches}`,
+        "点下面按钮才会提交/推送/合并/打 tag；不点不会自动提交。",
+      ].filter(Boolean).join("\n"),
+      footer: "推送/合并/打 tag 由你主导；不会自动合并或 force push。",
+      actions: this.deliveryActions(task.id, deliveries),
+    });
+  }
+
+  private executionPath(task: TaskRecord): string {
+    return join(
+      this.options.stateDirFor?.(task.chatId) ?? this.options.stateDir,
+      "executions",
+      `${task.id}.json`,
+    );
+  }
+
+  private async readExecution(task: TaskRecord): Promise<ExecutionRecord | undefined> {
+    try {
+      const raw = await readFile(this.executionPath(task), "utf8");
+      return JSON.parse(raw) as ExecutionRecord;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async writeExecution(task: TaskRecord, execution: ExecutionRecord): Promise<void> {
+    await writeJsonAtomic(this.executionPath(task), execution);
+    const workspaceDir = this.options.workspaceDirFor?.(task.chatId);
+    if (workspaceDir) {
+      await writeJsonAtomic(join(workspaceDir, "execution", `${task.id}.json`), execution);
+    }
+  }
+
+  async deliverTask(
+    task: TaskRecord,
+    kind: "push" | "merge" | "tag" | "hold",
+    actor: ActorRef,
+  ): Promise<{ ok: boolean; text: string }> {
+    if (task.state !== "awaiting_merge") {
+      return { ok: false, text: "该任务不在待交付状态，可能已处理" };
+    }
+    const execution = await this.readExecution(task);
+    if (!execution) return { ok: false, text: "找不到执行记录，无法交付" };
+    const deliveries = execution.deliveries ?? [];
+    if (kind === "hold") {
+      task.state = "done";
+      task.updatedAt = Date.now();
+      await this.options.tasks.save(task);
+      execution.delivery = {
+        kind: "hold",
+        actorId: actor.id,
+        at: Date.now(),
+        detail: "未推送，保留本地分支",
+      };
+      await this.writeExecution(task, execution);
+      await this.options.audit.append({
+        actor,
+        action: "delivery_held",
+        taskId: task.id,
+        details: { branches: deliveries.map((target) => target.branch) },
+      });
+      await this.notifyTaskAction({
+        title: "已暂不处理",
+        task,
+        detail: `改动保留在本地分支：${deliveries.map((target) => `${target.repoId}:${target.branch}`).join("；") || "（无）"}\n未推送、未合并、未打 tag。`,
+        footer: "需要时可在本地分支继续处理；任务已标记完成。",
+        actions: [{ label: "归档", action: "task_archive", taskId: task.id }],
+      });
+      return { ok: true, text: "已暂不处理，改动保留在本地分支" };
+    }
+    const applicable = deliveries.filter((target) =>
+      kind === "push" ? target.allowPush : kind === "merge" ? target.allowMerge : target.allowTag,
+    );
+    if (applicable.length === 0) {
+      return {
+        ok: false,
+        text: `该仓库未开启${kind === "push" ? "推送" : kind === "merge" ? "合并" : "打 tag"}权限`,
+      };
+    }
+    const skipped = deliveries.filter((target) => !applicable.includes(target));
+    const tagName =
+      kind === "tag"
+        ? `task-${task.id}`.replace(/[^A-Za-z0-9._/-]/g, "_")
+        : undefined;
+    const lines: string[] = [];
+    try {
+      for (const target of applicable) {
+        const worktree: Worktree = {
+          path: target.worktree,
+          branch: target.branch,
+          baseCommit: target.baseCommit,
+        };
+        const commit = await this.options.executor.commitAll(
+          worktree,
+          `task ${task.id}: ${truncate(task.title, 60)}`,
+        );
+        if (kind === "push") {
+          const pushed = await this.options.executor.push(worktree);
+          lines.push(`${target.repoId}: 已推送分支 ${pushed.branch}`);
+        } else if (kind === "merge") {
+          const merged = await this.options.executor.merge(
+            target.repoPath,
+            target.defaultBranch,
+            worktree,
+          );
+          const into = target.defaultBranch && target.defaultBranch !== "HEAD"
+            ? target.defaultBranch
+            : "当前分支";
+          lines.push(`${target.repoId}: 已合并 ${merged.branch} 到 ${into}（${merged.commit.slice(0, 8)}）`);
+        } else if (kind === "tag" && tagName) {
+          await this.options.executor.tag(worktree, tagName);
+          const pushed = await this.options.executor.pushTag(worktree, tagName);
+          lines.push(`${target.repoId}: 已打 tag ${tagName}${pushed ? "（已推到 origin）" : "（仅本地）"}`);
+        }
+        lines.push(`  commit ${commit.slice(0, 8)}`);
+      }
+    } catch (error) {
+      const message = toErrorMessage(error);
+      await this.options.audit.append({
+        actor,
+        action: "delivery_failed",
+        taskId: task.id,
+        details: { kind, error: message },
+      });
+      await this.notifyTaskAction({
+        title: "交付失败",
+        task,
+        detail: `${lines.length ? `${lines.join("\n")}\n` : ""}${message}`,
+        footer: "任务仍处于待交付；修复后可重试，或选择「暂不处理」。",
+        actions: this.deliveryActions(task.id, deliveries),
+      });
+      return { ok: false, text: `交付失败：${message}` };
+    }
+    if (skipped.length > 0) {
+      lines.push(`未开启权限已跳过：${skipped.map((target) => target.repoId).join("、")}`);
+    }
+    task.state = "done";
+    task.updatedAt = Date.now();
+    await this.options.tasks.save(task);
+    execution.delivery = {
+      kind,
+      actorId: actor.id,
+      at: Date.now(),
+      ...(tagName ? { tag: tagName } : {}),
+      detail: lines.join("\n"),
+    };
+    await this.writeExecution(task, execution);
+    await this.options.audit.append({
+      actor,
+      action:
+        kind === "tag" ? "delivery_tagged" : kind === "merge" ? "delivery_merged" : "delivery_pushed",
+      taskId: task.id,
+      details: {
+        branches: applicable.map((target) => target.branch),
+        ...(tagName ? { tag: tagName } : {}),
+      },
+    });
+    if (kind === "push" || kind === "merge") {
+      const analysis = await this.options.latestAnalysis(task.id);
+      if (analysis) {
+        await this.options.approvals.append({
+          taskId: task.id,
+          analysisVersion: analysis.version,
+          planHash: analysis.planHash,
+          kind,
+          decision: "approved",
+          approvedBy: actor,
+          decidedAt: Date.now(),
+          createdAt: Date.now(),
+        });
+      }
+    }
+    await this.notifyTaskAction({
+      title: "交付完成",
+      task,
+      detail: lines.join("\n"),
+      footer: "任务已完成；可以归档，不会删除审计和分析。",
+      actions: [{ label: "归档", action: "task_archive", taskId: task.id }],
+    });
+    return { ok: true, text: lines.join("\n") };
   }
 
   private async startRun(task: TaskRecord, role: string, stage: string): Promise<TaskRun | undefined> {
@@ -250,15 +494,9 @@ export class ExecutionService {
             ],
           });
         } else {
-          task.state = "done";
-          task.updatedAt = Date.now();
-          await this.options.tasks.save(task);
-          await this.notifyTaskAction({
-            title: "任务完成",
-            task,
-            detail: `分支：${execution.branch}\n${review?.text ? `${review.text}\n` : ""}${execution.diffStat}`,
-            footer: "任务已完成；可以归档，不会删除审计和分析。",
-            actions: [{ label: "归档", action: "task_archive", taskId: task.id }],
+          await this.finishAfterReview(task, execution, {
+            detail: `分支：${execution.branch}\n${execution.diffStat ?? ""}`,
+            ...(review?.text ? { reviewText: review.text } : {}),
           });
         }
       } else {
@@ -300,6 +538,9 @@ export class ExecutionService {
       defaultBranch?: string;
       testCommand?: string[][];
       lintCommand?: string[][];
+      allowPush?: boolean;
+      allowMerge?: boolean;
+      allowTag?: boolean;
     }>,
     workspaceDocs?: string[],
     readonlyProjects?: string[],
@@ -339,8 +580,9 @@ export class ExecutionService {
           defaultBranch: project.defaultBranch ?? "HEAD",
           testCommand: project.testCommand ?? [],
           lintCommand: project.lintCommand ?? [],
-          allowPush: false,
-          allowMerge: false,
+          allowPush: project.allowPush ?? false,
+          allowMerge: project.allowMerge ?? false,
+          allowTag: project.allowTag ?? false,
         };
         const worktree = await this.options.executor.prepare(repo, task.id, {
           root: join(taskWorkspace, "repos"),
@@ -428,6 +670,17 @@ export class ExecutionService {
         ]).map((command) => command.join(" ")),
         testResult: { passed, summary: checkSummary || "no test/lint command configured" },
         diffStat: diffStat || truncate(output, 1000),
+        deliveries: worktrees.map((item) => ({
+          repoId: item.project.name,
+          repoPath: item.project.path,
+          defaultBranch: item.repo.defaultBranch,
+          worktree: item.worktree.path,
+          branch: item.worktree.branch,
+          baseCommit: item.worktree.baseCommit,
+          allowPush: item.repo.allowPush,
+          allowMerge: item.repo.allowMerge,
+          allowTag: item.repo.allowTag ?? false,
+        })),
         startedAt,
         finishedAt: Date.now(),
         ...(passed ? {} : { error: checkSummary }),
@@ -469,15 +722,9 @@ export class ExecutionService {
             ],
           });
         } else {
-          task.state = "done";
-          task.updatedAt = Date.now();
-          await this.options.tasks.save(task);
-          await this.notifyTaskAction({
-            title: "任务完成",
-            task,
-            detail: `工作空间：${taskWorkspace}\n${review?.text ? `${review.text}\n` : ""}${checkSummary}\n${execution.diffStat}`,
-            footer: "任务已完成；可以归档，不会删除审计和分析。",
-            actions: [{ label: "归档", action: "task_archive", taskId: task.id }],
+          await this.finishAfterReview(task, execution, {
+            detail: `工作空间：${taskWorkspace}\n${checkSummary}\n${execution.diffStat ?? ""}`,
+            ...(review?.text ? { reviewText: review.text } : {}),
           });
         }
       } else {
@@ -788,6 +1035,19 @@ export class ExecutionService {
         commands: [...repo.lintCommand, ...repo.testCommand].map((command) => command.join(" ")),
         testResult,
         diffStat,
+        deliveries: [
+          {
+            repoId: repo.id,
+            repoPath: repo.path,
+            defaultBranch: repo.defaultBranch,
+            worktree: worktree.path,
+            branch: worktree.branch,
+            baseCommit: worktree.baseCommit,
+            allowPush: repo.allowPush,
+            allowMerge: repo.allowMerge,
+            allowTag: repo.allowTag ?? false,
+          },
+        ],
         startedAt,
         finishedAt: Date.now(),
         ...(testResult.passed ? {} : { error: testResult.summary }),

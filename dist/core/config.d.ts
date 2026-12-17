@@ -114,6 +114,9 @@ export declare const AppConfigSchema: z.ZodObject<{
                         defaultBranch: z.ZodDefault<z.ZodString>;
                         testCommand: z.ZodDefault<z.ZodArray<z.ZodArray<z.ZodString, "many">, "many">>;
                         lintCommand: z.ZodDefault<z.ZodArray<z.ZodArray<z.ZodString, "many">, "many">>;
+                        allowPush: z.ZodOptional<z.ZodBoolean>;
+                        allowMerge: z.ZodOptional<z.ZodBoolean>;
+                        allowTag: z.ZodOptional<z.ZodBoolean>;
                     }, "strip", z.ZodTypeAny, {
                         path: string;
                         name: string;
@@ -121,6 +124,9 @@ export declare const AppConfigSchema: z.ZodObject<{
                         testCommand: string[][];
                         lintCommand: string[][];
                         description?: string | undefined;
+                        allowPush?: boolean | undefined;
+                        allowMerge?: boolean | undefined;
+                        allowTag?: boolean | undefined;
                     }, {
                         path: string;
                         name: string;
@@ -128,6 +134,9 @@ export declare const AppConfigSchema: z.ZodObject<{
                         defaultBranch?: string | undefined;
                         testCommand?: string[][] | undefined;
                         lintCommand?: string[][] | undefined;
+                        allowPush?: boolean | undefined;
+                        allowMerge?: boolean | undefined;
+                        allowTag?: boolean | undefined;
                     }>, "many">>;
                     docs: z.ZodDefault<z.ZodArray<z.ZodString, "many">>;
                     autoDiscover: z.ZodOptional<z.ZodBoolean>;
@@ -139,6 +148,9 @@ export declare const AppConfigSchema: z.ZodObject<{
                         testCommand: string[][];
                         lintCommand: string[][];
                         description?: string | undefined;
+                        allowPush?: boolean | undefined;
+                        allowMerge?: boolean | undefined;
+                        allowTag?: boolean | undefined;
                     }[];
                     docs: string[];
                     root?: string | undefined;
@@ -152,6 +164,9 @@ export declare const AppConfigSchema: z.ZodObject<{
                         defaultBranch?: string | undefined;
                         testCommand?: string[][] | undefined;
                         lintCommand?: string[][] | undefined;
+                        allowPush?: boolean | undefined;
+                        allowMerge?: boolean | undefined;
+                        allowTag?: boolean | undefined;
                     }[] | undefined;
                     docs?: string[] | undefined;
                     autoDiscover?: boolean | undefined;
@@ -203,6 +218,9 @@ export declare const AppConfigSchema: z.ZodObject<{
                         testCommand: string[][];
                         lintCommand: string[][];
                         description?: string | undefined;
+                        allowPush?: boolean | undefined;
+                        allowMerge?: boolean | undefined;
+                        allowTag?: boolean | undefined;
                     }[];
                     docs: string[];
                     root?: string | undefined;
@@ -238,6 +256,9 @@ export declare const AppConfigSchema: z.ZodObject<{
                         defaultBranch?: string | undefined;
                         testCommand?: string[][] | undefined;
                         lintCommand?: string[][] | undefined;
+                        allowPush?: boolean | undefined;
+                        allowMerge?: boolean | undefined;
+                        allowTag?: boolean | undefined;
                     }[] | undefined;
                     docs?: string[] | undefined;
                     autoDiscover?: boolean | undefined;
@@ -303,6 +324,9 @@ export declare const AppConfigSchema: z.ZodObject<{
                         testCommand: string[][];
                         lintCommand: string[][];
                         description?: string | undefined;
+                        allowPush?: boolean | undefined;
+                        allowMerge?: boolean | undefined;
+                        allowTag?: boolean | undefined;
                     }[];
                     docs: string[];
                     root?: string | undefined;
@@ -368,6 +392,9 @@ export declare const AppConfigSchema: z.ZodObject<{
                         defaultBranch?: string | undefined;
                         testCommand?: string[][] | undefined;
                         lintCommand?: string[][] | undefined;
+                        allowPush?: boolean | undefined;
+                        allowMerge?: boolean | undefined;
+                        allowTag?: boolean | undefined;
                     }[] | undefined;
                     docs?: string[] | undefined;
                     autoDiscover?: boolean | undefined;
@@ -429,6 +456,9 @@ export declare const AppConfigSchema: z.ZodObject<{
                         testCommand: string[][];
                         lintCommand: string[][];
                         description?: string | undefined;
+                        allowPush?: boolean | undefined;
+                        allowMerge?: boolean | undefined;
+                        allowTag?: boolean | undefined;
                     }[];
                     docs: string[];
                     root?: string | undefined;
@@ -496,6 +526,9 @@ export declare const AppConfigSchema: z.ZodObject<{
                         defaultBranch?: string | undefined;
                         testCommand?: string[][] | undefined;
                         lintCommand?: string[][] | undefined;
+                        allowPush?: boolean | undefined;
+                        allowMerge?: boolean | undefined;
+                        allowTag?: boolean | undefined;
                     }[] | undefined;
                     docs?: string[] | undefined;
                     autoDiscover?: boolean | undefined;
@@ -1274,14 +1307,16 @@ export declare const AppConfigSchema: z.ZodObject<{
         lintCommand: z.ZodDefault<z.ZodArray<z.ZodArray<z.ZodString, "many">, "many">>;
         allowPush: z.ZodDefault<z.ZodBoolean>;
         allowMerge: z.ZodDefault<z.ZodBoolean>;
+        allowTag: z.ZodOptional<z.ZodBoolean>;
     }, "strip", z.ZodTypeAny, {
         path: string;
         defaultBranch: string;
         testCommand: string[][];
         lintCommand: string[][];
-        id: string;
         allowPush: boolean;
         allowMerge: boolean;
+        id: string;
+        allowTag?: boolean | undefined;
     }, {
         path: string;
         id: string;
@@ -1290,6 +1325,7 @@ export declare const AppConfigSchema: z.ZodObject<{
         lintCommand?: string[][] | undefined;
         allowPush?: boolean | undefined;
         allowMerge?: boolean | undefined;
+        allowTag?: boolean | undefined;
     }>, "many">>;
     policy: z.ZodDefault<z.ZodObject<{
         defaultDenyGroups: z.ZodDefault<z.ZodBoolean>;
@@ -1454,6 +1490,9 @@ export declare const AppConfigSchema: z.ZodObject<{
                         testCommand: string[][];
                         lintCommand: string[][];
                         description?: string | undefined;
+                        allowPush?: boolean | undefined;
+                        allowMerge?: boolean | undefined;
+                        allowTag?: boolean | undefined;
                     }[];
                     docs: string[];
                     root?: string | undefined;
@@ -1611,9 +1650,10 @@ export declare const AppConfigSchema: z.ZodObject<{
         defaultBranch: string;
         testCommand: string[][];
         lintCommand: string[][];
-        id: string;
         allowPush: boolean;
         allowMerge: boolean;
+        id: string;
+        allowTag?: boolean | undefined;
     }[];
     policy: {
         defaultDenyGroups: boolean;
@@ -1724,6 +1764,9 @@ export declare const AppConfigSchema: z.ZodObject<{
                         defaultBranch?: string | undefined;
                         testCommand?: string[][] | undefined;
                         lintCommand?: string[][] | undefined;
+                        allowPush?: boolean | undefined;
+                        allowMerge?: boolean | undefined;
+                        allowTag?: boolean | undefined;
                     }[] | undefined;
                     docs?: string[] | undefined;
                     autoDiscover?: boolean | undefined;
@@ -2008,6 +2051,7 @@ export declare const AppConfigSchema: z.ZodObject<{
         lintCommand?: string[][] | undefined;
         allowPush?: boolean | undefined;
         allowMerge?: boolean | undefined;
+        allowTag?: boolean | undefined;
     }[] | undefined;
     policy?: {
         defaultDenyGroups?: boolean | undefined;

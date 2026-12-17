@@ -4340,6 +4340,12 @@ export class ProxyRuntime {
                 result = { ok: true, toast: text, deleteMessage: true };
             }
         }
+        else if (action.action === "deliver_push" ||
+            action.action === "deliver_merge" ||
+            action.action === "deliver_tag" ||
+            action.action === "deliver_hold") {
+            result = await this.onDeliveryAction(action);
+        }
         else if (action.action === "permission_allow" || action.action === "permission_deny") {
             if (action.actor.id !== this.ownerOpenId())
                 return { ok: false, toast: "无权操作" };
@@ -4572,6 +4578,27 @@ export class ProxyRuntime {
                 card = rendered.card;
         }
         return { ok: true, toast: result, ...(card ? { card } : {}) };
+    }
+    async onDeliveryAction(action) {
+        if (!(await this.approvalService.isAuthorizedActor(action.actor))) {
+            return { ok: false, toast: "无权操作" };
+        }
+        const task = await this.tasks.get(action.taskId);
+        if (!task)
+            return { ok: true, toast: "任务已清理，已关闭卡片", deleteMessage: true };
+        const kind = action.action === "deliver_push"
+            ? "push"
+            : action.action === "deliver_merge"
+                ? "merge"
+                : action.action === "deliver_tag"
+                    ? "tag"
+                    : "hold";
+        const result = await this.executionService.deliverTask(task, kind, action.actor);
+        return {
+            ok: result.ok,
+            toast: result.text,
+            ...(result.ok ? { deleteMessage: true } : {}),
+        };
     }
     async onTaskNoticeAction(action) {
         if (!(await this.approvalService.isAuthorizedActor(action.actor))) {
@@ -5102,6 +5129,9 @@ export class ProxyRuntime {
                     defaultBranch: project.defaultBranch,
                     testCommand: project.testCommand,
                     lintCommand: project.lintCommand,
+                    ...(project.allowPush !== undefined ? { allowPush: project.allowPush } : {}),
+                    ...(project.allowMerge !== undefined ? { allowMerge: project.allowMerge } : {}),
+                    ...(project.allowTag !== undefined ? { allowTag: project.allowTag } : {}),
                 }))
                 : autoDiscover
                     ? await this.discoverWorkspaceProjects(root)

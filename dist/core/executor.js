@@ -86,6 +86,97 @@ export class GitExecutor {
     async commitState(worktree) {
         return (await this.git(worktree.path, ["rev-parse", "HEAD"])).trim();
     }
+    async hasChanges(worktree) {
+        return (await this.git(worktree.path, ["status", "--porcelain"])).trim().length > 0;
+    }
+    async commitAll(worktree, message) {
+        if (!(await this.hasChanges(worktree))) {
+            return (await this.git(worktree.path, ["rev-parse", "HEAD"])).trim();
+        }
+        await this.git(worktree.path, ["add", "-A"]);
+        await this.git(worktree.path, [
+            "-c",
+            "user.name=atme-proxy",
+            "-c",
+            "user.email=atme-proxy@local",
+            "commit",
+            "-m",
+            message,
+        ]);
+        const commit = (await this.git(worktree.path, ["rev-parse", "HEAD"])).trim();
+        this.logger.info("worktree changes committed", {
+            branch: worktree.branch,
+            commit,
+        });
+        return commit;
+    }
+    async push(worktree) {
+        let remoteUrl = "";
+        try {
+            remoteUrl = (await this.git(worktree.path, ["remote", "get-url", "origin"])).trim();
+        }
+        catch {
+            throw new Error("仓库未配置 origin 远端，无法推送分支");
+        }
+        if (!remoteUrl)
+            throw new Error("仓库未配置 origin 远端，无法推送分支");
+        await this.git(worktree.path, ["push", "-u", "origin", worktree.branch]);
+        return { branch: worktree.branch, remoteUrl };
+    }
+    async merge(repoPath, defaultBranch, worktree) {
+        const repoRoot = await realpath(repoPath);
+        const current = (await this.git(repoRoot, ["rev-parse", "--abbrev-ref", "HEAD"])).trim();
+        const target = defaultBranch && defaultBranch !== "HEAD" ? defaultBranch : current;
+        if (current !== target) {
+            throw new Error(`主仓当前分支是 ${current}，不是 ${target}；请先切回默认分支再合并`);
+        }
+        const dirty = (await this.git(repoRoot, ["status", "--porcelain"])).trim();
+        if (dirty)
+            throw new Error("主仓有未提交改动，拒绝自动合并");
+        await this.git(repoRoot, [
+            "-c",
+            "user.name=atme-proxy",
+            "-c",
+            "user.email=atme-proxy@local",
+            "merge",
+            "--no-ff",
+            worktree.branch,
+            "-m",
+            `merge ${worktree.branch}`,
+        ]);
+        const commit = (await this.git(repoRoot, ["rev-parse", "HEAD"])).trim();
+        return { branch: worktree.branch, commit };
+    }
+    async tag(worktree, name) {
+        const tagName = name.trim();
+        if (!/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(tagName)) {
+            throw new Error("tag 名不合法，只能使用字母、数字和 . _ / -");
+        }
+        const existing = (await this.git(worktree.path, ["tag", "--list", tagName])).trim();
+        if (existing)
+            throw new Error(`tag 已存在：${tagName}`);
+        await this.git(worktree.path, [
+            "-c",
+            "user.name=atme-proxy",
+            "-c",
+            "user.email=atme-proxy@local",
+            "tag",
+            "-a",
+            tagName,
+            "-m",
+            `task delivery ${tagName}`,
+        ]);
+        return tagName;
+    }
+    async pushTag(worktree, name) {
+        try {
+            await this.git(worktree.path, ["push", "origin", name]);
+            return true;
+        }
+        catch {
+            return false;
+        }
+    }
     async cleanup(worktree) {
         try {
             await this.git(dirname(worktree.path), ["worktree", "remove", "--force", worktree.path]);

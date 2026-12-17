@@ -28,6 +28,9 @@ const GroupWorkspaceProjectSchema = z.object({
   defaultBranch: z.string().default("HEAD"),
   testCommand: z.array(z.array(z.string()).min(1)).default([]),
   lintCommand: z.array(z.array(z.string()).min(1)).default([]),
+  allowPush: z.boolean().optional(),
+  allowMerge: z.boolean().optional(),
+  allowTag: z.boolean().optional(),
 });
 
 const GroupWorkspaceSchema = z.object({
@@ -417,6 +420,7 @@ const RepoSchema = z.object({
   lintCommand: z.array(z.array(z.string()).min(1)).default([]),
   allowPush: z.boolean().default(false),
   allowMerge: z.boolean().default(false),
+  allowTag: z.boolean().optional(),
 });
 
 const PolicySchema = z.object({

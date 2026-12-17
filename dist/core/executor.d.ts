@@ -26,6 +26,18 @@ export declare class GitExecutor {
     runConfiguredCommands(repo: RepoConfig, worktree: Worktree): Promise<CommandResult>;
     diffStat(worktree: Worktree): Promise<string>;
     commitState(worktree: Worktree): Promise<string>;
+    hasChanges(worktree: Worktree): Promise<boolean>;
+    commitAll(worktree: Worktree, message: string): Promise<string>;
+    push(worktree: Worktree): Promise<{
+        branch: string;
+        remoteUrl: string;
+    }>;
+    merge(repoPath: string, defaultBranch: string, worktree: Worktree): Promise<{
+        branch: string;
+        commit: string;
+    }>;
+    tag(worktree: Worktree, name: string): Promise<string>;
+    pushTag(worktree: Worktree, name: string): Promise<boolean>;
     cleanup(worktree: Worktree): Promise<void>;
     private git;
 }
