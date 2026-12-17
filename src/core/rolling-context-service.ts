@@ -16,6 +16,7 @@ export interface RollingContextServiceOptions {
 
 export class RollingContextService {
   private readonly refreshing = new Set<string>();
+  private readonly failedUntil = new Map<string, number>();
 
   constructor(private readonly options: RollingContextServiceOptions) {}
 
@@ -35,6 +36,8 @@ export class RollingContextService {
 
   async refresh(chatId: string): Promise<void> {
     if (this.refreshing.has(chatId)) return;
+    const cooldownUntil = this.failedUntil.get(chatId) ?? 0;
+    if (Date.now() < cooldownUntil) return;
     const recent = this.options.archives.forChat(chatId).recent(chatId, 80);
     if (recent.length < 20) return;
     const current = this.options.store.forChat(chatId).get();
@@ -120,6 +123,15 @@ export class RollingContextService {
         action: "rolling_context_updated",
         details: { chatId, messages: messages.length },
       });
+      this.failedUntil.delete(chatId);
+    } catch (error) {
+      this.failedUntil.set(chatId, Date.now() + 300_000);
+      this.options.logger.warn("rolling context refresh backed off", {
+        chatId,
+        retryAfterSeconds: 300,
+        error: toErrorMessage(error),
+      });
+      throw error;
     } finally {
       clearTimeout(timer);
       this.refreshing.delete(chatId);

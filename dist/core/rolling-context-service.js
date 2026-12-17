@@ -3,6 +3,7 @@ import { toErrorMessage, truncateMiddle } from "./util.js";
 export class RollingContextService {
     options;
     refreshing = new Set();
+    failedUntil = new Map();
     constructor(options) {
         this.options = options;
     }
@@ -21,6 +22,9 @@ export class RollingContextService {
     }
     async refresh(chatId) {
         if (this.refreshing.has(chatId))
+            return;
+        const cooldownUntil = this.failedUntil.get(chatId) ?? 0;
+        if (Date.now() < cooldownUntil)
             return;
         const recent = this.options.archives.forChat(chatId).recent(chatId, 80);
         if (recent.length < 20)
@@ -112,6 +116,16 @@ export class RollingContextService {
                 action: "rolling_context_updated",
                 details: { chatId, messages: messages.length },
             });
+            this.failedUntil.delete(chatId);
+        }
+        catch (error) {
+            this.failedUntil.set(chatId, Date.now() + 300_000);
+            this.options.logger.warn("rolling context refresh backed off", {
+                chatId,
+                retryAfterSeconds: 300,
+                error: toErrorMessage(error),
+            });
+            throw error;
         }
         finally {
             clearTimeout(timer);

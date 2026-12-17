@@ -13,6 +13,7 @@ export interface RollingContextServiceOptions {
 export declare class RollingContextService {
     private readonly options;
     private readonly refreshing;
+    private readonly failedUntil;
     constructor(options: RollingContextServiceOptions);
     invalidateSource(chatId: string, messageId: string): Promise<void>;
     summaryFor(chatId: string): string | undefined;
