@@ -4,6 +4,7 @@ import { decideImageAttachment } from "./image-policy.js";
 import { buildStyleInstruction, detectReplyDepth, detectReplyStyle, enforceReplyLength, } from "./reply-style.js";
 import { formatLocalTime, sha256, stripModelReasoning, toErrorMessage, truncate } from "./util.js";
 import { inspectUntrusted, securityPromptBlock } from "./security.js";
+import { updateCardOrSend } from "./card-lifecycle.js";
 function isUnusableReplyDraft(text) {
     const value = text.trim();
     if (!value)
@@ -245,15 +246,22 @@ export class ReplyService {
             progressPromise = (async () => {
                 try {
                     const progressOutbound = this.options.platform.renderApproval(progressView);
-                    if (existingMessageId && this.options.platform.updateMessage) {
-                        await this.options.platform.updateMessage(existingMessageId, progressOutbound);
-                        progressMessageId = existingMessageId;
-                        return existingMessageId;
-                    }
-                    await this.options.sendLimiter.take();
-                    const sentProgress = await this.options.platform.send(target, progressOutbound);
-                    progressMessageId = sentProgress.messageId;
-                    return sentProgress.messageId;
+                    const progress = await updateCardOrSend({
+                        ...(this.options.platform.updateMessage
+                            ? { update: (id, outbound) => this.options.platform.updateMessage(id, outbound) }
+                            : {}),
+                        send: async (outbound) => {
+                            await this.options.sendLimiter.take();
+                            return this.options.platform.send(target, outbound);
+                        },
+                        ...(existingMessageId ? { messageId: existingMessageId } : {}),
+                        createdAt: task.createdAt,
+                        outbound: progressOutbound,
+                        logger: this.options.logger,
+                        context: { taskId: task.id, phase: "progress" },
+                    });
+                    progressMessageId = progress.messageId;
+                    return progress.messageId;
                 }
                 catch (error) {
                     this.options.logger.warn("failed to send reply progress card", {
@@ -324,26 +332,21 @@ export class ReplyService {
             ...(cardUpdated ? { updated: true } : {}),
         };
         const outbound = this.options.platform.renderApproval(view);
-        let result;
         const updateTarget = progressMessageId ?? existingMessageId;
-        if (updateTarget && this.options.platform.updateMessage) {
-            try {
-                await this.options.platform.updateMessage(updateTarget, outbound);
-                result = { messageId: updateTarget };
-            }
-            catch (error) {
-                this.options.logger.warn("reply approval card update failed; sending a new card", {
-                    taskId: task.id,
-                    error: toErrorMessage(error),
-                });
+        const result = await updateCardOrSend({
+            ...(this.options.platform.updateMessage
+                ? { update: (id, message) => this.options.platform.updateMessage(id, message) }
+                : {}),
+            send: async (message) => {
                 await this.options.sendLimiter.take();
-                result = await this.options.platform.send(target, outbound);
-            }
-        }
-        else {
-            await this.options.sendLimiter.take();
-            result = await this.options.platform.send(target, outbound);
-        }
+                return this.options.platform.send(target, message);
+            },
+            ...(updateTarget ? { messageId: updateTarget } : {}),
+            createdAt: task.createdAt,
+            outbound,
+            logger: this.options.logger,
+            context: { taskId: task.id, phase: "final" },
+        });
         if (result.messageId) {
             task.approvalMessageId = result.messageId;
             await this.options.tasks.save(task);
