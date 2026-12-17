@@ -315,7 +315,16 @@ export class ReplyService {
     const detailTitle = style === "detailed" ? "对方要求详细回答，将给出完整信息" : "将用极简格式代答";
     const ownerLabel = this.options.ownerName?.()?.trim();
     const mentionTarget = ownerLabel && ownerLabel !== "我" && ownerLabel !== "你" ? ownerLabel : "你";
-    const summaryText = `【${chatLabel}】${senderLabel} 在群里提到${mentionTarget}：${truncate(message.text, 120)}`;
+    const ownerMentionId = this.options.ownerOpenId();
+    let displayText = message.text;
+    if (ownerMentionId) {
+      for (const mention of message.mentions ?? []) {
+        if (mention.id === ownerMentionId && mention.displayName) {
+          displayText = displayText.replaceAll(`@${mention.displayName}`, "@我");
+        }
+      }
+    }
+    const summaryText = `【${chatLabel}】${senderLabel} 在群里提到${mentionTarget}：${truncate(displayText, 120)}`;
     const existingMessageId =
       task.approvalMessageId ?? this.options.pending.get(`${task.id}:reply`)?.messageId;
     const reusingCard = Boolean(existingMessageId);

@@ -872,3 +872,46 @@ test("reply approval summary shows owner name when configured", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("reply approval summary replaces owner mention with @我", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-owner-atme-"));
+  try {
+    const adapter = new Fake();
+    const runtime = new ProxyRuntime({ platform: adapter, bridge: new Bridge(), loaded: cfg(dir) });
+    await runtime.start();
+    const anyRuntime = runtime as any;
+    adapter.renderApproval = (view: ApprovalView): OutboundMessage => ({
+      kind: "card",
+      card: { header: { title: { content: "需要你确认" } }, view },
+    });
+    const task = {
+      id: "task_owner_atme",
+      platform: "feishu",
+      chatId: "chat",
+      chatName: "产品群",
+      messageIds: ["m-card"],
+      source: "mention_me",
+      requester: { platform: "feishu", id: "u1", displayName: "cary" },
+      title: "支付灰度什么时候上",
+      excerpt: "支付灰度什么时候上",
+      keywords: [],
+      relevance: { reason: "ask", confidence: 0.9 },
+      dedupKey: "owner-atme-test",
+      actionability: "question",
+      state: "awaiting_approval",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    await anyRuntime.tasks.save(task);
+    anyRuntime.replyService.draft = async () => "今天先放 5%";
+    const msg = mention("m-card", "@用户912037 稍等, 元哥, 这个我看看");
+    msg.mentions = [{ platform: "feishu", id: "me", displayName: "用户912037" }];
+    await anyRuntime.replyService.sendReplyApproval(task, msg);
+    const card = (adapter.sent[0]?.message as any).card;
+    assert.match(card.view.summary, /@我/);
+    assert.doesNotMatch(card.view.summary, /@用户912037/);
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
