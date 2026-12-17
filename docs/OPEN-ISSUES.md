@@ -1,7 +1,7 @@
 # Open Issues
 
-Updated: 2026-12-16
-Baseline: `0e655a1`
+Updated: 2026-12-17
+Baseline: `a91a14b`
 Status: current (issues / gaps only)
 
 This file tracks known open issues and current gaps. **Historical issues already
@@ -308,34 +308,36 @@ Conclusions:
 - 生产 `HybridFeishuAdapter` 已转发 `updateMessage`，进度卡/最终卡/旧卡复用可以原地更新；更新失败才降级发新卡。
 
 
-## Current gaps (2026-12-16)
+## Current gaps (2026-12-17)
 
-### P0 / Harness reliability
+### P0 / Harness reliability（仍未完成）
 
-- Real Feishu + real OpenCode E2E is still not a mandatory CI gate.
-- Task analysis late-result / resume on the original session is incomplete.
-- Old tasks (`needs_info/group_scan`) and old OpenCode sessions lack full automated cleanup/migration.
-- push / PR / merge second approval is not implemented; executor never pushes.
-- Legacy filter retry batches created before `cardMessageId` persistence cannot be skipped by manual card deletion without fallback migration.
+- Real Feishu + real OpenCode E2E 仍未成为强制 CI 门禁。
+- 任务分析 late-result / 原 session 继续分析未完成。
+- push / PR / merge 二次审批未实现；执行器不会自动推送。
+- 旧任务（`needs_info/group_scan`）与旧 OpenCode session 缺少自动清理/迁移。
+- 旧筛选失败批次（无 `cardMessageId`）无法通过手动删卡跳过，缺少兼容迁移。
 
-### P1 / Notification and card lifecycle
+### P1 / 通知与卡片生命周期（大部分已做，剩收尾）
 
-- Owner notification behavior is mostly card-based, but these plain-text paths remain intentional or low-risk:
-  - security/claim/bot-joined/missing-project alerts
-  - owner supplement model error/hold and group non-routine responses (`runtime.ts`)
-  - task report body and card-send fallbacks
-  - `bot-mention-flow` missing attachment context / model failure / empty reply / explicit private analysis result
-  - filter budget/token overrun alerts
-  - permission/recall fallback when card capability unavailable
-- No formal CI assertion yet that new business notifications must use cards instead of `sendToOwner`/`sendToApprover`.
-- Card lifecycle is split across `ApprovalService`, `ReplyService`, `TaskService`, `NotificationService`, `Runtime`; no single CardLifecycle abstraction yet.
-- Feishu card update uses PATCH; old cards (>14 days) or deleted cards need explicit fallback behavior.
-- No streaming card (phase-level updates exist for reply progress; task analysis/execution mostly send start/end cards).
+已落地：
+- `card-lifecycle.ts` 统一：原地更新 / 失败降级新卡 / 14 天过期降级 / 5 秒节流 / 删卡策略 / 动作类型映射。
+- 分析阶段进度卡（读取上下文 / 核实分析）+ 执行阶段进度卡（执行开发 / 运行测试 / 整理 diff / 评审执行）。
+- 进度卡在最终任务卡发送前自动清理，避免同任务双卡。
+- 代答审批卡显示 owner 名字、`@我` 替换 `@用户xxx`。
+- `HybridFeishuAdapter` 全方法契约测试；CI 门禁（typecheck/test/build）。
+- 心跳状态（running / stale-heartbeat / stale）；`doctor --json` / `status --json` / `logs -f`。
 
-### P1 / Context, docs, operations
+剩余：
+- 仍有少量有意保留的纯文本通知（安全告警/claim/报告正文/卡片失败兜底），未强制 CI 断言“业务通知必须用卡片”。
+- 部分 runtime 卡片更新调用仍手写 `updateMessage`，未全部走 `updateCardOrSend`。
+- 尚无 token 级流式卡片（当前只有阶段级）；若做 token 流式，还需 `interactionReplied` 点击保护与 PATCH 限流兜底。
 
-- Document map-reduce summary, structure selection without outline, scanned PDF OCR/vision fallback remain incomplete.
-- Cross-chat source metadata and owner-only privacy gating remain partial.
-- Token hard budget and daily execution cap are not fully enforced.
-- worktree cleanup TTL, log rotation, CI/Mock Feishu, plugin-mode verification remain open.
-- Docs are now indexed by `docs/INDEX.md`, but historical snapshots (`BACKLOG`, `HANDOFF`, old audits) still need periodic pruning.
+### P1 / 上下文、文档、运维（仍未完成）
+
+- 文档 map-reduce 摘要、无目录大文档选章、扫描件 OCR/视觉兜底未完成。
+- 跨聊天来源元数据与 owner-only 隐私门控仍部分实现。
+- token 硬预算、每日执行次数上限未强制。
+- worktree TTL 清理、日志轮转、Mock 飞书集成、插件模式真实加载验证未完成。
+- `docs/INDEX.md` 已建，但历史快照（`BACKLOG`/`HANDOFF`/旧审计）仍需定期归档清理。
+- i18n 仍为外部化债务（见 `docs/I18N-BACKLOG.md`）。
