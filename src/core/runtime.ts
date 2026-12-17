@@ -871,6 +871,7 @@ export class ProxyRuntime {
       webSearchPermission: this.webSearchPermission,
       webFetchPermission: this.webFetchPermission,
       ownerOpenId: () => this.ownerOpenId(),
+      ownerName: () => this.ownerName(),
       chatLabelFor: async (chatId) => {
         const configured = this.config.platforms.feishu.groups.find(
           (group) => group.chatId === chatId,

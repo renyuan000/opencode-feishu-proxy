@@ -35,6 +35,7 @@ export interface ReplyServiceOptions {
     webSearchPermission?: SessionPermission[];
     webFetchPermission?: SessionPermission[];
     ownerOpenId(): string | undefined;
+    ownerName?(): string;
     chatLabelFor?(chatId: string): Promise<string | undefined>;
     senderLabelFor?(userId: string, messageId?: string): Promise<string | undefined>;
     resolveProject(chatId: string): Promise<{

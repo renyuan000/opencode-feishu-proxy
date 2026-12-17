@@ -190,6 +190,9 @@ export class ReplyService {
         const baseLink = message.messageLink ??
             `https://applink.feishu.cn/client/chat/open?openChatId=${encodeURIComponent(message.chat.id)}`;
         const detailTitle = style === "detailed" ? "对方要求详细回答，将给出完整信息" : "将用极简格式代答";
+        const ownerLabel = this.options.ownerName?.()?.trim();
+        const mentionTarget = ownerLabel && ownerLabel !== "我" && ownerLabel !== "你" ? ownerLabel : "你";
+        const summaryText = `【${chatLabel}】${senderLabel} 在群里提到${mentionTarget}：${truncate(message.text, 120)}`;
         const existingMessageId = task.approvalMessageId ?? this.options.pending.get(`${task.id}:reply`)?.messageId;
         const reusingCard = Boolean(existingMessageId);
         let cardUpdated = false;
@@ -219,7 +222,7 @@ export class ReplyService {
             planHash: sha256(`${task.id}:${message.messageId}:${style}:analyzing`).slice(0, 16),
             mode: "reply",
             title: detailTitle,
-            summary: `【${chatLabel}】${senderLabel} 在群里提到你：${truncate(message.text, 120)}`,
+            summary: summaryText,
             chatLabel,
             sourceTime: formatLocalTime(message.createdAt),
             sourceLink: {
@@ -311,7 +314,7 @@ export class ReplyService {
             planHash,
             mode: "reply",
             title: detailTitle,
-            summary: `【${chatLabel}】${senderLabel} 在群里提到你：${truncate(message.text, 120)}`,
+            summary: summaryText,
             chatLabel,
             sourceTime: formatLocalTime(message.createdAt),
             sourceLink: {

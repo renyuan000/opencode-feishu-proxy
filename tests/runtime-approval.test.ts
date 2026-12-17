@@ -830,3 +830,45 @@ test("reply approval card falls back to new card when update fails", async () =>
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("reply approval summary shows owner name when configured", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-owner-name-"));
+  try {
+    const loaded = cfg(dir);
+    loaded.config.platforms.feishu.me = { openId: "me", name: "元哥" };
+    const adapter = new Fake();
+    const runtime = new ProxyRuntime({ platform: adapter, bridge: new Bridge(), loaded });
+    await runtime.start();
+    const anyRuntime = runtime as any;
+    adapter.renderApproval = (view: ApprovalView): OutboundMessage => ({
+      kind: "card",
+      card: { header: { title: { content: "需要你确认" } }, view },
+    });
+    const task = {
+      id: "task_owner_name",
+      platform: "feishu",
+      chatId: "chat",
+      chatName: "产品群",
+      messageIds: ["m-card"],
+      source: "mention_me",
+      requester: { platform: "feishu", id: "u1", displayName: "cary" },
+      title: "支付灰度什么时候上",
+      excerpt: "支付灰度什么时候上",
+      keywords: [],
+      relevance: { reason: "ask", confidence: 0.9 },
+      dedupKey: "owner-name-test",
+      actionability: "question",
+      state: "awaiting_approval",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    await anyRuntime.tasks.save(task);
+    anyRuntime.replyService.draft = async () => "今天先放 5%";
+    await anyRuntime.replyService.sendReplyApproval(task, mention("m-card"));
+    const card = (adapter.sent[0]?.message as any).card;
+    assert.match(card.view.summary, /提到元哥/);
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
