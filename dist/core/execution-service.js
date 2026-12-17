@@ -231,6 +231,7 @@ export class ExecutionService {
                 });
                 worktrees.push({ project, repo, worktree });
             }
+            await this.options.onExecutionStage?.(task, "执行开发", "正在按已批准计划修改工作区");
             const prompt = this.workspaceExecutionPrompt(task, analysis, taskWorkspace, worktrees, workspaceDocs, readonlyProjects);
             const executionAgent = this.options.config.opencode.executionAgent ?? this.options.config.opencode.agent;
             const { sessionId, release: releaseChild } = await this.options.sessionManager.createChildSession({
@@ -262,6 +263,7 @@ export class ExecutionService {
                 releaseChild();
                 await this.options.sessionManager.finishSession(sessionId, `${this.options.config.opencode.sessionTitlePrefix}:exec:${task.id}`, taskWorkspace, "workspace_execution");
             }
+            await this.options.onExecutionStage?.(task, "运行测试", "正在运行项目 test/lint 命令");
             const checks = await Promise.all(worktrees.map(async (item) => {
                 const diff = await this.options.executor.diffStat(item.worktree);
                 const check = await this.options.executor.runConfiguredCommands(item.repo, item.worktree);
@@ -277,6 +279,7 @@ export class ExecutionService {
                 .map((check) => `${check.name}: ${check.passed ? "passed" : "failed"}${check.summary ? ` - ${check.summary}` : ""}`)
                 .join("\n");
             const diffStat = truncate(diffs.join("\n\n"), 4000);
+            await this.options.onExecutionStage?.(task, "整理 diff", "正在汇总测试结果与 diff");
             const execution = {
                 taskId: task.id,
                 approvalPlanHash: analysis.planHash,

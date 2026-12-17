@@ -349,6 +349,7 @@ export class ExecutionService {
         worktrees.push({ project, repo, worktree });
       }
 
+      await this.options.onExecutionStage?.(task, "执行开发", "正在按已批准计划修改工作区");
       const prompt = this.workspaceExecutionPrompt(
         task,
         analysis,
@@ -394,6 +395,7 @@ export class ExecutionService {
         );
       }
 
+      await this.options.onExecutionStage?.(task, "运行测试", "正在运行项目 test/lint 命令");
       const checks = await Promise.all(
         worktrees.map(async (item) => {
           const diff = await this.options.executor.diffStat(item.worktree);
@@ -411,6 +413,7 @@ export class ExecutionService {
         .map((check) => `${check.name}: ${check.passed ? "passed" : "failed"}${check.summary ? ` - ${check.summary}` : ""}`)
         .join("\n");
       const diffStat = truncate(diffs.join("\n\n"), 4000);
+      await this.options.onExecutionStage?.(task, "整理 diff", "正在汇总测试结果与 diff");
       const execution: ExecutionRecord = {
         taskId: task.id,
         approvalPlanHash: analysis.planHash,
