@@ -11,6 +11,12 @@ function isUnusableReplyDraft(text) {
         return true;
     return /(Manifest|Question:|cannot be read|no OCR|I can't|I cannot|But maybe|So I|Let me|I need to ask|The current repo|不是我这边的|不是问我|不代答|不是我负责)/i.test(value);
 }
+export function isReversedMaterialRequest(draft, sourceText) {
+    const ownerOwesScreenshot = /有截图|截图(吗|嘛|呢)|(发|给|提供|补).{0,6}截图|截图.{0,4}(给我|发我)/.test(sourceText);
+    if (!ownerOwesScreenshot)
+        return false;
+    return /(麻烦|请|需要|补|发|提供|给).{0,12}截图/.test(draft);
+}
 export class ReplyService {
     options;
     replyContext;
@@ -310,6 +316,10 @@ export class ReplyService {
         if (draft && isUnusableReplyDraft(draft)) {
             this.options.logger.warn("unusable reply draft replaced", { taskId: task.id });
             draft = "这条消息里的图片或内容我没有读出有效信息。请补充关键文字或明确问题，我再回答。";
+        }
+        if (draft && isReversedMaterialRequest(draft, message.text)) {
+            this.options.logger.warn("reversed material request draft replaced", { taskId: task.id });
+            draft = "我确认下，稍后发你。";
         }
         const planHash = sha256(`${task.id}:${message.messageId}:${style}:${draft}`).slice(0, 16);
         const fetched = !message.messageLink && this.options.platform.fetchMessage
@@ -714,6 +724,7 @@ export class ReplyService {
                     ...(message.mentions.some((mention) => mention.id === this.options.ownerOpenId())
                         ? [
                             "当前消息明确 @ 了 owner；不要以“这条不是问我/不是我这边的”为由拒绝。必须基于消息、群上下文和仓库事实给出可执行答复；无法确认时只问一个关键缺失项。",
+                            "先判断对话方向（谁在问谁、谁该准备材料）：如果对方是在向 owner 提问或索要材料（如“哪个位置”“有截图吗”“帮我确认下”），你就是代 owner 回答，不能把问题原样反问回去，也不能要求对方补交他正在向 owner 索要的截图/位置/信息。",
                         ]
                         : []),
                 ]
@@ -743,7 +754,7 @@ export class ReplyService {
             ...(quoteBlock.length > 0
                 ? ["被回复的消息（优先参考）：", ...quoteBlock]
                 : message.replyToMessageId
-                    ? ["被回复的消息不在本地上下文；不要猜测具体指代，只问缺失的那一项。"]
+                    ? ["被回复的消息不在本地上下文；不要猜测具体指代。若对方是在向 owner 索要信息/截图/位置，不要反过来让对方补交；应说明由 owner 确认后补充（如“我确认下，稍后发你”）。"]
                     : []),
             ...(historyBlock.length > 0 ? ["最近群历史（按时间顺序，仅作参考）：", ...historyBlock] : []),
             ...(evidenceBlock.length > 0 ? ["群证据片段（按需回查）：", ...evidenceBlock] : []),
@@ -768,12 +779,13 @@ export class ReplyService {
             "对同事保持简洁、礼貌、尊重；不要攻击、贬低、羞辱、嘲讽或阴阳怪气。",
             "普通同事对话可以简短回应；拒绝或纠正时也保持中性，不评价对方智商、能力或人格。",
             "如果只是代答，先给结论；只有对方需要行动时才给下一步，否则不要补。",
+            "代答先确定“谁问谁、谁该准备”：对方问 owner 的由 owner 一方回答；需要 owner 才有的材料（截图、位置、内部数据）时，不要编造，也不要让对方补，直接说“我确认下/稍后发你”；只有对方才掌握、且不是对方正在向 owner 索要的信息才反问。",
             "引用文件行号前必须实际读取；未读取就不要写行号，只写文件/表名。",
             "不要输出分析过程、Manifest、内部英文推理或“Question:”式草稿；只输出最终中文回复。",
             "如果当前消息是“哪个/这个/那个”等短指代，先在被回复消息和上下文中找对应项；能找到就直接回答，不要反问。",
             "先自查：能从上下文、记忆、任务或仓库确认的，不要提问。",
             "涉及表名、接口、字段、配置时，先在仓库中检索确认，不要凭印象猜。",
-            "只有确实无法定位、且缺失会阻塞回答时，才问一个问题，并列出已查范围与候选。",
+            "只有确实无法定位、且缺失信息只有对方能提供（不是对方正在向 owner 索要的材料）时，才问一个问题，并列出已查范围与候选。",
             "你了解当前主项目，回答时优先结合项目实际情况；不确定时明确说不确定。",
             project.workspace ? `当前工作空间：${directory}` : `当前项目目录：${directory}`,
             ...(project.workspace

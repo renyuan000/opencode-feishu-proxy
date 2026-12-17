@@ -113,6 +113,7 @@ export interface UnifiedReply {
     kind?: "question" | "task" | "reminder" | "notification" | "chat" | "other";
     style?: ReplyStyle;
 }
+export declare function isReversedMaterialRequest(draft: string, sourceText: string): boolean;
 export declare class ReplyService {
     private readonly options;
     private readonly replyContext;
