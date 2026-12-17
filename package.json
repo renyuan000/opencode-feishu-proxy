@@ -26,7 +26,8 @@
     "test": "tsx --test tests/*.test.ts",
     "check": "npm run typecheck && npm test",
     "demo": "tsx src/scripts/demo.ts",
-    "prepare": "node scripts/prepare.mjs"
+    "prepare": "node scripts/prepare.mjs",
+    "e2e:smoke": "tsx src/scripts/e2e-smoke.ts"
   },
   "engines": {
     "node": ">=20.11"

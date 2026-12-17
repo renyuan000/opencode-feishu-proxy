@@ -5,6 +5,18 @@
 > Status: current
 
 
+### 真实 E2E 冒烟（只读）
+
+连接真实飞书 + OpenCode 做只读验收，不发送任何消息：
+
+```bash
+npm run e2e:smoke --silent
+```
+
+输出结构化 JSON：`ok`、`checks`（配置/凭据/权限/owner/群/模型/项目）和 `groups`（每个群的近 5 分钟历史拉取结果）。任一失败返回非零退出码。
+
+> 依赖真实凭据，不入 CI；用于发版前的本地固定验收。
+
 ### Session 清理脚本
 
 仓库提供 `scripts/session-cleanup.mjs`。先做只读审计，确认哪些 session 空闲或异常：
