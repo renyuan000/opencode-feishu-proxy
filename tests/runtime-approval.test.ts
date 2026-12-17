@@ -450,6 +450,17 @@ test("auto reply on mention sends without approval when enabled", async () => {
     const view = anyRuntime.notificationService.getNotificationView("s1");
     assert.ok(view);
     const replyUndo = view.actions?.find((a: any) => a.action === "reply_undo");
+    const done = await adapter.act({
+      platform: "feishu",
+      actionId: "auto-done",
+      taskId: view.actions?.[0]?.taskId ?? "task_auto",
+      action: "reply_done",
+      chatId: "dm",
+      messageId: "s1",
+      actor: { platform: "feishu", id: "me" },
+    });
+    assert.equal(done.ok, true);
+    assert.equal(done.deleteMessage, true);
     assert.ok(replyUndo?.replyId);
     const cardRecord = anyRuntime.sentReplies.get(replyUndo.replyId);
     assert.ok(cardRecord?.sentMessageId);
