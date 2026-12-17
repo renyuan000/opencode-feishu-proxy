@@ -123,6 +123,7 @@ export declare class ProxyRuntime {
     private resolveMessageLink;
     private resolveSenderLabel;
     private sendToOwner;
+    private clearAnalysisProgressCard;
     private updateAnalysisProgress;
     private notifyAutoReply;
     private sendOwnerNotification;

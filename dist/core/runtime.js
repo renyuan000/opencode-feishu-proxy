@@ -1286,6 +1286,24 @@ export class ProxyRuntime {
         }
         return ok;
     }
+    async clearAnalysisProgressCard(taskId) {
+        const existing = this.analysisProgressCards.get(taskId);
+        if (!existing)
+            return;
+        this.analysisProgressCards.delete(taskId);
+        if (!this.options.platform.recallMessage)
+            return;
+        const ownerId = this.ownerOpenId();
+        if (!ownerId)
+            return;
+        await this.options.platform.recallMessage(`user:${ownerId}`, existing.messageId).catch((error) => {
+            this.logger.warn("failed to clear analysis progress card", {
+                taskId,
+                messageId: existing.messageId,
+                error: toErrorMessage(error),
+            });
+        });
+    }
     async updateAnalysisProgress(task, stage, detail) {
         const ownerId = this.ownerOpenId();
         if (!ownerId)
@@ -1383,6 +1401,10 @@ export class ProxyRuntime {
         return (await this.sendOwnerNotificationResult(view)).ok;
     }
     async sendOwnerNotificationResult(view) {
+        const actionTaskId = view.actions?.find((action) => action.taskId)?.taskId;
+        if (actionTaskId && this.analysisProgressCards.has(actionTaskId)) {
+            await this.clearAnalysisProgressCard(actionTaskId);
+        }
         const result = await this.notificationService.sendOwnerNotificationResult(view);
         if (result.ok) {
             const taskId = view.actions?.find((action) => action.taskId)?.taskId ??
