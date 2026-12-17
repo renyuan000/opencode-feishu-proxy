@@ -36,11 +36,13 @@ export class TaskService {
         let analysis;
         let verification;
         try {
+            await this.options.onAnalysisStage?.(task, "读取上下文", "正在整理原消息、群上下文和文件");
             analysis = await this.buildAnalysis(task, controller.signal, run
                 ? async (sessionId) => {
                     await this.options.attachTaskRunSession?.(run.id, sessionId, task.chatId);
                 }
                 : undefined);
+            await this.options.onAnalysisStage?.(task, "核实分析", "正在检查分析结果与证据");
             verification = await this.verifyAnalysis(task, analysis, controller.signal);
             analysis.verification = verification;
             const isReport = task.deliverable === "report" ||

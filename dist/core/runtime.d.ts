@@ -99,6 +99,7 @@ export declare class ProxyRuntime {
     private readonly blockedDirectAlerts;
     private readonly messageControllers;
     private readonly ignoredCardRecallsMap;
+    private readonly analysisProgressCards;
     private readonly mentionDecisions;
     private readonly pendingDeleteViews;
     private mentionDecisionsLoaded;
@@ -122,6 +123,7 @@ export declare class ProxyRuntime {
     private resolveMessageLink;
     private resolveSenderLabel;
     private sendToOwner;
+    private updateAnalysisProgress;
     private notifyAutoReply;
     private sendOwnerNotification;
     private sendOwnerNotificationResult;

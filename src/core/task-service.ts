@@ -64,6 +64,7 @@ export interface TaskServiceOptions {
   sendToApprover(text: string): Promise<boolean>;
   sendOwnerNotification?(view: NotificationView): Promise<boolean>;
   sendOwnerNotificationResult?(view: NotificationView): Promise<{ ok: boolean; messageId?: string }>;
+  onAnalysisStage?(task: TaskRecord, stage: string, detail?: string): Promise<void>;
   linkTaskMessage?(chatId: string, messageId: string, taskId: string): Promise<void>;
   publishTaskEvent?(input: {
     chatId: string;
@@ -112,6 +113,7 @@ export class TaskService {
     let analysis: TaskAnalysis;
     let verification: AnalysisVerification | undefined;
     try {
+      await this.options.onAnalysisStage?.(task, "读取上下文", "正在整理原消息、群上下文和文件");
       analysis = await this.buildAnalysis(
         task,
         controller.signal,
@@ -121,6 +123,7 @@ export class TaskService {
             }
           : undefined,
       );
+      await this.options.onAnalysisStage?.(task, "核实分析", "正在检查分析结果与证据");
       verification = await this.verifyAnalysis(task, analysis, controller.signal);
       analysis.verification = verification;
       const isReport =

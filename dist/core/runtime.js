@@ -265,6 +265,7 @@ export class ProxyRuntime {
     blockedDirectAlerts = new Map();
     messageControllers = new Map();
     ignoredCardRecallsMap = new Map();
+    analysisProgressCards = new Map();
     mentionDecisions = new Map();
     pendingDeleteViews = new Map();
     mentionDecisionsLoaded = false;
@@ -787,6 +788,7 @@ export class ProxyRuntime {
             sendToApprover: (text) => this.sendToApprover(text),
             sendOwnerNotification: (view) => this.sendOwnerNotification(view),
             sendOwnerNotificationResult: (view) => this.sendOwnerNotificationResult(view),
+            onAnalysisStage: (task, stage, detail) => this.updateAnalysisProgress(task, stage, detail),
             linkTaskMessage: (chatId, messageId, taskId) => this.taskLinks.linkMessage(chatId, messageId, taskId),
             publishTaskEvent: ({ chatId, taskId, type, payload }) => this.taskEvents.publish(chatId, { type, taskId, chatId, ...(payload ? { payload } : {}) }),
             recordTaskNotification: async (input) => this.taskLinks.recordNotification(input),
@@ -1283,6 +1285,48 @@ export class ProxyRuntime {
             await this.rememberOwnerAnchor({ text, ...(sourceMessageId ? { sourceMessageId } : {}) });
         }
         return ok;
+    }
+    async updateAnalysisProgress(task, stage, detail) {
+        const ownerId = this.ownerOpenId();
+        if (!ownerId)
+            return;
+        const group = task.chatName ?? "群";
+        const view = {
+            title: `正在分析 · ${group}`,
+            headerMeta: { right: stage },
+            sections: [
+                {
+                    title: task.title,
+                    meta: "分析中",
+                    detail: [detail, `阶段：${stage}`].filter(Boolean).join("\n"),
+                },
+            ],
+            footer: `任务ID：${task.id}`,
+        };
+        const existing = this.analysisProgressCards.get(task.id);
+        const outbound = this.options.platform.renderNotification?.(view);
+        if (!outbound || outbound.kind !== "card")
+            return;
+        const card = await updateCardOrSend({
+            ...(this.options.platform.updateMessage
+                ? { update: (id, message) => this.options.platform.updateMessage(id, message) }
+                : {}),
+            send: async (message) => {
+                await this.sendLimiter.take();
+                return this.options.platform.send({ kind: "user", userId: ownerId }, message);
+            },
+            ...(existing ? { messageId: existing.messageId, createdAt: existing.createdAt } : {}),
+            createdAt: task.analysisStartedAt ?? task.createdAt,
+            outbound,
+            logger: this.logger,
+            context: { taskId: task.id, phase: `analysis:${stage}` },
+        });
+        if (card.messageId && (!existing || card.messageId !== existing.messageId)) {
+            this.analysisProgressCards.set(task.id, {
+                messageId: card.messageId,
+                createdAt: existing?.createdAt ?? Date.now(),
+            });
+        }
     }
     async notifyAutoReply(input) {
         const record = input.sentMessageId

@@ -52,6 +52,7 @@ export interface TaskServiceOptions {
         ok: boolean;
         messageId?: string;
     }>;
+    onAnalysisStage?(task: TaskRecord, stage: string, detail?: string): Promise<void>;
     linkTaskMessage?(chatId: string, messageId: string, taskId: string): Promise<void>;
     publishTaskEvent?(input: {
         chatId: string;
