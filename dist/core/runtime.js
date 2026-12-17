@@ -16,6 +16,7 @@ import { ModelHealthStore } from "./model-health.js";
 import { FallbackLlmClient } from "./fallback-llm.js";
 import { CircuitBreakerLlmClient } from "./circuit-breaker-llm.js";
 import { classifyLlmCriticalError } from "./llm-error.js";
+import { updateCardOrSend } from "./card-lifecycle.js";
 import { selectBurstExtensions, selectLateFollowups, selectMentionContext, mergeBurst } from "./burst.js";
 import { SenderLimiter } from "./sender-limiter.js";
 import { SessionManager } from "./session-manager.js";
@@ -2523,10 +2524,31 @@ export class ProxyRuntime {
             const updated = { ...pending, draft, planHash, ...(view ? { view } : {}) };
             this.pending.set(key, updated);
             await this.pending.flush();
-            if (pending.messageId && this.options.platform.updateMessage && view) {
+            if (view) {
                 const rendered = this.options.platform.renderApproval?.(view);
                 if (rendered?.kind === "card") {
-                    await this.options.platform.updateMessage(pending.messageId, rendered);
+                    const ownerId = this.ownerOpenId();
+                    const card = await updateCardOrSend({
+                        ...(this.options.platform.updateMessage
+                            ? { update: (id, outbound) => this.options.platform.updateMessage(id, outbound) }
+                            : {}),
+                        send: async (outbound) => {
+                            if (!ownerId)
+                                throw new Error("owner is not bound");
+                            await this.sendLimiter.take();
+                            return this.options.platform.send({ kind: "user", userId: ownerId }, outbound);
+                        },
+                        ...(pending.messageId ? { messageId: pending.messageId } : {}),
+                        createdAt: pending.createdAt,
+                        outbound: rendered,
+                        logger: this.logger,
+                        context: { taskId: pending.taskId, phase: "draft-correction" },
+                    });
+                    if (card.messageId && card.messageId !== pending.messageId) {
+                        updated.messageId = card.messageId;
+                        this.pending.set(key, updated);
+                        await this.pending.flush();
+                    }
                 }
             }
             await this.safeReply(message, `已重新生成代答草稿，请查看审批卡。\n原始消息：${original.messageId}`);
@@ -3036,35 +3058,39 @@ export class ProxyRuntime {
         this.pending.set(pendingKey, pending);
         await this.pending.flush();
         let updated = false;
-        if (this.options.platform.updateMessage && pending.messageId) {
-            try {
-                await this.options.platform.updateMessage(pending.messageId, this.options.platform.renderApproval(view));
-                updated = true;
-            }
-            catch (error) {
-                this.logger.warn("reply approval card update failed; sending a new card", {
-                    taskId: task.id,
-                    error: toErrorMessage(error),
-                });
-            }
-        }
-        if (!updated && ownerId) {
-            try {
-                const result = await this.options.platform.send({ kind: "user", userId: ownerId }, this.options.platform.renderApproval(view));
-                pending.messageId = result.messageId;
-                task.approvalMessageId = result.messageId;
+        try {
+            const outbound = this.options.platform.renderApproval(view);
+            const card = await updateCardOrSend({
+                ...(this.options.platform.updateMessage
+                    ? { update: (id, message) => this.options.platform.updateMessage(id, message) }
+                    : {}),
+                send: async (message) => {
+                    if (!ownerId)
+                        throw new Error("owner is not bound");
+                    await this.sendLimiter.take();
+                    return this.options.platform.send({ kind: "user", userId: ownerId }, message);
+                },
+                ...(pending.messageId ? { messageId: pending.messageId } : {}),
+                createdAt: pending.createdAt,
+                outbound,
+                logger: this.logger,
+                context: { taskId: task.id, phase: "supplement" },
+            });
+            if (card.messageId && card.messageId !== pending.messageId) {
+                pending.messageId = card.messageId;
+                task.approvalMessageId = card.messageId;
                 task.updatedAt = Date.now();
                 await this.tasks.save(task);
                 this.pending.set(pendingKey, pending);
                 await this.pending.flush();
-                updated = true;
             }
-            catch (error) {
-                this.logger.warn("reply approval replacement card send failed", {
-                    taskId: task.id,
-                    error: toErrorMessage(error),
-                });
-            }
+            updated = true;
+        }
+        catch (error) {
+            this.logger.warn("reply approval replacement card send failed", {
+                taskId: task.id,
+                error: toErrorMessage(error),
+            });
         }
         await this.audit.append({
             actor: { system: true },
