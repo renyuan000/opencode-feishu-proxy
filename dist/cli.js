@@ -287,19 +287,31 @@ async function main() {
             alive = true;
         }
         catch { }
+        let heartbeat;
+        try {
+            heartbeat = JSON.parse(readFileSync(join(stateDir, "heartbeat.json"), "utf8"));
+        }
+        catch { }
+        const heartbeatAgeMs = heartbeat?.updatedAt ? Date.now() - heartbeat.updatedAt : null;
         const payload = {
-            state: alive ? "running" : "stale",
+            state: alive ? (heartbeatAgeMs !== null && heartbeatAgeMs > 120_000 ? "stale-heartbeat" : "running") : "stale",
             pid: raw.pid ?? null,
             startedAt: raw.startedAt ?? null,
             stateDir,
+            heartbeat: heartbeat ?? null,
+            heartbeatAgeMs,
         };
         if (process.argv.includes("--json")) {
             process.stdout.write(`${JSON.stringify(payload)}\n`);
         }
         else {
-            process.stdout.write(alive ? `running (pid ${raw.pid})\n` : `stale lock (pid ${raw.pid})\n`);
+            process.stdout.write(payload.state === "running"
+                ? `running (pid ${raw.pid})\n`
+                : payload.state === "stale-heartbeat"
+                    ? `stale heartbeat (pid ${raw.pid})\n`
+                    : `stale lock (pid ${raw.pid})\n`);
         }
-        if (!alive)
+        if (payload.state !== "running")
             process.exitCode = 1;
         return;
     }

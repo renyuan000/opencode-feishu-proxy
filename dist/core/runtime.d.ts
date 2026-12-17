@@ -135,9 +135,11 @@ export declare class ProxyRuntime {
     private track;
     private drainBackground;
     private sweepTimer?;
+    private heartbeatTimer?;
     private lastTaskArchiveSweep;
     private profileTimer?;
     private groupSyncTimer?;
+    private writeHeartbeat;
     start(): Promise<void>;
     stop(): Promise<void>;
     private onMessage;

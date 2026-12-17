@@ -1535,9 +1535,20 @@ export class ProxyRuntime {
         ]);
     }
     sweepTimer;
+    heartbeatTimer;
     lastTaskArchiveSweep = 0;
     profileTimer;
     groupSyncTimer;
+    async writeHeartbeat(state) {
+        await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
+        await writeJsonAtomic(join(this.stateDir, "heartbeat.json"), {
+            state,
+            pid: process.pid,
+            updatedAt: Date.now(),
+            started: this.started,
+            groups: this.groupIds.size,
+        });
+    }
     async start() {
         if (this.started)
             return;
@@ -1632,6 +1643,14 @@ export class ProxyRuntime {
         void this.sweepTaskRuns();
         void this.sweepMessageRetention();
         this.started = true;
+        await this.writeHeartbeat("running");
+        const heartbeatTimer = setInterval(() => {
+            void this.writeHeartbeat("running").catch((error) => {
+                this.logger.warn("heartbeat write failed", { error: toErrorMessage(error) });
+            });
+        }, 15_000);
+        heartbeatTimer.unref?.();
+        this.heartbeatTimer = heartbeatTimer;
         void this.permissionBridge.start();
         if (this.config.recovery.onStartup) {
             setImmediate(() => {
@@ -1653,6 +1672,12 @@ export class ProxyRuntime {
         if (!this.started)
             return;
         this.started = false;
+        if (this.heartbeatTimer)
+            clearInterval(this.heartbeatTimer);
+        this.heartbeatTimer = undefined;
+        await this.writeHeartbeat("stopped").catch((error) => {
+            this.logger.warn("failed to write stopped heartbeat", { error: toErrorMessage(error) });
+        });
         this.permissionBridge.stop();
         if (this.sweepTimer)
             clearInterval(this.sweepTimer);
