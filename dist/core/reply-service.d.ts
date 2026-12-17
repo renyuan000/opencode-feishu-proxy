@@ -113,6 +113,11 @@ export interface UnifiedReply {
     kind?: "question" | "task" | "reminder" | "notification" | "chat" | "other";
     style?: ReplyStyle;
 }
+export declare function buildReplyDirectionInstruction(input: {
+    chatKind: "group" | "direct";
+    senderIsOwner: boolean;
+    senderName: string;
+}): string[];
 export declare function isReversedMaterialRequest(draft: string, sourceText: string): boolean;
 export declare class ReplyService {
     private readonly options;

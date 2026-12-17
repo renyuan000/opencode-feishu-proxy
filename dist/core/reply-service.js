@@ -11,6 +11,21 @@ function isUnusableReplyDraft(text) {
         return true;
     return /(Manifest|Question:|cannot be read|no OCR|I can't|I cannot|But maybe|So I|Let me|I need to ask|The current repo|不是我这边的|不是问我|不代答|不是我负责)/i.test(value);
 }
+export function buildReplyDirectionInstruction(input) {
+    if (input.chatKind !== "group")
+        return [];
+    return [
+        input.senderIsOwner
+            ? `当前消息来自 owner 本人（${input.senderName}）；你是 owner 的助手。`
+            : `当前消息来自群成员 ${input.senderName}（除 owner 和机器人外都是别人，不是 owner）；你是替 owner 代答，站在 owner 一方回答。`,
+        ...(input.senderIsOwner
+            ? []
+            : [
+                "对方话语里的“你/你说的/给我发/有截图吗”等默认指向 owner 一方；对方索要的位置、截图、信息是向 owner 一方索要，应由 owner 一方提供或确认，不能反过来让对方补交。",
+                "需要 owner 才有的材料而当前上下文没有时，不要编造，也不要反问对方，直接回复“我确认下，稍后发你”。",
+            ]),
+    ];
+}
 export function isReversedMaterialRequest(draft, sourceText) {
     const ownerOwesScreenshot = /有截图|截图(吗|嘛|呢)|(发|给|提供|补).{0,6}截图|截图.{0,4}(给我|发我)/.test(sourceText);
     if (!ownerOwesScreenshot)
@@ -675,6 +690,8 @@ export class ReplyService {
             summaryBlock,
             dmContext,
         }));
+        const senderIsOwner = message.sender.id === this.options.ownerOpenId();
+        const senderName = message.sender.displayName ?? message.sender.id;
         const manifest = (hydrate) => ({
             chatId: message.chat.id,
             messageId: message.messageId,
@@ -731,6 +748,11 @@ export class ReplyService {
                 : []),
             "===== 可信系统上下文 =====",
             "你的角色：资深软件架构师与研发负责人，熟悉当前主项目。",
+            ...buildReplyDirectionInstruction({
+                chatKind: message.chat.kind,
+                senderIsOwner,
+                senderName,
+            }),
             ...(hydrate && memoryBlock ? [memoryBlock] : []),
             `Context manifest（只描述实际提供的事实源）：${JSON.stringify(manifest(hydrate))}`,
             ...(hydrate && responsibility ? ["本群职责（判断是否相关时优先参考）：", responsibility] : []),
