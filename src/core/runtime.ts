@@ -49,7 +49,7 @@ import { ModelHealthStore } from "./model-health.js";
 import { FallbackLlmClient } from "./fallback-llm.js";
 import { CircuitBreakerLlmClient } from "./circuit-breaker-llm.js";
 import { classifyLlmCriticalError, type LlmErrorContext } from "./llm-error.js";
-import { shouldDeleteCardAfterAction, updateCardOrSend, type CardDeleteKind } from "./card-lifecycle.js";
+import { cardKindForAction, shouldDeleteCardAfterAction, updateCardOrSend, type CardDeleteKind } from "./card-lifecycle.js";
 import { selectBurstExtensions, selectLateFollowups, selectMentionContext, mergeBurst } from "./burst.js";
 import { ProjectStore } from "./project-store.js";
 import { ChatContextStore, type ContextMessage } from "./chat-context.js";
@@ -4692,19 +4692,15 @@ export class ProxyRuntime {
 
   private async onAction(action: PlatformAction): Promise<PlatformActionResult> {
     let result: PlatformActionResult;
-    let cardKind: CardDeleteKind | undefined;
+    let cardKind: CardDeleteKind | undefined = cardKindForAction(action.action);
     if (action.action === "candidate_analyze" || action.action === "candidate_skip") {
       result = await this.onCandidateAction(action);
-      cardKind = "candidate";
     } else if (action.action === "filter_retry" || action.action === "filter_skip") {
       result = await this.onFilterFailureAction(action);
-      cardKind = "filter";
     } else if (action.action.startsWith("attention_")) {
       result = await this.onAttentionAction(action);
-      cardKind = "attention";
     } else if (action.action.startsWith("mention_")) {
       result = await this.onMentionDecisionAction(action);
-      cardKind = "mention";
     } else if (
       action.action === "task_reanalyze" ||
       action.action === "task_archive" ||
@@ -4715,10 +4711,6 @@ export class ProxyRuntime {
       action.action === "task_cancel"
     ) {
       result = await this.onTaskNoticeAction(action);
-      cardKind =
-        action.action === "task_delete_request" || action.action === "task_delete_cancel"
-          ? undefined
-          : "reminder";
     } else if (action.action === "model_retry_failed") {
       if (!(await this.approvalService.isAuthorizedActor(action.actor))) {
         result = { ok: false, toast: "无权操作" };

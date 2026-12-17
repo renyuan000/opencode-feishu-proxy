@@ -2,6 +2,24 @@ import { toErrorMessage } from "./util.js";
 export function shouldDeleteCardAfterAction(kind, deleteAfterAction) {
     return Boolean(kind && deleteAfterAction?.includes(kind));
 }
+export function cardKindForAction(action) {
+    if (action === "candidate_analyze" || action === "candidate_skip")
+        return "candidate";
+    if (action === "filter_retry" || action === "filter_skip")
+        return "filter";
+    if (action.startsWith("attention_"))
+        return "attention";
+    if (action.startsWith("mention_"))
+        return "mention";
+    if (action === "task_reanalyze" ||
+        action === "task_archive" ||
+        action === "task_delete_confirm" ||
+        action === "task_retry" ||
+        action === "task_cancel") {
+        return "reminder";
+    }
+    return undefined;
+}
 const DEFAULT_CARD_MAX_AGE_MS = 14 * 24 * 3600_000;
 const MIN_UPDATE_INTERVAL_MS = 2_000;
 const lastUpdateAt = new Map();

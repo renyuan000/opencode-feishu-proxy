@@ -16,7 +16,7 @@ import { ModelHealthStore } from "./model-health.js";
 import { FallbackLlmClient } from "./fallback-llm.js";
 import { CircuitBreakerLlmClient } from "./circuit-breaker-llm.js";
 import { classifyLlmCriticalError } from "./llm-error.js";
-import { shouldDeleteCardAfterAction, updateCardOrSend } from "./card-lifecycle.js";
+import { cardKindForAction, shouldDeleteCardAfterAction, updateCardOrSend } from "./card-lifecycle.js";
 import { selectBurstExtensions, selectLateFollowups, selectMentionContext, mergeBurst } from "./burst.js";
 import { SenderLimiter } from "./sender-limiter.js";
 import { SessionManager } from "./session-manager.js";
@@ -4176,22 +4176,18 @@ export class ProxyRuntime {
     }
     async onAction(action) {
         let result;
-        let cardKind;
+        let cardKind = cardKindForAction(action.action);
         if (action.action === "candidate_analyze" || action.action === "candidate_skip") {
             result = await this.onCandidateAction(action);
-            cardKind = "candidate";
         }
         else if (action.action === "filter_retry" || action.action === "filter_skip") {
             result = await this.onFilterFailureAction(action);
-            cardKind = "filter";
         }
         else if (action.action.startsWith("attention_")) {
             result = await this.onAttentionAction(action);
-            cardKind = "attention";
         }
         else if (action.action.startsWith("mention_")) {
             result = await this.onMentionDecisionAction(action);
-            cardKind = "mention";
         }
         else if (action.action === "task_reanalyze" ||
             action.action === "task_archive" ||
@@ -4201,10 +4197,6 @@ export class ProxyRuntime {
             action.action === "task_retry" ||
             action.action === "task_cancel") {
             result = await this.onTaskNoticeAction(action);
-            cardKind =
-                action.action === "task_delete_request" || action.action === "task_delete_cancel"
-                    ? undefined
-                    : "reminder";
         }
         else if (action.action === "model_retry_failed") {
             if (!(await this.approvalService.isAuthorizedActor(action.actor))) {

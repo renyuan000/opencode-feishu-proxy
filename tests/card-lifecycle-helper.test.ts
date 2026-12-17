@@ -75,3 +75,14 @@ test("card delete policy checks configured kinds", async () => {
   assert.equal(shouldDeleteCardAfterAction("filter", ["candidate", "attention"]), false);
   assert.equal(shouldDeleteCardAfterAction(undefined, ["candidate"]), false);
 });
+
+test("card kind mapping centralizes action categories", async () => {
+  const { cardKindForAction } = await import("../src/core/card-lifecycle.js");
+  assert.equal(cardKindForAction("candidate_skip"), "candidate");
+  assert.equal(cardKindForAction("filter_retry"), "filter");
+  assert.equal(cardKindForAction("attention_ack"), "attention");
+  assert.equal(cardKindForAction("mention_ignore"), "mention");
+  assert.equal(cardKindForAction("task_delete_confirm"), "reminder");
+  assert.equal(cardKindForAction("task_delete_request"), undefined);
+  assert.equal(cardKindForAction("reply_done"), undefined);
+});
