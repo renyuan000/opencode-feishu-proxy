@@ -235,6 +235,9 @@ ${truncate(this.formatReport(analysis), 3800)}`);
             payload: { needsInfo: analysis.needsInfo, drift: verification?.drift ?? "unknown" },
         });
         if (analysis.needsInfo) {
+            task.lastNudgeAt = Date.now();
+            task.updatedAt = Date.now();
+            await this.options.tasks.save(task);
             await this.notifyTaskAction({
                 title: "任务需要补充信息",
                 task,

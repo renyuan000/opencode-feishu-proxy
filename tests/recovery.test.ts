@@ -344,3 +344,30 @@ test("recovery pull skips already processed messages", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("needs_info task notification suppresses immediate recovery duplicate", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-recovery-nudge-"));
+  try {
+    await ensureTestGroup(dir, "chat");
+    const cfg = config(dir);
+    cfg.config.recovery.nudgeHours = 24;
+    const store = taskStore(dir);
+    await store.load();
+    await store.save({
+      ...task("needs_info", Date.now() - 3600_000),
+      id: "task_needs_done",
+      dedupKey: "dedup_needs_done",
+      lastNudgeAt: Date.now(),
+    });
+    await store.close();
+    const adapter = new Adapter();
+    const runtime = new ProxyRuntime({ platform: adapter, bridge: new Bridge(), loaded: cfg });
+    await runtime.start();
+    await runtime.recoverOnStartup();
+    await new Promise((r) => setTimeout(r, 150));
+    assert.ok(!adapter.sent.some((text) => text.includes("未完成任务提醒")));
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
