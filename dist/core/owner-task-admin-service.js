@@ -1,4 +1,4 @@
-import { toErrorMessage, truncate } from "./util.js";
+import { formatLocalTime, toErrorMessage, truncate } from "./util.js";
 export class OwnerTaskAdminService {
     options;
     constructor(options) {
@@ -118,6 +118,27 @@ export class OwnerTaskAdminService {
             "归档：/任务归档 <群名|taskId> [状态] [天数] 确认",
         ];
         return lines.join("\n");
+    }
+    async listTombstones(arg) {
+        const key = arg.trim();
+        const group = key ? this.taskGroupFromKey(key) : undefined;
+        const tombstones = this.options.taskLinks.listTombstones();
+        const filtered = group
+            ? tombstones.filter((item) => item.chatId === group.chatId)
+            : tombstones;
+        if (filtered.length === 0)
+            return "没有已删除的任务（tombstone）。";
+        const names = new Map(this.options.config.platforms.feishu.groups.map((item) => [item.chatId, item.name]));
+        return [
+            `已删除任务（tombstone）：${filtered.length} 条${group ? `（${group.name ?? group.chatId}）` : ""}`,
+            ...filtered.slice(0, 100).map((item) => {
+                const groupName = names.get(item.chatId) ?? item.chatId;
+                const purgedAt = item.purgedAt ? formatLocalTime(item.purgedAt) : "未知";
+                return `- ${item.state ?? "?"}｜${groupName}｜${truncate(item.title, 60)}｜${item.taskId}｜${purgedAt}｜${item.reason || "无"}`;
+            }),
+            "",
+            "tombstone 只读；720 天自动清理。恢复需回复原卡或引用原消息。",
+        ].join("\n");
     }
     async reanalyzeTasks(arg) {
         const scope = this.taskScope(arg, ["candidate", "needs_info", "awaiting_approval", "failed", "expired"]);

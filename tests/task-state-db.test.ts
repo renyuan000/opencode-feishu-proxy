@@ -155,3 +155,33 @@ test("moves task links when a session is replaced", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("lists purged task tombstones in reverse order", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-task-tombstone-list-"));
+  try {
+    const db = new TaskStateDb(join(dir, "cache", "state.db"), "chat");
+    const base = (id: string, title: string) =>
+      JSON.stringify({
+        id,
+        chatId: "chat",
+        title,
+        state: "done",
+        messageIds: [`om_${id}`],
+        dedupKey: `dedup_${id}`,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      });
+    db.saveTaskWithLinks("task_a", base("task_a", "任务 A"), Date.now(), "dedup_task_a", ["om_task_a"]);
+    db.saveTaskWithLinks("task_b", base("task_b", "任务 B"), Date.now(), "dedup_task_b", ["om_task_b"]);
+    db.purgeTaskIds(["task_a"], "test", []);
+    db.purgeTaskIds(["task_b"], "test", []);
+    const list = db.listTombstones();
+    assert.equal(list.length, 2);
+    assert.equal(list[0]?.taskId, "task_b");
+    assert.equal(list[0]?.title, "任务 B");
+    assert.equal(list[1]?.taskId, "task_a");
+    db.close();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

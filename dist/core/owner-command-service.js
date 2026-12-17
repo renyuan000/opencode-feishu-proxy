@@ -34,6 +34,7 @@ export class OwnerCommandService {
                 "/任务清理 <taskId,...> [确认] 真正删除任务，保留 tombstone/审计",
                 "/任务归档 <taskId|群名> [确认] 归档，不删除",
                 "/任务恢复 <taskId> 从归档恢复",
+                "/任务墓碑 [群名] 查看已删除任务（tombstone，只读）",
                 "/任务会话 <taskId> 查看任务关联的 session",
                 "/会话 [群名|私聊] 查看当前对话的 session 列表",
                 "/允许 [requestId] 批准 OpenCode 权限请求",
@@ -94,6 +95,9 @@ export class OwnerCommandService {
         }
         if (command.command === "sessions") {
             return this.options.listSessions(command.arg);
+        }
+        if (command.command === "task_tombstones") {
+            return this.options.listTombstones(command.arg);
         }
         if (command.command === "task_restore") {
             if (!command.arg)

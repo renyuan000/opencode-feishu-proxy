@@ -198,6 +198,12 @@ export class ScopedTaskLinks {
     purgeTasks(input) {
         return [...this.stores.entries()].flatMap(([chatId, store]) => store.purgeTasks(input).map((taskId) => ({ chatId, taskId })));
     }
+    listTombstones(limit = 500) {
+        return [...this.stores.values()]
+            .flatMap((store) => store.listTombstones(limit))
+            .sort((a, b) => b.purgedAt - a.purgedAt)
+            .slice(0, limit);
+    }
     cleanupTombstones(days) {
         return [...this.stores.values()].reduce((sum, store) => sum + store.cleanupTombstones(days), 0);
     }

@@ -1,4 +1,4 @@
-export type OwnerCommandName = "rewrite" | "regenerate" | "send" | "cancel" | "list" | "replies" | "responsibility" | "workspace" | "tasks" | "task_analyze" | "task_archive" | "task_purge" | "task_cancel" | "task_restore" | "task_sessions" | "sessions" | "permission_allow" | "permission_deny" | "diagnose" | "direction" | "keywords" | "analyze" | "analyze_group" | "group_messages" | "mentions" | "target" | "profile" | "help";
+export type OwnerCommandName = "rewrite" | "regenerate" | "send" | "cancel" | "list" | "replies" | "responsibility" | "workspace" | "tasks" | "task_analyze" | "task_archive" | "task_purge" | "task_cancel" | "task_restore" | "task_tombstones" | "task_sessions" | "sessions" | "permission_allow" | "permission_deny" | "diagnose" | "direction" | "keywords" | "analyze" | "analyze_group" | "group_messages" | "mentions" | "target" | "profile" | "help";
 export interface OwnerCommand {
     command: OwnerCommandName;
     arg: string;

@@ -537,6 +537,12 @@ export class TaskStateDb {
         transaction();
         return purged;
     }
+    listTombstones(limit = 500) {
+        const rows = this.db
+            .prepare("SELECT * FROM task_tombstones WHERE chat_id = ? ORDER BY purged_at DESC LIMIT ?")
+            .all(this.chatId, limit);
+        return rows.map(mapTombstone);
+    }
     findTombstoneByMessage(messageId) {
         if (!messageId)
             return undefined;

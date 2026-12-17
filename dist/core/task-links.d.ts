@@ -92,6 +92,7 @@ export declare class ScopedTaskLinks {
         chatId: string;
         taskId: string;
     }>;
+    listTombstones(limit?: number): TaskTombstoneRecord[];
     cleanupTombstones(days: number): number;
     cleanup(linkDays: number, eventDays: number): {
         links: number;

@@ -30,6 +30,7 @@ export interface OwnerCommandServiceOptions {
     archiveTasks(arg: string): Promise<string>;
     restoreTask(arg: string): Promise<string>;
     purgeTasks(arg: string): Promise<string>;
+    listTombstones(arg: string): Promise<string>;
     cancelTasks(arg: string): Promise<string>;
     taskSessions(arg: string): Promise<string>;
     listSessions(arg: string): Promise<string>;

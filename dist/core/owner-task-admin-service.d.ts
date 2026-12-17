@@ -42,6 +42,7 @@ export declare class OwnerTaskAdminService {
     };
     taskMatchesScope(task: TaskRecord, scope: ReturnType<OwnerTaskAdminService["taskScope"]>): boolean;
     listTasks(arg: string): Promise<string>;
+    listTombstones(arg: string): Promise<string>;
     reanalyzeTasks(arg: string): Promise<string>;
     archiveTasks(arg: string): Promise<string>;
     listSessions(arg: string): Promise<string>;

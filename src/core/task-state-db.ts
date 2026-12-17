@@ -756,6 +756,13 @@ export class TaskStateDb {
     return purged;
   }
 
+  listTombstones(limit = 500): TaskTombstoneRecord[] {
+    const rows = this.db
+      .prepare("SELECT * FROM task_tombstones WHERE chat_id = ? ORDER BY purged_at DESC LIMIT ?")
+      .all(this.chatId, limit) as Array<Record<string, unknown>>;
+    return rows.map(mapTombstone);
+  }
+
   findTombstoneByMessage(messageId: string): TaskTombstoneRecord | undefined {
     if (!messageId) return undefined;
     const rows = this.db.prepare("SELECT * FROM task_tombstones WHERE chat_id = ?").all(this.chatId) as Array<Record<string, unknown>>;

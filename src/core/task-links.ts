@@ -258,6 +258,13 @@ export class ScopedTaskLinks {
     );
   }
 
+  listTombstones(limit = 500): TaskTombstoneRecord[] {
+    return [...this.stores.values()]
+      .flatMap((store) => store.listTombstones(limit))
+      .sort((a, b) => b.purgedAt - a.purgedAt)
+      .slice(0, limit);
+  }
+
   cleanupTombstones(days: number): number {
     return [...this.stores.values()].reduce((sum, store) => sum + store.cleanupTombstones(days), 0);
   }

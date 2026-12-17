@@ -717,6 +717,7 @@ export class ProxyRuntime {
       reanalyzeTasks: (arg) => this.ownerTaskAdmin.reanalyzeTasks(arg),
       archiveTasks: (arg) => this.ownerTaskAdmin.archiveTasks(arg),
       purgeTasks: (arg) => this.ownerTaskAdmin.purgeTasks(arg),
+      listTombstones: (arg) => this.ownerTaskAdmin.listTombstones(arg),
       cancelTasks: (arg) => this.ownerTaskAdmin.cancelTasks(arg),
       restoreTask: (arg) => this.ownerTaskAdmin.restoreTask(arg),
       taskSessions: (arg) => this.ownerTaskAdmin.taskSessions(arg),
