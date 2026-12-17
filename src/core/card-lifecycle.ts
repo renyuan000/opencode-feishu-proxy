@@ -22,6 +22,8 @@ export interface CardUpdateResult {
 }
 
 const DEFAULT_CARD_MAX_AGE_MS = 14 * 24 * 3600_000;
+const MIN_UPDATE_INTERVAL_MS = 2_000;
+const lastUpdateAt = new Map<string, number>();
 
 export async function updateCardOrSend(input: CardUpdateInput): Promise<CardUpdateResult> {
   const now = input.now ?? Date.now();
@@ -33,8 +35,18 @@ export async function updateCardOrSend(input: CardUpdateInput): Promise<CardUpda
     now - input.createdAt > maxAgeMs;
 
   if (input.messageId && input.update && !expired) {
+    const last = lastUpdateAt.get(input.messageId) ?? 0;
+    if (now - last < MIN_UPDATE_INTERVAL_MS) {
+      return { messageId: input.messageId, updated: false, fellBack: false, expired: false };
+    }
     try {
       await input.update(input.messageId, input.outbound);
+      lastUpdateAt.set(input.messageId, now);
+      while (lastUpdateAt.size > 500) {
+        const oldest = lastUpdateAt.keys().next().value as string | undefined;
+        if (!oldest) break;
+        lastUpdateAt.delete(oldest);
+      }
       return { messageId: input.messageId, updated: true, fellBack: false, expired: false };
     } catch (error) {
       input.logger.warn("card update failed; sending a new card", {
