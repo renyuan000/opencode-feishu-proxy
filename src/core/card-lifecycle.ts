@@ -21,6 +21,15 @@ export interface CardUpdateResult {
   expired: boolean;
 }
 
+export type CardDeleteKind = "candidate" | "attention" | "filter" | "mention" | "reminder";
+
+export function shouldDeleteCardAfterAction(
+  kind: CardDeleteKind | undefined,
+  deleteAfterAction: readonly string[] | undefined,
+): boolean {
+  return Boolean(kind && deleteAfterAction?.includes(kind));
+}
+
 const DEFAULT_CARD_MAX_AGE_MS = 14 * 24 * 3600_000;
 const MIN_UPDATE_INTERVAL_MS = 2_000;
 const lastUpdateAt = new Map<string, number>();

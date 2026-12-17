@@ -1,4 +1,7 @@
 import { toErrorMessage } from "./util.js";
+export function shouldDeleteCardAfterAction(kind, deleteAfterAction) {
+    return Boolean(kind && deleteAfterAction?.includes(kind));
+}
 const DEFAULT_CARD_MAX_AGE_MS = 14 * 24 * 3600_000;
 const MIN_UPDATE_INTERVAL_MS = 2_000;
 const lastUpdateAt = new Map();

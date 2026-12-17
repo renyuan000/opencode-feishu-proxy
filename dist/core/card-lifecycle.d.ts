@@ -19,4 +19,6 @@ export interface CardUpdateResult {
     fellBack: boolean;
     expired: boolean;
 }
+export type CardDeleteKind = "candidate" | "attention" | "filter" | "mention" | "reminder";
+export declare function shouldDeleteCardAfterAction(kind: CardDeleteKind | undefined, deleteAfterAction: readonly string[] | undefined): boolean;
 export declare function updateCardOrSend(input: CardUpdateInput): Promise<CardUpdateResult>;

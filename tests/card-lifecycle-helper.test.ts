@@ -68,3 +68,10 @@ test("card lifecycle throttles frequent updates per message", async () => {
   assert.equal(fourth.updated, true);
   assert.equal(count, 2);
 });
+
+test("card delete policy checks configured kinds", async () => {
+  const { shouldDeleteCardAfterAction } = await import("../src/core/card-lifecycle.js");
+  assert.equal(shouldDeleteCardAfterAction("candidate", ["candidate", "attention"]), true);
+  assert.equal(shouldDeleteCardAfterAction("filter", ["candidate", "attention"]), false);
+  assert.equal(shouldDeleteCardAfterAction(undefined, ["candidate"]), false);
+});

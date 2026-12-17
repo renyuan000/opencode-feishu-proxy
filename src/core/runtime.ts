@@ -49,7 +49,7 @@ import { ModelHealthStore } from "./model-health.js";
 import { FallbackLlmClient } from "./fallback-llm.js";
 import { CircuitBreakerLlmClient } from "./circuit-breaker-llm.js";
 import { classifyLlmCriticalError, type LlmErrorContext } from "./llm-error.js";
-import { updateCardOrSend } from "./card-lifecycle.js";
+import { shouldDeleteCardAfterAction, updateCardOrSend, type CardDeleteKind } from "./card-lifecycle.js";
 import { selectBurstExtensions, selectLateFollowups, selectMentionContext, mergeBurst } from "./burst.js";
 import { ProjectStore } from "./project-store.js";
 import { ChatContextStore, type ContextMessage } from "./chat-context.js";
@@ -4692,7 +4692,7 @@ export class ProxyRuntime {
 
   private async onAction(action: PlatformAction): Promise<PlatformActionResult> {
     let result: PlatformActionResult;
-    let cardKind: "candidate" | "attention" | "filter" | "mention" | "reminder" | undefined;
+    let cardKind: CardDeleteKind | undefined;
     if (action.action === "candidate_analyze" || action.action === "candidate_skip") {
       result = await this.onCandidateAction(action);
       cardKind = "candidate";
@@ -4750,10 +4750,10 @@ export class ProxyRuntime {
   private applyCardDeletion(
     action: PlatformAction,
     result: PlatformActionResult,
-    kind: "candidate" | "attention" | "filter" | "mention" | "reminder" | undefined,
+    kind: CardDeleteKind | undefined,
   ): PlatformActionResult {
     if (!kind || !result.ok || !action.chatId || !action.messageId) return result;
-    if (!(this.config.cards?.deleteAfterAction ?? []).includes(kind)) return result;
+    if (!shouldDeleteCardAfterAction(kind, this.config.cards?.deleteAfterAction)) return result;
     const messageId = action.messageId;
     this.ignoredCardRecallsMap.set(messageId, Date.now());
     const timer = setTimeout(() => this.ignoredCardRecallsMap.delete(messageId), 60_000);

@@ -16,7 +16,7 @@ import { ModelHealthStore } from "./model-health.js";
 import { FallbackLlmClient } from "./fallback-llm.js";
 import { CircuitBreakerLlmClient } from "./circuit-breaker-llm.js";
 import { classifyLlmCriticalError } from "./llm-error.js";
-import { updateCardOrSend } from "./card-lifecycle.js";
+import { shouldDeleteCardAfterAction, updateCardOrSend } from "./card-lifecycle.js";
 import { selectBurstExtensions, selectLateFollowups, selectMentionContext, mergeBurst } from "./burst.js";
 import { SenderLimiter } from "./sender-limiter.js";
 import { SessionManager } from "./session-manager.js";
@@ -4237,7 +4237,7 @@ export class ProxyRuntime {
     applyCardDeletion(action, result, kind) {
         if (!kind || !result.ok || !action.chatId || !action.messageId)
             return result;
-        if (!(this.config.cards?.deleteAfterAction ?? []).includes(kind))
+        if (!shouldDeleteCardAfterAction(kind, this.config.cards?.deleteAfterAction))
             return result;
         const messageId = action.messageId;
         this.ignoredCardRecallsMap.set(messageId, Date.now());
