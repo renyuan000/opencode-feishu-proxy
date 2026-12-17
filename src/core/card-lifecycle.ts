@@ -12,11 +12,13 @@ export interface CardUpdateInput {
   context?: Record<string, unknown>;
   now?: number;
   maxAgeMs?: number;
+  skipThrottle?: boolean;
 }
 
 export interface CardUpdateResult {
   messageId: string;
   updated: boolean;
+  skipped: boolean;
   fellBack: boolean;
   expired: boolean;
 }
@@ -62,8 +64,8 @@ export async function updateCardOrSend(input: CardUpdateInput): Promise<CardUpda
 
   if (input.messageId && input.update && !expired) {
     const last = lastUpdateAt.get(input.messageId) ?? 0;
-    if (now - last < MIN_UPDATE_INTERVAL_MS) {
-      return { messageId: input.messageId, updated: false, fellBack: false, expired: false };
+    if (!input.skipThrottle && now - last < MIN_UPDATE_INTERVAL_MS) {
+      return { messageId: input.messageId, updated: false, skipped: true, fellBack: false, expired: false };
     }
     try {
       await input.update(input.messageId, input.outbound);
@@ -73,7 +75,7 @@ export async function updateCardOrSend(input: CardUpdateInput): Promise<CardUpda
         if (!oldest) break;
         lastUpdateAt.delete(oldest);
       }
-      return { messageId: input.messageId, updated: true, fellBack: false, expired: false };
+      return { messageId: input.messageId, updated: true, skipped: false, fellBack: false, expired: false };
     } catch (error) {
       input.logger.warn("card update failed; sending a new card", {
         ...(input.context ?? {}),
@@ -90,9 +92,16 @@ export async function updateCardOrSend(input: CardUpdateInput): Promise<CardUpda
   }
 
   const sent = await input.send(input.outbound);
+  lastUpdateAt.set(sent.messageId, now);
+  while (lastUpdateAt.size > 500) {
+    const oldest = lastUpdateAt.keys().next().value as string | undefined;
+    if (!oldest) break;
+    lastUpdateAt.delete(oldest);
+  }
   return {
     messageId: sent.messageId,
     updated: false,
+    skipped: false,
     fellBack: Boolean(input.messageId),
     expired,
   };

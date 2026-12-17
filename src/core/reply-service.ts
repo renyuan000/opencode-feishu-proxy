@@ -465,6 +465,7 @@ export class ReplyService {
       outbound,
       logger: this.options.logger,
       context: { taskId: task.id, phase: "final" },
+      skipThrottle: true,
     });
     if (result.messageId) {
       task.approvalMessageId = result.messageId;

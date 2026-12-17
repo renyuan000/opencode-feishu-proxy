@@ -768,10 +768,17 @@ test("reply approval cards update in place for progress, final, and old-card reu
     assert.equal(adapter.updates.length, 1);
     assert.equal(adapter.updates[0]?.messageId, firstCardId);
     assert.equal(adapter.sent.length, 1);
+    // A later progress stage is throttled for five seconds.
+    const later = mention("m-card-later");
+    anyRuntime.replyService.draft = async () => "今天先放 15%";
+    await anyRuntime.replyService.sendReplyApproval(task, later);
+    assert.equal(adapter.updates.length, 2);
+    assert.equal(adapter.updates[1]?.messageId, firstCardId);
+    assert.equal(adapter.sent.length, 1);
 
-    const updatedCard = (adapter.updates[0]?.message as any).card;
+    const updatedCard = (adapter.updates[1]?.message as any).card;
     assert.equal(updatedCard.header.title.content, "需要你确认：是否代答 · 产品群");
-    assert.equal(updatedCard.view.draft, "今天先放 10%");
+    assert.equal(updatedCard.view.draft, "今天先放 15%");
     assert.equal(updatedCard.view.updated, true);
     await runtime.stop();
   } finally {

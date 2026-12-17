@@ -32,8 +32,8 @@ export async function updateCardOrSend(input) {
         now - input.createdAt > maxAgeMs;
     if (input.messageId && input.update && !expired) {
         const last = lastUpdateAt.get(input.messageId) ?? 0;
-        if (now - last < MIN_UPDATE_INTERVAL_MS) {
-            return { messageId: input.messageId, updated: false, fellBack: false, expired: false };
+        if (!input.skipThrottle && now - last < MIN_UPDATE_INTERVAL_MS) {
+            return { messageId: input.messageId, updated: false, skipped: true, fellBack: false, expired: false };
         }
         try {
             await input.update(input.messageId, input.outbound);
@@ -44,7 +44,7 @@ export async function updateCardOrSend(input) {
                     break;
                 lastUpdateAt.delete(oldest);
             }
-            return { messageId: input.messageId, updated: true, fellBack: false, expired: false };
+            return { messageId: input.messageId, updated: true, skipped: false, fellBack: false, expired: false };
         }
         catch (error) {
             input.logger.warn("card update failed; sending a new card", {
@@ -62,9 +62,17 @@ export async function updateCardOrSend(input) {
         });
     }
     const sent = await input.send(input.outbound);
+    lastUpdateAt.set(sent.messageId, now);
+    while (lastUpdateAt.size > 500) {
+        const oldest = lastUpdateAt.keys().next().value;
+        if (!oldest)
+            break;
+        lastUpdateAt.delete(oldest);
+    }
     return {
         messageId: sent.messageId,
         updated: false,
+        skipped: false,
         fellBack: Boolean(input.messageId),
         expired,
     };

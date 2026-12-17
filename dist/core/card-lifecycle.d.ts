@@ -12,10 +12,12 @@ export interface CardUpdateInput {
     context?: Record<string, unknown>;
     now?: number;
     maxAgeMs?: number;
+    skipThrottle?: boolean;
 }
 export interface CardUpdateResult {
     messageId: string;
     updated: boolean;
+    skipped: boolean;
     fellBack: boolean;
     expired: boolean;
 }
