@@ -316,7 +316,7 @@ Conclusions:
 - 任务分析 late-result / 原 session 继续分析未完成。
 - push / PR / merge 二次审批未实现；执行器不会自动推送。
 - 旧任务（`needs_info/group_scan`）与旧 OpenCode session 缺少自动清理/迁移。
-- 旧筛选失败批次（无 `cardMessageId`）无法通过手动删卡跳过，缺少兼容迁移。
+- 旧筛选失败批次（无 `cardMessageId`）的兼容迁移：基本已 moot（`loadFailedBatches` 超过 1 小时即丢弃，旧批次早已过期）。
 
 ### P1 / 通知与卡片生命周期（大部分已做，剩收尾）
 
@@ -329,8 +329,8 @@ Conclusions:
 - 心跳状态（running / stale-heartbeat / stale）；`doctor --json` / `status --json` / `logs -f`。
 
 剩余：
+- 所有卡片更新调用已统一走 `updateCardOrSend`（reply/runtime 均已接入）。
 - 仍有少量有意保留的纯文本通知（安全告警/claim/报告正文/卡片失败兜底），未强制 CI 断言“业务通知必须用卡片”。
-- 部分 runtime 卡片更新调用仍手写 `updateMessage`，未全部走 `updateCardOrSend`。
 - 尚无 token 级流式卡片（当前只有阶段级）；若做 token 流式，还需 `interactionReplied` 点击保护与 PATCH 限流兜底。
 
 ### P1 / 上下文、文档、运维（仍未完成）
