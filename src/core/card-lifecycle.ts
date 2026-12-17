@@ -48,7 +48,7 @@ export function cardKindForAction(action: string): CardDeleteKind | undefined {
 }
 
 const DEFAULT_CARD_MAX_AGE_MS = 14 * 24 * 3600_000;
-const MIN_UPDATE_INTERVAL_MS = 2_000;
+const MIN_UPDATE_INTERVAL_MS = 5_000;
 const lastUpdateAt = new Map<string, number>();
 
 export async function updateCardOrSend(input: CardUpdateInput): Promise<CardUpdateResult> {

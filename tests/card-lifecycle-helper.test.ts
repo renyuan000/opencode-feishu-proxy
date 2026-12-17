@@ -64,7 +64,7 @@ test("card lifecycle throttles frequent updates per message", async () => {
   // force window expiration without waiting
   const third = await updateCardOrSend({ ...base, now: Date.now() + 10, maxAgeMs: 10 * 24 * 3600_000 });
   assert.equal(third.updated, false);
-  const fourth = await updateCardOrSend({ ...base, now: Date.now() + 3000 });
+  const fourth = await updateCardOrSend({ ...base, now: Date.now() + 6000 });
   assert.equal(fourth.updated, true);
   assert.equal(count, 2);
 });
