@@ -88,12 +88,19 @@ export class IntentService {
         }
         const messageText = toErrorMessage(lastError);
         const fatalProviderError = /没钱|余额|insufficient|quota|forbidden|unauthorized|401|403|provider error/i.test(messageText);
+        const reason = /没钱|余额|insufficient|quota|billing|payment|credit/i.test(messageText)
+            ? "余额不足"
+            : /forbidden|unauthorized|invalid.{0,12}(api.?)?key|authentication|401|403/i.test(messageText)
+                ? "鉴权失败"
+                : /rate.?limit|too many requests|429/i.test(messageText)
+                    ? "被限流"
+                    : "服务异常";
         return {
             action: "chat",
             confidence: 0.2,
             reason: "llm unavailable; no local instruction fallback",
             ...(fatalProviderError
-                ? { error: `模型服务暂时不可用：${messageText}` }
+                ? { error: `模型服务暂时不可用（${reason}），当前消息未自动处理；请检查模型余额/配置后重试。` }
                 : {}),
         };
     }

@@ -25,7 +25,15 @@ export class MeMentionFlow {
         if (classification?.actionability === "task") {
             const instruction = await this.options.intentService.classifyOwnerInstruction(enriched, signal);
             if (instruction.error) {
-                await this.options.safeReply(enriched, instruction.error);
+                this.options.logger.warn("owner mention blocked by model error", {
+                    messageId: message.messageId,
+                    error: instruction.error,
+                });
+                await this.options.sendToApprover([
+                    instruction.error,
+                    `来源群：${enriched.chat.name ?? enriched.chat.id}`,
+                    `消息：${truncate(enriched.text.replace(/\s+/g, " "), 160)}`,
+                ].join("\n"));
                 await this.options.markProcessed(message);
                 for (const followup of burst)
                     await this.options.markProcessed(followup);
