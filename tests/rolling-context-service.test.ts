@@ -59,7 +59,7 @@ test("rolling context retries after cooldown elapses", async () => {
     complete: async () => {
       calls += 1;
       if (calls === 1) throw new Error("rolling context timed out");
-      return { text: '{"summary":"正常摘要","decisions":[],"open_items":[]}' };
+      return { text: '{"summary":"正常摘要","decisions":[],"open_items":[]}', usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, model: "t" };
     },
   };
   const service = new RollingContextService({

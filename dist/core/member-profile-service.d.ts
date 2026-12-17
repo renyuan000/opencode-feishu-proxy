@@ -20,6 +20,7 @@ export declare class MemberProfileService {
     private readonly displayNames;
     private readonly messageAt;
     private readonly refreshing;
+    private readonly failedUntil;
     constructor(options: MemberProfileServiceOptions);
     learnFromArchives(chatId: string): Promise<void>;
     observeMessage(chatId: string, message: {

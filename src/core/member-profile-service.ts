@@ -22,6 +22,7 @@ export class MemberProfileService {
   private readonly displayNames = new Map<string, string>();
   private readonly messageAt = new Map<string, number>();
   private readonly refreshing = new Set<string>();
+  private readonly failedUntil = new Map<string, number>();
 
   constructor(private readonly options: MemberProfileServiceOptions) {}
 
@@ -204,6 +205,7 @@ export class MemberProfileService {
 
   maybeRefresh(chatId: string): void {
     if (this.refreshing.has(chatId)) return;
+    if (Date.now() < (this.failedUntil.get(chatId) ?? 0)) return;
     const messages = this.options.chatContext.recent(`feishu:${chatId}`, 80);
     if (messages.length === 0) return;
     const counts = new Map<string, number>();
@@ -219,8 +221,10 @@ export class MemberProfileService {
     this.refreshing.add(chatId);
     void this.refresh(chatId)
       .catch((error) => {
-        this.options.logger.warn("member profile refresh failed", {
+        this.failedUntil.set(chatId, Date.now() + 300_000);
+        this.options.logger.warn("member profile refresh failed; backing off", {
           chatId,
+          retryAfterSeconds: 300,
           error: toErrorMessage(error),
         });
       })
