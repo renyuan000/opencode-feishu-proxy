@@ -52,6 +52,7 @@ export interface ExecutionServiceOptions {
         ok: boolean;
         messageId?: string;
     }>;
+    onExecutionStage?(task: TaskRecord, stage: string, detail?: string): Promise<void>;
     linkTaskMessage?(chatId: string, messageId: string, taskId: string): Promise<void>;
     startTaskRun?(input: {
         taskId: string;

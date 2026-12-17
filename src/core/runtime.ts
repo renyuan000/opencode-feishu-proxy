@@ -376,6 +376,7 @@ export class ProxyRuntime {
   private readonly messageControllers = new Map<string, AbortController>();
   private readonly ignoredCardRecallsMap = new Map<string, number>();
   private readonly analysisProgressCards = new Map<string, { messageId: string; createdAt: number }>();
+  private readonly executionProgressCards = new Map<string, { messageId: string; createdAt: number }>();
   private readonly mentionDecisions = new Map<string, MentionDecision>();
   private readonly pendingDeleteViews = new Map<string, NotificationView>();
   private mentionDecisionsLoaded = false;
@@ -1084,6 +1085,7 @@ export class ProxyRuntime {
       sendToOwner: (text) => this.sendToOwner(text),
       sendOwnerNotification: (view) => this.sendOwnerNotification(view),
       sendOwnerNotificationResult: (view) => this.sendOwnerNotificationResult(view),
+      onExecutionStage: (task, stage, detail) => this.updateExecutionProgress(task, stage, detail),
       linkTaskMessage: (chatId, messageId, taskId) => this.taskLinks.linkMessage(chatId, messageId, taskId),
       startTaskRun: async (input) => this.taskLinks.startRun(input),
       attachTaskRunSession: async (runId, sessionId, chatId) =>
@@ -1646,6 +1648,63 @@ export class ProxyRuntime {
     }
   }
 
+  private async clearExecutionProgressCard(taskId: string): Promise<void> {
+    const existing = this.executionProgressCards.get(taskId);
+    if (!existing) return;
+    this.executionProgressCards.delete(taskId);
+    if (!this.options.platform.recallMessage) return;
+    const ownerId = this.ownerOpenId();
+    if (!ownerId) return;
+    await this.options.platform.recallMessage(`user:${ownerId}`, existing.messageId).catch((error) => {
+      this.logger.warn("failed to clear execution progress card", {
+        taskId,
+        messageId: existing.messageId,
+        error: toErrorMessage(error),
+      });
+    });
+  }
+
+  private async updateExecutionProgress(task: TaskRecord, stage: string, detail?: string): Promise<void> {
+    const ownerId = this.ownerOpenId();
+    if (!ownerId) return;
+    const group = task.chatName ?? "群";
+    const view: NotificationView = {
+      title: `正在执行 · ${group}`,
+      headerMeta: { right: stage },
+      sections: [
+        {
+          title: task.title,
+          meta: "执行中",
+          detail: [detail, `阶段：${stage}`].filter(Boolean).join("\n"),
+        },
+      ],
+      footer: `任务ID：${task.id}`,
+    };
+    const existing = this.executionProgressCards.get(task.id);
+    const outbound = this.options.platform.renderNotification?.(view);
+    if (!outbound || outbound.kind !== "card") return;
+    const card = await updateCardOrSend({
+      ...(this.options.platform.updateMessage
+        ? { update: (id, message) => this.options.platform.updateMessage!(id, message) }
+        : {}),
+      send: async (message) => {
+        await this.sendLimiter.take();
+        return this.options.platform.send({ kind: "user", userId: ownerId }, message);
+      },
+      ...(existing ? { messageId: existing.messageId, createdAt: existing.createdAt } : {}),
+      createdAt: task.updatedAt,
+      outbound,
+      logger: this.logger,
+      context: { taskId: task.id, phase: `execution:${stage}` },
+    });
+    if (card.messageId && (!existing || card.messageId !== existing.messageId)) {
+      this.executionProgressCards.set(task.id, {
+        messageId: card.messageId,
+        createdAt: existing?.createdAt ?? Date.now(),
+      });
+    }
+  }
+
   private async notifyAutoReply(input: {
     task: TaskRecord;
     message: IncomingMessage;
@@ -1714,6 +1773,9 @@ export class ProxyRuntime {
     const actionTaskId = view.actions?.find((action) => action.taskId)?.taskId;
     if (actionTaskId && this.analysisProgressCards.has(actionTaskId)) {
       await this.clearAnalysisProgressCard(actionTaskId);
+    }
+    if (actionTaskId && this.executionProgressCards.has(actionTaskId)) {
+      await this.clearExecutionProgressCard(actionTaskId);
     }
     const result = await this.notificationService.sendOwnerNotificationResult(view);
     if (result.ok) {

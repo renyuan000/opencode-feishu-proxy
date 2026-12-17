@@ -132,6 +132,7 @@ export class ExecutionService {
                 await writeJsonAtomic(join(workspaceDir, "execution", `${task.id}.json`), execution);
             }
             if (execution.status === "succeeded") {
+                await this.options.onExecutionStage?.(task, "评审执行", "正在进行只读评审");
                 const review = await this.reviewExecution({
                     task,
                     analysis,
@@ -301,6 +302,7 @@ export class ExecutionService {
             }
             await this.finishRun(run, task, passed ? "done" : "failed");
             if (passed) {
+                await this.options.onExecutionStage?.(task, "评审执行", "正在进行只读评审");
                 const review = await this.reviewExecution({
                     task,
                     analysis,
@@ -438,6 +440,7 @@ export class ExecutionService {
             };
             await writeJsonAtomic(join(this.options.stateDirFor?.(task.chatId) ?? this.options.stateDir, "executions", `${task.id}.json`), execution);
             await this.finishRun(run, task, "done");
+            await this.options.onExecutionStage?.(task, "评审执行", "正在进行只读评审");
             const review = await this.reviewExecution({
                 task,
                 analysis,

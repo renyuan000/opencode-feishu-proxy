@@ -266,6 +266,7 @@ export class ProxyRuntime {
     messageControllers = new Map();
     ignoredCardRecallsMap = new Map();
     analysisProgressCards = new Map();
+    executionProgressCards = new Map();
     mentionDecisions = new Map();
     pendingDeleteViews = new Map();
     mentionDecisionsLoaded = false;
@@ -838,6 +839,7 @@ export class ProxyRuntime {
             sendToOwner: (text) => this.sendToOwner(text),
             sendOwnerNotification: (view) => this.sendOwnerNotification(view),
             sendOwnerNotificationResult: (view) => this.sendOwnerNotificationResult(view),
+            onExecutionStage: (task, stage, detail) => this.updateExecutionProgress(task, stage, detail),
             linkTaskMessage: (chatId, messageId, taskId) => this.taskLinks.linkMessage(chatId, messageId, taskId),
             startTaskRun: async (input) => this.taskLinks.startRun(input),
             attachTaskRunSession: async (runId, sessionId, chatId) => this.taskLinks.attachRunSession(chatId, runId, sessionId),
@@ -1346,6 +1348,66 @@ export class ProxyRuntime {
             });
         }
     }
+    async clearExecutionProgressCard(taskId) {
+        const existing = this.executionProgressCards.get(taskId);
+        if (!existing)
+            return;
+        this.executionProgressCards.delete(taskId);
+        if (!this.options.platform.recallMessage)
+            return;
+        const ownerId = this.ownerOpenId();
+        if (!ownerId)
+            return;
+        await this.options.platform.recallMessage(`user:${ownerId}`, existing.messageId).catch((error) => {
+            this.logger.warn("failed to clear execution progress card", {
+                taskId,
+                messageId: existing.messageId,
+                error: toErrorMessage(error),
+            });
+        });
+    }
+    async updateExecutionProgress(task, stage, detail) {
+        const ownerId = this.ownerOpenId();
+        if (!ownerId)
+            return;
+        const group = task.chatName ?? "群";
+        const view = {
+            title: `正在执行 · ${group}`,
+            headerMeta: { right: stage },
+            sections: [
+                {
+                    title: task.title,
+                    meta: "执行中",
+                    detail: [detail, `阶段：${stage}`].filter(Boolean).join("\n"),
+                },
+            ],
+            footer: `任务ID：${task.id}`,
+        };
+        const existing = this.executionProgressCards.get(task.id);
+        const outbound = this.options.platform.renderNotification?.(view);
+        if (!outbound || outbound.kind !== "card")
+            return;
+        const card = await updateCardOrSend({
+            ...(this.options.platform.updateMessage
+                ? { update: (id, message) => this.options.platform.updateMessage(id, message) }
+                : {}),
+            send: async (message) => {
+                await this.sendLimiter.take();
+                return this.options.platform.send({ kind: "user", userId: ownerId }, message);
+            },
+            ...(existing ? { messageId: existing.messageId, createdAt: existing.createdAt } : {}),
+            createdAt: task.updatedAt,
+            outbound,
+            logger: this.logger,
+            context: { taskId: task.id, phase: `execution:${stage}` },
+        });
+        if (card.messageId && (!existing || card.messageId !== existing.messageId)) {
+            this.executionProgressCards.set(task.id, {
+                messageId: card.messageId,
+                createdAt: existing?.createdAt ?? Date.now(),
+            });
+        }
+    }
     async notifyAutoReply(input) {
         const record = input.sentMessageId
             ? this.sentReplies
@@ -1404,6 +1466,9 @@ export class ProxyRuntime {
         const actionTaskId = view.actions?.find((action) => action.taskId)?.taskId;
         if (actionTaskId && this.analysisProgressCards.has(actionTaskId)) {
             await this.clearAnalysisProgressCard(actionTaskId);
+        }
+        if (actionTaskId && this.executionProgressCards.has(actionTaskId)) {
+            await this.clearExecutionProgressCard(actionTaskId);
         }
         const result = await this.notificationService.sendOwnerNotificationResult(view);
         if (result.ok) {

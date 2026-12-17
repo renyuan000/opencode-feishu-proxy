@@ -54,6 +54,7 @@ export interface ExecutionServiceOptions {
   sendToOwner(text: string): Promise<boolean>;
   sendOwnerNotification?(view: NotificationView): Promise<boolean>;
   sendOwnerNotificationResult?(view: NotificationView): Promise<{ ok: boolean; messageId?: string }>;
+  onExecutionStage?(task: TaskRecord, stage: string, detail?: string): Promise<void>;
   linkTaskMessage?(chatId: string, messageId: string, taskId: string): Promise<void>;
   startTaskRun?(input: { taskId: string; chatId: string; role: string; stage: string }): Promise<TaskRun>;
   attachTaskRunSession?(runId: string, sessionId: string, chatId: string): Promise<unknown>;
@@ -226,7 +227,8 @@ export class ExecutionService {
         );
       }
       if (execution.status === "succeeded") {
-        const review = await this.reviewExecution({
+        await this.options.onExecutionStage?.(task, "评审执行", "正在进行只读评审");
+      const review = await this.reviewExecution({
           task,
           analysis,
           directory: execution.worktree,
@@ -441,6 +443,7 @@ export class ExecutionService {
       }
       await this.finishRun(run, task, passed ? "done" : "failed");
       if (passed) {
+        await this.options.onExecutionStage?.(task, "评审执行", "正在进行只读评审");
         const review = await this.reviewExecution({
           task,
           analysis,
@@ -596,6 +599,7 @@ export class ExecutionService {
         execution,
       );
       await this.finishRun(run, task, "done");
+      await this.options.onExecutionStage?.(task, "评审执行", "正在进行只读评审");
       const review = await this.reviewExecution({
         task,
         analysis,
