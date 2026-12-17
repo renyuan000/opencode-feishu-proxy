@@ -1234,6 +1234,7 @@ export declare const AppConfigSchema: z.ZodObject<{
         replyTimeoutMs: z.ZodOptional<z.ZodNumber>;
         scanTimeoutMs: z.ZodDefault<z.ZodNumber>;
         analysisTimeoutMs: z.ZodDefault<z.ZodNumber>;
+        analysisLateResultGraceMs: z.ZodOptional<z.ZodNumber>;
         maxRetries: z.ZodDefault<z.ZodNumber>;
         retryDelayMs: z.ZodDefault<z.ZodNumber>;
     }, "strip", z.ZodTypeAny, {
@@ -1249,6 +1250,7 @@ export declare const AppConfigSchema: z.ZodObject<{
         retryDelayMs: number;
         intentTimeoutMs?: number | undefined;
         replyTimeoutMs?: number | undefined;
+        analysisLateResultGraceMs?: number | undefined;
     }, {
         global?: number | undefined;
         mentionConcurrency?: number | undefined;
@@ -1260,6 +1262,7 @@ export declare const AppConfigSchema: z.ZodObject<{
         replyTimeoutMs?: number | undefined;
         scanTimeoutMs?: number | undefined;
         analysisTimeoutMs?: number | undefined;
+        analysisLateResultGraceMs?: number | undefined;
         maxRetries?: number | undefined;
         retryDelayMs?: number | undefined;
     }>>;
@@ -1601,6 +1604,7 @@ export declare const AppConfigSchema: z.ZodObject<{
         retryDelayMs: number;
         intentTimeoutMs?: number | undefined;
         replyTimeoutMs?: number | undefined;
+        analysisLateResultGraceMs?: number | undefined;
     };
     repos: {
         path: string;
@@ -1992,6 +1996,7 @@ export declare const AppConfigSchema: z.ZodObject<{
         replyTimeoutMs?: number | undefined;
         scanTimeoutMs?: number | undefined;
         analysisTimeoutMs?: number | undefined;
+        analysisLateResultGraceMs?: number | undefined;
         maxRetries?: number | undefined;
         retryDelayMs?: number | undefined;
     } | undefined;

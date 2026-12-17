@@ -24,6 +24,11 @@ export interface SessionInfo {
     parentID?: string;
     timeArchived?: number;
 }
+export interface AssistantMessageResult {
+    state: "none" | "running" | "completed" | "aborted";
+    text?: string;
+    error?: string;
+}
 export interface SessionPromptInput extends SessionCreateInput {
     text: string;
     attachments?: PromptAttachment[];
@@ -79,6 +84,8 @@ export interface OpenCodeBridge {
         modelID: string;
     }, directory?: string): Promise<void>;
     listChildren?(sessionId: string, directory?: string): Promise<SessionInfo[]>;
+    abort?(sessionId: string, directory?: string): Promise<void>;
+    readLastAssistantMessage?(sessionId: string, directory?: string): Promise<AssistantMessageResult>;
 }
 export declare class HttpOpenCodeBridge implements OpenCodeBridge {
     private readonly options;
@@ -119,6 +126,8 @@ export declare class HttpOpenCodeBridge implements OpenCodeBridge {
     archiveSession(sessionId: string, directory?: string): Promise<void>;
     listChildren(sessionId: string, directory?: string): Promise<SessionInfo[]>;
     deleteSession(sessionId: string): Promise<void>;
+    abort(sessionId: string, directory?: string): Promise<void>;
+    readLastAssistantMessage(sessionId: string, directory?: string): Promise<AssistantMessageResult>;
     clearSessionMessages(sessionId: string, directory?: string, keepRecent?: number): Promise<void>;
 }
 export declare class InjectedOpenCodeBridge implements OpenCodeBridge {
@@ -151,6 +160,8 @@ export declare class InjectedOpenCodeBridge implements OpenCodeBridge {
     archiveSession(sessionId: string, directory?: string): Promise<void>;
     listChildren(sessionId: string, directory?: string): Promise<SessionInfo[]>;
     deleteSession(sessionId: string): Promise<void>;
+    abort(sessionId: string, directory?: string): Promise<void>;
+    readLastAssistantMessage(sessionId: string, directory?: string): Promise<AssistantMessageResult>;
     clearSessionMessages(sessionId: string, directory?: string, keepRecent?: number): Promise<void>;
 }
 export interface ExecutorOptions {

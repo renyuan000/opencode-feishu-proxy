@@ -23,6 +23,12 @@ export interface SessionInfo {
   timeArchived?: number;
 }
 
+export interface AssistantMessageResult {
+  state: "none" | "running" | "completed" | "aborted";
+  text?: string;
+  error?: string;
+}
+
 export interface SessionPromptInput extends SessionCreateInput {
   text: string;
   attachments?: PromptAttachment[];
@@ -66,6 +72,8 @@ export interface OpenCodeBridge {
   archiveSession?(sessionId: string, directory?: string): Promise<void>;
   summarizeSession?(sessionId: string, model?: { providerID: string; modelID: string }, directory?: string): Promise<void>;
   listChildren?(sessionId: string, directory?: string): Promise<SessionInfo[]>;
+  abort?(sessionId: string, directory?: string): Promise<void>;
+  readLastAssistantMessage?(sessionId: string, directory?: string): Promise<AssistantMessageResult>;
 }
 
 function providerError(data: unknown): Error | undefined {
@@ -78,6 +86,55 @@ function providerError(data: unknown): Error | undefined {
     (typeof error.data?.responseBody === "string" && error.data.responseBody) ||
     "OpenCode provider error";
   return new Error(`OpenCode provider error: ${message}`);
+}
+
+interface SessionMessageItem {
+  info?: {
+    role?: string;
+    time?: { completed?: number };
+    error?: unknown;
+  };
+  parts?: Array<{ type?: string; text?: string }>;
+}
+
+function lastAssistantMessageResult(messages: unknown): AssistantMessageResult {
+  const list = Array.isArray(messages)
+    ? messages
+    : Array.isArray((messages as { data?: unknown } | undefined)?.data)
+      ? ((messages as { data: unknown[] }).data as unknown[])
+      : [];
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const item = (list[i] ?? {}) as SessionMessageItem;
+    const info = item.info;
+    if (!info || info.role !== "assistant") continue;
+    const text = (item.parts ?? [])
+      .filter((part) => part?.type === "text")
+      .map((part) => part?.text ?? "")
+      .join("\n")
+      .trim();
+    if (info.error) {
+      return { state: "aborted", error: formatError(info.error) };
+    }
+    if (typeof info.time?.completed === "number") {
+      return text ? { state: "completed", text } : { state: "completed" };
+    }
+    return { state: "running" };
+  }
+  return { state: "none" };
+}
+
+async function readLastAssistantMessage(
+  client: OpencodeClient,
+  sessionId: string,
+  directory?: string,
+): Promise<AssistantMessageResult> {
+  const result = await client.session.messages({
+    sessionID: sessionId,
+    ...(directory ? { directory } : {}),
+    limit: 10,
+  });
+  if (result.error) throw new Error(`list messages failed: ${formatError(result.error)}`);
+  return lastAssistantMessageResult(result.data);
 }
 
 export class HttpOpenCodeBridge implements OpenCodeBridge {
@@ -319,6 +376,21 @@ export class HttpOpenCodeBridge implements OpenCodeBridge {
     }
   }
 
+  async abort(sessionId: string, directory?: string): Promise<void> {
+    const result = await this.client.session.abort({
+      sessionID: sessionId,
+      ...(directory ? { directory } : {}),
+    });
+    if (result.error) throw new Error(`abort session failed: ${formatError(result.error)}`);
+  }
+
+  async readLastAssistantMessage(
+    sessionId: string,
+    directory?: string,
+  ): Promise<AssistantMessageResult> {
+    return readLastAssistantMessage(this.client, sessionId, directory);
+  }
+
   async clearSessionMessages(
     sessionId: string,
     directory?: string,
@@ -527,6 +599,21 @@ export class InjectedOpenCodeBridge implements OpenCodeBridge {
         error: toErrorMessage(error),
       });
     }
+  }
+
+  async abort(sessionId: string, directory?: string): Promise<void> {
+    const result = await this.client.session.abort({
+      sessionID: sessionId,
+      ...(directory ? { directory } : {}),
+    });
+    if (result.error) throw new Error(`abort session failed: ${formatError(result.error)}`);
+  }
+
+  async readLastAssistantMessage(
+    sessionId: string,
+    directory?: string,
+  ): Promise<AssistantMessageResult> {
+    return readLastAssistantMessage(this.client, sessionId, directory);
   }
 
   async clearSessionMessages(

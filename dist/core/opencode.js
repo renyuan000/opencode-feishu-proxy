@@ -12,6 +12,42 @@ function providerError(data) {
         "OpenCode provider error";
     return new Error(`OpenCode provider error: ${message}`);
 }
+function lastAssistantMessageResult(messages) {
+    const list = Array.isArray(messages)
+        ? messages
+        : Array.isArray(messages?.data)
+            ? messages.data
+            : [];
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+        const item = (list[i] ?? {});
+        const info = item.info;
+        if (!info || info.role !== "assistant")
+            continue;
+        const text = (item.parts ?? [])
+            .filter((part) => part?.type === "text")
+            .map((part) => part?.text ?? "")
+            .join("\n")
+            .trim();
+        if (info.error) {
+            return { state: "aborted", error: formatError(info.error) };
+        }
+        if (typeof info.time?.completed === "number") {
+            return text ? { state: "completed", text } : { state: "completed" };
+        }
+        return { state: "running" };
+    }
+    return { state: "none" };
+}
+async function readLastAssistantMessage(client, sessionId, directory) {
+    const result = await client.session.messages({
+        sessionID: sessionId,
+        ...(directory ? { directory } : {}),
+        limit: 10,
+    });
+    if (result.error)
+        throw new Error(`list messages failed: ${formatError(result.error)}`);
+    return lastAssistantMessageResult(result.data);
+}
 export class HttpOpenCodeBridge {
     options;
     logger;
@@ -233,6 +269,17 @@ export class HttpOpenCodeBridge {
             });
         }
     }
+    async abort(sessionId, directory) {
+        const result = await this.client.session.abort({
+            sessionID: sessionId,
+            ...(directory ? { directory } : {}),
+        });
+        if (result.error)
+            throw new Error(`abort session failed: ${formatError(result.error)}`);
+    }
+    async readLastAssistantMessage(sessionId, directory) {
+        return readLastAssistantMessage(this.client, sessionId, directory);
+    }
     async clearSessionMessages(sessionId, directory, keepRecent = 0) {
         const sessionClient = this.client.session;
         for (let attempt = 1; attempt <= 5; attempt += 1) {
@@ -433,6 +480,17 @@ export class InjectedOpenCodeBridge {
                 error: toErrorMessage(error),
             });
         }
+    }
+    async abort(sessionId, directory) {
+        const result = await this.client.session.abort({
+            sessionID: sessionId,
+            ...(directory ? { directory } : {}),
+        });
+        if (result.error)
+            throw new Error(`abort session failed: ${formatError(result.error)}`);
+    }
+    async readLastAssistantMessage(sessionId, directory) {
+        return readLastAssistantMessage(this.client, sessionId, directory);
     }
     async clearSessionMessages(sessionId, directory, keepRecent = 0) {
         const sessionClient = this.client.session;

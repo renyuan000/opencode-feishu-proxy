@@ -33,96 +33,72 @@ export class TaskService {
             : undefined;
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(new Error("analysis timed out")), this.options.config.concurrency.analysisTimeoutMs);
+        let analysisSessionId;
         let analysis;
         let verification;
         try {
             await this.options.onAnalysisStage?.(task, "读取上下文", "正在整理原消息、群上下文和文件");
-            analysis = await this.buildAnalysis(task, controller.signal, run
-                ? async (sessionId) => {
+            analysis = await this.buildAnalysis(task, controller.signal, async (sessionId) => {
+                analysisSessionId = sessionId;
+                if (run)
                     await this.options.attachTaskRunSession?.(run.id, sessionId, task.chatId);
-                }
-                : undefined);
+            });
             await this.options.onAnalysisStage?.(task, "核实分析", "正在检查分析结果与证据");
             verification = await this.verifyAnalysis(task, analysis, controller.signal);
-            analysis.verification = verification;
-            const isReport = task.deliverable === "report" ||
-                analysis.deliverable === "report" ||
-                Boolean(analysis.report?.trim()) ||
-                this.isReportTask(task);
-            if (isReport) {
-                analysis.needsInfo = false;
-            }
-            else if (verification.drift === "major") {
-                analysis.needsInfo = true;
-                analysis.openQuestions = [
-                    ...new Set([...analysis.openQuestions, ...verification.reasons]),
-                ];
-            }
-            if (!isReport && (task.actionability ?? "task") === "task") {
-                const missing = [];
-                if (analysis.scope.length === 0)
-                    missing.push("缺少任务范围");
-                if (analysis.plan.length === 0)
-                    missing.push("缺少执行计划");
-                if (!analysis.files?.length)
-                    missing.push("缺少计划文件");
-                if (analysis.acceptanceCriteria.length === 0)
-                    missing.push("缺少验收标准");
-                if (missing.length > 0) {
-                    analysis.needsInfo = true;
-                    analysis.openQuestions = [
-                        ...new Set([...analysis.openQuestions, ...missing]),
-                    ];
-                }
-            }
         }
         catch (error) {
-            const critical = classifyLlmCriticalError(error);
-            const retryCount = (task.analysisRetryCount ?? 0) + 1;
-            task.state = critical && retryCount <= 4 ? "failed" : "needs_info";
-            if (critical && retryCount <= 4) {
-                task.analysisRetryCount = retryCount;
-                task.analysisRetryAt = Date.now() + [30_000, 60_000, 120_000, 300_000][retryCount - 1];
-                task.analysisLastError = toErrorMessage(error);
+            const timedOut = controller.signal.aborted;
+            if (timedOut && analysisSessionId) {
+                const directory = await this.analysisDirectory(task).catch(() => undefined);
+                if (directory) {
+                    const harvested = await this.harvestLateAnalysis(task, analysisSessionId, directory);
+                    if (harvested) {
+                        analysis = harvested;
+                        verification = await this.verifyAnalysis(task, analysis, controller.signal);
+                    }
+                }
             }
-            task.updatedAt = Date.now();
-            await this.options.tasks.save(task);
-            await this.options.audit.append({
-                actor: { system: true },
-                action: "analysis_failed",
-                taskId: task.id,
-                details: { error: toErrorMessage(error) },
-            });
-            await this.options.publishTaskEvent?.({
-                chatId: task.chatId,
-                taskId: task.id,
-                type: "analysis.failed",
-                payload: { error: toErrorMessage(error) },
-            });
-            await this.notifyTaskAction({
-                title: "任务分析失败",
-                task,
-                detail: [
-                    `原因：${toErrorMessage(error)}`,
-                    ...(critical && retryCount <= 4
-                        ? [`已安排自动重试（${retryCount}/4）；下次尝试：${new Date(task.analysisRetryAt ?? Date.now()).toLocaleString()}`]
-                        : []),
-                ].join("\n"),
-                footer: "可直接重新分析或归档；不会删除任务和审计。",
-                actions: [
-                    { label: "重新分析", action: "task_reanalyze", taskId: task.id },
-                    { label: "归档/不再提醒", action: "task_archive", taskId: task.id },
-                ],
-            });
-            if (run)
-                await this.options.finishTaskRun?.(run.id, task.chatId, "failed");
-            return;
+            if (!analysis) {
+                await this.failAnalysis(task, run, error, timedOut, analysisSessionId);
+                return;
+            }
         }
         finally {
             clearTimeout(timer);
             clearTimeout(longTimer);
             if (heartbeat)
                 clearInterval(heartbeat);
+        }
+        analysis.verification = verification;
+        const isReport = task.deliverable === "report" ||
+            analysis.deliverable === "report" ||
+            Boolean(analysis.report?.trim()) ||
+            this.isReportTask(task);
+        if (isReport) {
+            analysis.needsInfo = false;
+        }
+        else if (verification?.drift === "major") {
+            analysis.needsInfo = true;
+            analysis.openQuestions = [
+                ...new Set([...analysis.openQuestions, ...(verification?.reasons ?? [])]),
+            ];
+        }
+        if (!isReport && (task.actionability ?? "task") === "task") {
+            const missing = [];
+            if (analysis.scope.length === 0)
+                missing.push("缺少任务范围");
+            if (analysis.plan.length === 0)
+                missing.push("缺少执行计划");
+            if (!analysis.files?.length)
+                missing.push("缺少计划文件");
+            if (analysis.acceptanceCriteria.length === 0)
+                missing.push("缺少验收标准");
+            if (missing.length > 0) {
+                analysis.needsInfo = true;
+                analysis.openQuestions = [
+                    ...new Set([...analysis.openQuestions, ...missing]),
+                ];
+            }
         }
         const pendingAt = (await this.options.tasks.get(task.id))?.analysisPendingAt;
         if (pendingAt)
@@ -821,6 +797,105 @@ ${truncate(this.formatReport(analysis), 3800)}`);
             return repo.path;
         const project = await this.options.resolveProject(task.chatId);
         return project.worktree;
+    }
+    async analysisFallbackRepo(task) {
+        const workspaceConfig = this.options.config.platforms.feishu.groups.find((group) => group.chatId === task.chatId)?.workspace;
+        if (workspaceConfig) {
+            const project = await this.options.resolveProject(task.chatId);
+            return project.workspaceProjects?.[0]?.name ?? "workspace";
+        }
+        const repo = this.options.config.repos[0];
+        if (repo)
+            return repo.id;
+        const project = await this.options.resolveProject(task.chatId);
+        return project.workspaceProjects?.[0]?.name ?? "workspace";
+    }
+    async harvestLateAnalysis(task, sessionId, directory) {
+        const graceMs = this.options.config.concurrency.analysisLateResultGraceMs ?? 45_000;
+        if (graceMs <= 0)
+            return undefined;
+        const deadline = Date.now() + graceMs;
+        while (Date.now() < deadline) {
+            let result;
+            try {
+                result = await this.options.sessionManager.readLastAssistantMessage(sessionId, directory);
+            }
+            catch (error) {
+                this.options.logger.warn("analysis late-result read failed", {
+                    taskId: task.id,
+                    error: toErrorMessage(error),
+                });
+            }
+            if (result?.state === "completed" && result.text) {
+                this.options.logger.info("analysis late-result harvested", { taskId: task.id, sessionId });
+                const fallbackRepo = await this.analysisFallbackRepo(task);
+                return parseAnalysis(result.text, task, fallbackRepo);
+            }
+            if (result?.state === "aborted")
+                return undefined;
+            await sleep(5_000);
+        }
+        return undefined;
+    }
+    async failAnalysis(task, run, error, timedOut, sessionId) {
+        if (timedOut && sessionId) {
+            const directory = await this.analysisDirectory(task).catch(() => undefined);
+            if (directory) {
+                await this.options.sessionManager
+                    .abortSession(sessionId, directory)
+                    .catch(() => undefined);
+                await this.options.sessionManager
+                    .clearSessionMessages(sessionId, directory, 0)
+                    .catch(() => undefined);
+            }
+        }
+        const critical = classifyLlmCriticalError(error);
+        const retryCount = (task.analysisRetryCount ?? 0) + 1;
+        task.state = critical && retryCount <= 4 ? "failed" : "needs_info";
+        if (critical && retryCount <= 4) {
+            task.analysisRetryCount = retryCount;
+            task.analysisRetryAt = Date.now() + [30_000, 60_000, 120_000, 300_000][retryCount - 1];
+            task.analysisLastError = toErrorMessage(error);
+        }
+        task.updatedAt = Date.now();
+        await this.options.tasks.save(task);
+        await this.options.audit.append({
+            actor: { system: true },
+            action: "analysis_failed",
+            taskId: task.id,
+            details: { error: toErrorMessage(error), timedOut },
+        });
+        await this.options.publishTaskEvent?.({
+            chatId: task.chatId,
+            taskId: task.id,
+            type: "analysis.failed",
+            payload: { error: toErrorMessage(error), timedOut },
+        });
+        const timeoutSeconds = Math.round(this.options.config.concurrency.analysisTimeoutMs / 1000);
+        await this.notifyTaskAction({
+            title: timedOut ? "任务分析超时" : "任务分析失败",
+            task,
+            detail: timedOut
+                ? [
+                    `分析耗时超过 ${timeoutSeconds} 秒，已停止后台任务并回收会话。`,
+                    ...(critical && retryCount <= 4
+                        ? [`已安排自动重试（${retryCount}/4）；下次尝试：${new Date(task.analysisRetryAt ?? Date.now()).toLocaleString()}`]
+                        : []),
+                ].join("\n")
+                : [
+                    `原因：${toErrorMessage(error)}`,
+                    ...(critical && retryCount <= 4
+                        ? [`已安排自动重试（${retryCount}/4）；下次尝试：${new Date(task.analysisRetryAt ?? Date.now()).toLocaleString()}`]
+                        : []),
+                ].join("\n"),
+            footer: "可直接重新分析或归档；不会删除任务和审计。",
+            actions: [
+                { label: "重新分析", action: "task_reanalyze", taskId: task.id },
+                { label: "归档/不再提醒", action: "task_archive", taskId: task.id },
+            ],
+        });
+        if (run)
+            await this.options.finishTaskRun?.(run.id, task.chatId, "failed");
     }
     missingProjectAnalysis(task) {
         return {

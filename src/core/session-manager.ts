@@ -1,6 +1,6 @@
 import type { AppConfig } from "./config.js";
 import type { Logger } from "./logger.js";
-import type { OpenCodeBridge, PromptAttachment, SessionInfo } from "./opencode.js";
+import type { AssistantMessageResult, OpenCodeBridge, PromptAttachment, SessionInfo } from "./opencode.js";
 import type { SessionRecord, SessionStore } from "./session-store.js";
 import { Semaphore } from "./rate-limit.js";
 import { toErrorMessage } from "./util.js";
@@ -704,6 +704,26 @@ export class SessionManager {
       return await current;
     } finally {
       if (this.workerLocks.get(key) === tail) this.workerLocks.delete(key);
+    }
+  }
+
+  async abortSession(sessionId: string, directory?: string): Promise<void> {
+    if (this.options.bridge.abort) {
+      await this.options.bridge.abort(sessionId, directory);
+    }
+  }
+
+  async readLastAssistantMessage(
+    sessionId: string,
+    directory?: string,
+  ): Promise<AssistantMessageResult | undefined> {
+    if (!this.options.bridge.readLastAssistantMessage) return undefined;
+    return this.options.bridge.readLastAssistantMessage(sessionId, directory);
+  }
+
+  async clearSessionMessages(sessionId: string, directory?: string, keepRecent = 0): Promise<void> {
+    if (this.options.bridge.clearSessionMessages) {
+      await this.options.bridge.clearSessionMessages(sessionId, directory, keepRecent);
     }
   }
 

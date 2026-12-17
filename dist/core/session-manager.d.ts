@@ -1,6 +1,6 @@
 import type { AppConfig } from "./config.js";
 import type { Logger } from "./logger.js";
-import type { OpenCodeBridge, PromptAttachment } from "./opencode.js";
+import type { AssistantMessageResult, OpenCodeBridge, PromptAttachment } from "./opencode.js";
 import type { SessionStore } from "./session-store.js";
 export interface SessionPermission {
     permission: string;
@@ -99,6 +99,9 @@ export declare class SessionManager {
     createWorkerSession(input: WorkerInput): Promise<string>;
     private maybeCompactSession;
     runWorker(input: WorkerInput, promptText: WorkerPrompt, signal?: AbortSignal, attachments?: PromptAttachment[]): Promise<string>;
+    abortSession(sessionId: string, directory?: string): Promise<void>;
+    readLastAssistantMessage(sessionId: string, directory?: string): Promise<AssistantMessageResult | undefined>;
+    clearSessionMessages(sessionId: string, directory?: string, keepRecent?: number): Promise<void>;
     runEphemeral(input: WorkerInput, promptText: string, signal?: AbortSignal, attachments?: PromptAttachment[]): Promise<string>;
     createChildSession(input: ChildInput): Promise<{
         sessionId: string;

@@ -257,3 +257,139 @@ test("task action notices include reanalyze and archive buttons", async () => {
     "task_delete_request",
   ]);
 });
+
+function abortAfterAbort(): (
+  task: TaskRecord,
+  signal: AbortSignal,
+  onSession: (id: string) => void,
+) => Promise<void> {
+  return async (_task, signal, onSession) => {
+    await onSession("session-1");
+    await new Promise<never>((_resolve, reject) => {
+      signal.addEventListener("abort", () =>
+        reject(signal.reason ?? new Error("aborted")),
+      );
+    });
+  };
+}
+
+test("analysis timeout harvests a late result instead of failing", async () => {
+  const saved = new Map<string, TaskRecord>();
+  let approved = 0;
+  const service = new TaskService({
+    config: {
+      policy: { autoAnalyzeTasks: false },
+      filter: { profile: { keywords: [] } },
+      memory: { enabled: false, extract: false },
+      platforms: { feishu: { groups: [] } },
+      repos: [],
+      concurrency: { analysisTimeoutMs: 20, analysisLateResultGraceMs: 1000 },
+    } as unknown as AppConfig,
+    stateDir: "/tmp",
+    tasks: {
+      get: async (taskId: string) => saved.get(taskId),
+      list: async () => [...saved.values()],
+      save: async (task: TaskRecord) => {
+        saved.set(task.id, task);
+      },
+    } as any,
+    audit: { append: async () => undefined } as any,
+    contextService: {} as any,
+    sessionManager: {
+      readLastAssistantMessage: async () => ({
+        state: "completed",
+        text: JSON.stringify({
+          goal: "g",
+          scope: ["s"],
+          files: ["a.ts"],
+          plan: [{ step: "do it" }],
+          acceptance_criteria: ["ok"],
+          needs_info: false,
+        }),
+      }),
+    } as any,
+    logger: { warn() {}, info() {}, error() {}, child() { return this; } } as any,
+    readOnlyPermission: [],
+    resolveProject: async () => ({ worktree: "/tmp", resolved: true }),
+    projectId: () => undefined,
+    memory: { upsert: () => {}, flush: async () => {} } as any,
+    startAnalysis: () => {},
+    sendToApprover: async () => true,
+    sendApproval: async () => {
+      approved += 1;
+    },
+  } as any);
+
+  const task: TaskRecord = { ...candidateTaskForRerun(), state: "analyzing" };
+  saved.set(task.id, task);
+  (service as any).buildAnalysis = abortAfterAbort();
+  (service as any).verifyAnalysis = async () => ({
+    drift: "none",
+    reasons: [],
+    unverifiedIdentifiers: [],
+    checked: [],
+  });
+
+  await service.analyzeTask(task);
+  assert.equal(approved, 1);
+  assert.equal(saved.get(task.id)?.state, "awaiting_approval");
+});
+
+test("analysis timeout without a late result aborts and clears the session", async () => {
+  const saved = new Map<string, TaskRecord>();
+  let view: NotificationView | undefined;
+  const aborted: string[] = [];
+  const cleared: string[] = [];
+  const service = new TaskService({
+    config: {
+      policy: { autoAnalyzeTasks: false },
+      filter: { profile: { keywords: [] } },
+      memory: { enabled: false, extract: false },
+      platforms: { feishu: { groups: [] } },
+      repos: [],
+      concurrency: { analysisTimeoutMs: 20, analysisLateResultGraceMs: 0 },
+    } as unknown as AppConfig,
+    stateDir: "/tmp",
+    tasks: {
+      get: async (taskId: string) => saved.get(taskId),
+      list: async () => [...saved.values()],
+      save: async (task: TaskRecord) => {
+        saved.set(task.id, task);
+      },
+    } as any,
+    audit: { append: async () => undefined } as any,
+    contextService: {} as any,
+    sessionManager: {
+      readLastAssistantMessage: async () => ({ state: "running" }),
+      abortSession: async (id: string) => {
+        aborted.push(id);
+      },
+      clearSessionMessages: async (id: string) => {
+        cleared.push(id);
+      },
+    } as any,
+    logger: { warn() {}, info() {}, error() {}, child() { return this; } } as any,
+    readOnlyPermission: [],
+    resolveProject: async () => ({ worktree: "/tmp", resolved: true }),
+    projectId: () => undefined,
+    memory: { upsert: () => {}, flush: async () => {} } as any,
+    startAnalysis: () => {},
+    sendToApprover: async () => true,
+    sendOwnerNotification: async (input: NotificationView) => {
+      view = input;
+      return true;
+    },
+    sendApproval: async () => {},
+  } as any);
+
+  const task: TaskRecord = { ...candidateTaskForRerun(), state: "analyzing" };
+  saved.set(task.id, task);
+  (service as any).buildAnalysis = abortAfterAbort();
+
+  await service.analyzeTask(task);
+  assert.deepEqual(aborted, ["session-1"]);
+  assert.deepEqual(cleared, ["session-1"]);
+  assert.equal(saved.get(task.id)?.state, "needs_info");
+  assert.ok(view);
+  assert.equal(view.title, "任务分析超时 · 群");
+});

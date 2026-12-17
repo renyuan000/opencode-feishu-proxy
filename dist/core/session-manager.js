@@ -545,6 +545,21 @@ export class SessionManager {
                 this.workerLocks.delete(key);
         }
     }
+    async abortSession(sessionId, directory) {
+        if (this.options.bridge.abort) {
+            await this.options.bridge.abort(sessionId, directory);
+        }
+    }
+    async readLastAssistantMessage(sessionId, directory) {
+        if (!this.options.bridge.readLastAssistantMessage)
+            return undefined;
+        return this.options.bridge.readLastAssistantMessage(sessionId, directory);
+    }
+    async clearSessionMessages(sessionId, directory, keepRecent = 0) {
+        if (this.options.bridge.clearSessionMessages) {
+            await this.options.bridge.clearSessionMessages(sessionId, directory, keepRecent);
+        }
+    }
     async runEphemeral(input, promptText, signal, attachments) {
         const releaseSlot = await this.visionSlots.acquire(signal);
         let sessionId;

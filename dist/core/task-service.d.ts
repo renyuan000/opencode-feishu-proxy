@@ -93,5 +93,8 @@ export declare class TaskService {
     private buildAnalysisInWorktree;
     private verifyAnalysis;
     private analysisDirectory;
+    private analysisFallbackRepo;
+    private harvestLateAnalysis;
+    private failAnalysis;
     private missingProjectAnalysis;
 }
