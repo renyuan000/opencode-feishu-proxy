@@ -1,6 +1,6 @@
 import type { AppConfig } from "./config.js";
 import type { Logger } from "./logger.js";
-import type { AssistantMessageResult, OpenCodeBridge, PromptAttachment, SessionInfo } from "./opencode.js";
+import type { AssistantMessageResult, OpenCodeBridge, PromptAttachment, PromptUsage, SessionInfo, SessionPromptInput } from "./opencode.js";
 import type { SessionRecord, SessionStore } from "./session-store.js";
 import { Semaphore } from "./rate-limit.js";
 import { toErrorMessage } from "./util.js";
@@ -75,6 +75,13 @@ export interface SessionManagerOptions {
     sessionId: string;
   }): void | Promise<void>;
   beforeCompact?(sessionId: string, directory: string): Promise<void>;
+  canSpendTokens?(): boolean;
+  onTokenUsage?(input: {
+    role: string;
+    chatId?: string;
+    taskId?: string;
+    usage: PromptUsage;
+  }): void;
 }
 
 export class SessionManager {
@@ -89,6 +96,27 @@ export class SessionManager {
   constructor(private readonly options: SessionManagerOptions) {
     this.childSlots = new Semaphore(options.config.subagents.maxChildrenGlobal);
     this.visionSlots = new Semaphore(Math.min(2, options.config.subagents.maxChildrenGlobal));
+  }
+
+  async prompt(
+    sessionId: string,
+    input: SessionPromptInput,
+    meta: { role: string; chatId?: string; taskId?: string } = { role: "session" },
+  ): Promise<string> {
+    if (this.options.canSpendTokens && !this.options.canSpendTokens()) {
+      throw new Error("今日 token 预算已用完（budget.maxTokensPerDay），已停止新的模型调用。");
+    }
+    if (this.options.bridge.promptWithUsage) {
+      const result = await this.options.bridge.promptWithUsage(sessionId, input);
+      this.options.onTokenUsage?.({
+        role: meta.role,
+        ...(meta.chatId ? { chatId: meta.chatId } : {}),
+        ...(meta.taskId ? { taskId: meta.taskId } : {}),
+        usage: result.usage,
+      });
+      return result.text;
+    }
+    return this.options.bridge.prompt(sessionId, input);
   }
 
   private async probeSession(
@@ -688,13 +716,17 @@ export class SessionManager {
           ? await promptText({ hydrate: true, sessionId })
           : promptText;
         try {
-          return await this.options.bridge.prompt(sessionId, {
-            directory: input.directory,
-            title: input.title,
-            text,
-            ...(attachments ? { attachments } : {}),
-            ...(signal ? { signal } : {}),
-          });
+          return await this.prompt(
+            sessionId,
+            {
+              directory: input.directory,
+              title: input.title,
+              text,
+              ...(attachments ? { attachments } : {}),
+              ...(signal ? { signal } : {}),
+            },
+            { role: input.role, chatId: input.chatId, ...(input.taskId ? { taskId: input.taskId } : {}) },
+          );
         } catch (error) {
           if (signal?.aborted) await this.abortOnPromptFailure(sessionId, input.directory);
           throw error;
@@ -741,13 +773,17 @@ export class SessionManager {
       });
       let result: string;
       try {
-        result = await this.options.bridge.prompt(sessionId, {
-          directory: input.directory,
-          title: input.title,
-          text,
-          ...(attachments ? { attachments } : {}),
-          ...(signal ? { signal } : {}),
-        });
+        result = await this.prompt(
+          sessionId,
+          {
+            directory: input.directory,
+            title: input.title,
+            text,
+            ...(attachments ? { attachments } : {}),
+            ...(signal ? { signal } : {}),
+          },
+          { role: input.role, chatId: input.chatId, ...(input.taskId ? { taskId: input.taskId } : {}) },
+        );
       } catch (error) {
         const message = toErrorMessage(error);
         const aborted =
@@ -883,13 +919,17 @@ export class SessionManager {
         ...(input.model ? { model: input.model } : {}),
       });
       try {
-        return await this.options.bridge.prompt(sessionId, {
-          directory: input.directory,
-          title: input.title,
-          text: promptText,
-          ...(attachments ? { attachments } : {}),
-          ...(signal ? { signal } : {}),
-        });
+        return await this.prompt(
+          sessionId,
+          {
+            directory: input.directory,
+            title: input.title,
+            text: promptText,
+            ...(attachments ? { attachments } : {}),
+            ...(signal ? { signal } : {}),
+          },
+          { role: input.role, chatId: input.chatId, ...(input.taskId ? { taskId: input.taskId } : {}) },
+        );
       } catch (error) {
         if (signal?.aborted) await this.abortOnPromptFailure(sessionId, input.directory);
         throw error;

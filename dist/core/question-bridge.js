@@ -126,6 +126,7 @@ export class QuestionBridge {
     options;
     states = new Map();
     timers = new Map();
+    submitting = new Set();
     abort;
     started = false;
     constructor(options) {
@@ -180,10 +181,17 @@ export class QuestionBridge {
             await this.apiReject(state);
         }
         catch (error) {
-            this.options.logger.warn("question auto-reject failed", {
+            this.options.logger.warn("question auto-reject failed; keeping pending for retry", {
                 requestId,
                 error: toErrorMessage(error),
             });
+            const retry = setTimeout(() => {
+                this.timers.delete(requestId);
+                void this.expireQuestion(requestId);
+            }, 60_000);
+            retry.unref?.();
+            this.timers.set(requestId, retry);
+            return;
         }
         state.resolved = "rejected";
         state.answers = [];
@@ -202,6 +210,11 @@ export class QuestionBridge {
     }
     pendingCount() {
         return [...this.states.values()].filter((state) => !state.resolved).length;
+    }
+    pendingSessionIds() {
+        return new Set([...this.states.values()]
+            .filter((state) => !state.resolved && state.sessionId)
+            .map((state) => state.sessionId));
     }
     view(requestId) {
         const state = this.states.get(requestId);
@@ -281,33 +294,51 @@ export class QuestionBridge {
         if (states.length === 0)
             return { handled: false };
         if (states.length > 1) {
-            return {
-                handled: true,
-                message: `当前有 ${states.length} 个待回答问题，请先点击卡片按钮，或一次只处理一个（${states
-                    .map((state) => state.requestId)
-                    .join("、")}）。`,
-            };
+            return { handled: false };
         }
         const state = states[0];
         const answers = parseQuestionText(text, state.questions);
         if (!answers)
             return { handled: false };
+        const strong = parseQuestionText(text, state.questions.map((q) => ({ ...q, custom: false })));
+        if (!strong) {
+            const value = text.trim();
+            const hasCustom = state.questions.some((q) => q.custom);
+            if (!hasCustom)
+                return { handled: false };
+            if (!value || value.length > 60)
+                return { handled: false };
+            if (/https?:\/\//i.test(value))
+                return { handled: false };
+            if (/^(?:请|帮我|麻烦|总结|查一下|看看|分析|搜索|打开|找一下|改一下|怎么|什么|为什么)/.test(value)) {
+                return { handled: false };
+            }
+        }
         const result = await this.submitAnswers(state, answers);
         return { handled: true, message: result.message };
     }
     async submitAnswers(state, answers) {
+        if (this.submitting.has(state.requestId)) {
+            return { ok: true, message: "正在提交，请稍候" };
+        }
+        this.submitting.add(state.requestId);
         try {
-            await this.apiReply(state, answers);
+            try {
+                await this.apiReply(state, answers);
+            }
+            catch (error) {
+                return { ok: false, message: toErrorMessage(error) };
+            }
+            state.resolved = "answered";
+            state.answers = answers;
+            state.selections = answers.map((items) => [...items]);
+            this.clearTimer(state.requestId);
+            await this.refresh(state);
+            return { ok: true, message: "已提交答案" };
         }
-        catch (error) {
-            return { ok: false, message: toErrorMessage(error) };
+        finally {
+            this.submitting.delete(state.requestId);
         }
-        state.resolved = "answered";
-        state.answers = answers;
-        state.selections = answers.map((items) => [...items]);
-        this.clearTimer(state.requestId);
-        await this.refresh(state);
-        return { ok: true, message: "已提交答案" };
     }
     async apiReply(state, answers) {
         const client = this.options.bridge.getClient();
@@ -427,6 +458,16 @@ export class QuestionBridge {
         const requestId = typeof data.id === "string" ? data.id.trim() : "";
         if (!requestId || this.states.has(requestId))
             return;
+        const sessionId = typeof data.sessionID === "string" ? data.sessionID : "";
+        if (sessionId &&
+            this.options.isKnownSession &&
+            !this.options.isKnownSession(sessionId)) {
+            this.options.logger.debug("ignoring question from unknown session", {
+                requestId,
+                sessionId,
+            });
+            return;
+        }
         const questions = normalizeQuestions(data.questions);
         if (questions.length === 0)
             return;

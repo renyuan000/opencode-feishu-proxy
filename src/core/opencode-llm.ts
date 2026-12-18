@@ -26,6 +26,7 @@ export interface OpenCodeLlmOptions {
   discardOnTimeout?: boolean;
   onCriticalError?(error: unknown, context: LlmErrorContext): void;
   onAttempt?(input: ModelAttempt): void;
+  canSpendTokens?(): boolean;
   sessionHistoryMessages?: number;
   sessionStore?: FilterSessionStore;
   logger?: Logger;
@@ -45,6 +46,9 @@ export class OpenCodeLlmClient implements LlmClient {
     signal?: AbortSignal,
     options?: { sessionKey?: string; chatId?: string },
   ): Promise<LlmCompletion> {
+    if (this.options.canSpendTokens && !this.options.canSpendTokens()) {
+      throw new Error("今日 token 预算已用完（budget.maxTokensPerDay），已停止新的模型调用。");
+    }
     const system = messages.find((message) => message.role === "system")?.content ?? "";
     const user = messages.find((message) => message.role === "user")?.content ?? "";
     const persistentKey = this.options.persistentSession

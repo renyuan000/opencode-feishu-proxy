@@ -356,12 +356,16 @@ export class BotMentionFlow {
         signal,
       });
       try {
-        const raw = await this.options.bridge.prompt(sessionId, {
-          directory: project.worktree,
-          title,
-          text: prompt,
-          signal,
-        });
+        const raw = await this.options.sessionManager.prompt(
+          sessionId,
+          {
+            directory: project.worktree,
+            title,
+            text: prompt,
+            signal,
+          },
+          { role: "bot_analysis", chatId: message.chat.id },
+        );
         return truncate(raw.trim(), 600);
       } finally {
         release();

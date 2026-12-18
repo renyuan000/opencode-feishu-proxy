@@ -23,7 +23,7 @@ export class DmSummaryService {
         const timer = setTimeout(() => controller.abort(new Error("dm summary timed out")), timeoutMs);
         let raw;
         try {
-            raw = await this.options.bridge.prompt(sessionId, {
+            raw = await this.options.sessionManager.prompt(sessionId, {
                 directory,
                 title: `${this.options.config.opencode.sessionTitlePrefix}:dm-summary:${chatId}`,
                 text: [
@@ -44,7 +44,7 @@ export class DmSummaryService {
                     }),
                 ].join("\n"),
                 signal: controller.signal,
-            });
+            }, { role: "dm_summary", chatId });
         }
         finally {
             clearTimeout(timer);

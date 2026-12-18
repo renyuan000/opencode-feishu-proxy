@@ -1,6 +1,6 @@
 import type { AppConfig } from "./config.js";
 import type { Logger } from "./logger.js";
-import type { AssistantMessageResult, OpenCodeBridge, PromptAttachment } from "./opencode.js";
+import type { AssistantMessageResult, OpenCodeBridge, PromptAttachment, PromptUsage, SessionPromptInput } from "./opencode.js";
 import type { SessionRecord, SessionStore } from "./session-store.js";
 export interface SessionPermission {
     permission: string;
@@ -72,6 +72,13 @@ export interface SessionManagerOptions {
         sessionId: string;
     }): void | Promise<void>;
     beforeCompact?(sessionId: string, directory: string): Promise<void>;
+    canSpendTokens?(): boolean;
+    onTokenUsage?(input: {
+        role: string;
+        chatId?: string;
+        taskId?: string;
+        usage: PromptUsage;
+    }): void;
 }
 export declare class SessionManager {
     private readonly options;
@@ -83,6 +90,11 @@ export declare class SessionManager {
     private readonly childSlots;
     private readonly visionSlots;
     constructor(options: SessionManagerOptions);
+    prompt(sessionId: string, input: SessionPromptInput, meta?: {
+        role: string;
+        chatId?: string;
+        taskId?: string;
+    }): Promise<string>;
     private probeSession;
     private epochFor;
     private sessionKey;

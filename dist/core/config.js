@@ -431,6 +431,7 @@ const PolicySchema = z.object({
 const BudgetSchema = z.object({
     maxMessagesPerRun: z.number().int().min(1).default(500),
     maxTokensPerRun: z.number().int().min(1000).default(50_000),
+    maxTokensPerDay: z.number().int().min(0).optional(),
     maxExecutionsPerDay: z.number().int().min(1).default(10),
 });
 export const WorkspaceSchema = z

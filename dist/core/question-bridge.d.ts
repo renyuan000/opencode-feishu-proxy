@@ -9,6 +9,7 @@ export interface QuestionBridgeOptions {
     }>;
     updateCard?(messageId: string, view: NotificationView): Promise<void>;
     notifyOwner?(text: string): Promise<boolean>;
+    isKnownSession?(sessionId: string): boolean;
     questionTimeoutMs?: number;
     logger: Logger;
 }
@@ -21,6 +22,7 @@ export declare class QuestionBridge {
     private readonly options;
     private readonly states;
     private readonly timers;
+    private readonly submitting;
     private abort?;
     private started;
     constructor(options: QuestionBridgeOptions);
@@ -30,6 +32,7 @@ export declare class QuestionBridge {
     private clearTimer;
     private expireQuestion;
     pendingCount(): number;
+    pendingSessionIds(): Set<string>;
     view(requestId: string): QuestionView | undefined;
     selectOption(requestId: string, choice: string): Promise<QuestionActionResult>;
     submit(requestId: string): Promise<QuestionActionResult>;

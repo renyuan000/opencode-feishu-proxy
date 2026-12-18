@@ -14,6 +14,7 @@ import { dangerousBashRules, protectedProjectRules } from "./safety.js";
 import { ensureWorkspaceRoot, resolveWorkspaceRoot, } from "./workspace-root.js";
 import { OpenCodeLlmClient } from "./opencode-llm.js";
 import { ModelHealthStore } from "./model-health.js";
+import { TokenBudgetStore } from "./token-budget.js";
 import { FallbackLlmClient } from "./fallback-llm.js";
 import { CircuitBreakerLlmClient } from "./circuit-breaker-llm.js";
 import { classifyLlmCriticalError } from "./llm-error.js";
@@ -196,6 +197,7 @@ export class ProxyRuntime {
     config;
     stateDir;
     modelHealth;
+    tokenBudget;
     modelHealthNotifiedAt = new Map();
     modelFailureTimes = new Map();
     opencodeStuckSince = new Map();
@@ -326,6 +328,8 @@ export class ProxyRuntime {
             ...protectedProjectRules(projectPaths),
         ];
         this.modelHealth = new ModelHealthStore(join(this.stateDir, "model-health.json"), this.logger.child("model-health"));
+        this.tokenBudget = new TokenBudgetStore(join(this.stateDir, "token-budget.json"), this.logger.child("token-budget"));
+        this.options.canSpendTokens = () => this.tokenBudget.canSpend(this.config.budget.maxTokensPerDay);
         this.groupState = new GroupStateLayout(join(this.stateDir, "groups"), this.logger.child("group-state"));
         this.groupWorkspace = new GroupWorkspaceManager(this.workspaceRootInfo.root, this.logger.child("group-workspace"));
         this.dedup = new ScopedDedup(this.groupState, "dedup.json", 7 * 24 * 3600 * 1000, 100_000, this.logger.child("dedup"));
@@ -356,6 +360,8 @@ export class ProxyRuntime {
                     this.groupKnowledge.flush(),
                 ]);
             },
+            canSpendTokens: () => this.tokenBudget.canSpend(this.config.budget.maxTokensPerDay),
+            onTokenUsage: (input) => this.recordTokenUsage(input.role, input.usage),
         });
         this.tasks = new ScopedTasks(this.groupState, this.logger.child("tasks"), (chatId) => this.taskLinks.database(chatId));
         this.approvals = new ScopedApprovals(this.groupState, async (taskId) => {
@@ -575,7 +581,18 @@ export class ProxyRuntime {
             exclude: this.config.filter.profile.excludeKeywords,
         };
         const reportLlmError = (error, context) => this.notifyCriticalLlmError(error, context);
-        const recordAttempt = (input) => this.observeModelAttempt(input);
+        const recordAttempt = (input) => {
+            if (input.ok) {
+                this.recordTokenUsage("filter", {
+                    promptTokens: input.promptTokens ?? 0,
+                    completionTokens: input.completionTokens ?? 0,
+                    totalTokens: input.totalTokens ?? 0,
+                    cacheRead: input.cacheRead ?? 0,
+                    cacheWrite: input.cacheWrite ?? 0,
+                });
+            }
+            this.observeModelAttempt(input);
+        };
         const filterLlm = options.llm ??
             createFilterClient(options, this.logger, this.sessions, reportLlmError, undefined, recordAttempt);
         const scanLlm = options.llm ??
@@ -887,6 +904,8 @@ export class ProxyRuntime {
             attachTaskRunSession: async (runId, sessionId, chatId) => this.taskLinks.attachRunSession(chatId, runId, sessionId),
             finishTaskRun: async (runId, chatId, status) => this.taskLinks.finishRun(chatId, runId, status),
             touchTaskRun: async (runId, chatId) => this.taskLinks.touchRun(chatId, runId),
+            canSpendTokens: () => this.tokenBudget.canSpend(this.config.budget.maxTokensPerDay),
+            onTokenUsage: (input) => this.recordTokenUsage(input.role, input.usage),
         });
         this.notificationService = new NotificationService({
             config: this.config,
@@ -937,6 +956,7 @@ export class ProxyRuntime {
         });
         this.permissionBridge = new PermissionBridge({
             bridge: this.options.bridge,
+            isKnownSession: (sessionId) => this.sessions.list().some(([, record]) => record.sessionId === sessionId),
             sendToOwner: (text) => this.sendToOwner(text),
             sendPermissionCard: async (view) => {
                 const rendered = this.options.platform.renderPermissionRequest?.(view);
@@ -962,6 +982,7 @@ export class ProxyRuntime {
         });
         this.questionBridge = new QuestionBridge({
             bridge: this.options.bridge,
+            isKnownSession: (sessionId) => this.sessions.list().some(([, record]) => record.sessionId === sessionId),
             notifyOwner: (text) => this.sendToOwner(text),
             send: (view) => this.sendOwnerNotificationResult(view),
             updateCard: async (messageId, view) => {
@@ -1215,7 +1236,7 @@ export class ProxyRuntime {
             sendOwnerNotification: (view) => this.sendOwnerNotification(view),
             sendOwnerNotificationResult: (view) => this.sendOwnerNotificationResult(view),
             recordFeedback: (chatId, message, verdict) => this.relevanceFeedback.add(chatId, message.text, verdict, message.messageId),
-            groupAutoReply: (message, classification) => this.autoReplyToGroupQuestion(message, classification),
+            groupAutoReply: (message, classification, signal) => this.autoReplyToGroupQuestion(message, classification, signal),
             attachRelatedFollowup: (message) => this.attachRelatedGroupFollowup(message),
             chatLabelFor: (chatId) => this.notificationService.fetchChatName(chatId),
         });
@@ -2478,6 +2499,7 @@ export class ProxyRuntime {
         }
         await this.dmContext.load();
         await this.modelHealth.load();
+        await this.tokenBudget.load();
         await this.relevanceFeedback.load();
         for (const group of this.config.platforms.feishu.groups) {
             await this.ensureGroupWorkspace(group.chatId, group.name, group.project, group.workspace);
@@ -2557,6 +2579,7 @@ export class ProxyRuntime {
             void this.chatContext.flush();
             void this.memory.flush();
             void this.modelHealth.flush();
+            void this.tokenBudget.flush();
         }, 60_000);
         this.sweepTimer.unref?.();
         this.profileTimer = setInterval(() => {
@@ -2882,6 +2905,7 @@ export class ProxyRuntime {
             this.chatContext.flush(),
             this.memory.flush(),
             this.modelHealth.flush(),
+            this.tokenBudget.flush(),
             this.groupContext.flush(),
             this.ownerAccess.flush(),
             this.ownerTargets.flush(),
@@ -3372,6 +3396,33 @@ export class ProxyRuntime {
             });
         }
     }
+    recordTokenUsage(role, usage) {
+        const tokens = usage?.totalTokens ||
+            (usage?.promptTokens ?? 0) + (usage?.completionTokens ?? 0);
+        if (!tokens || tokens <= 0)
+            return;
+        this.tokenBudget.record(role, tokens);
+        const alert = this.tokenBudget.takeAlert(this.config.budget.maxTokensPerDay);
+        if (!alert)
+            return;
+        void this.sendOwnerNotification({
+            title: "每日 token 预算已用完",
+            headerMeta: { right: `${alert.used}/${alert.limit}` },
+            sections: [
+                {
+                    title: `今日已用 ${alert.used} / ${alert.limit}`,
+                    detail: [
+                        ...Object.entries(alert.byRole).map(([key, value]) => `${key}：${value}`),
+                        "后续模型调用（分析/回复/筛选/执行/评审）会被拒绝，直到次日；可调整 budget.maxTokensPerDay。",
+                    ].join("\\n"),
+                },
+            ],
+            footer: `日期：${alert.date}`,
+            actions: [
+                { label: "关闭", action: "card_dismiss", taskId: "__notice__", type: "default" },
+            ],
+        }).catch(() => undefined);
+    }
     async sweepOpenCodeWatchdog() {
         if (this.watchdogInFlight)
             return;
@@ -3465,9 +3516,17 @@ export class ProxyRuntime {
             ]));
             const maxPromptMs = 45 * 60_000;
             const graceMs = 60_000;
+            const pendingInteractionSessions = new Set([
+                ...this.permissionBridge.pendingSessionIds(),
+                ...this.questionBridge.pendingSessionIds(),
+            ]);
             for (const [key, record] of this.sessions.list()) {
                 const status = statuses[record.sessionId];
                 if (!status || status === "idle" || status === "unknown") {
+                    this.opencodeStuckSince.delete(record.sessionId);
+                    continue;
+                }
+                if (pendingInteractionSessions.has(record.sessionId)) {
                     this.opencodeStuckSince.delete(record.sessionId);
                     continue;
                 }
@@ -7381,6 +7440,7 @@ function createCoreClient(options, logger, onCriticalError, onAttempt) {
         timeoutMs: Math.min(config.analysis.timeoutMs ?? 180_000, 60_000),
         ...(onCriticalError ? { onCriticalError } : {}),
         ...(onAttempt ? { onAttempt } : {}),
+        ...(options.canSpendTokens ? { canSpendTokens: options.canSpendTokens } : {}),
         logger: logger.child("core-llm"),
     });
 }
@@ -7403,6 +7463,7 @@ function createFilterClient(options, logger, sessions, onCriticalError, primaryO
             ...(persistent ? { sessionStore: sessions } : {}),
             ...(onCriticalError ? { onCriticalError } : {}),
             ...(onAttempt ? { onAttempt } : {}),
+            ...(options.canSpendTokens ? { canSpendTokens: options.canSpendTokens } : {}),
             timeoutMs,
             logger: logger.child(scope),
         });

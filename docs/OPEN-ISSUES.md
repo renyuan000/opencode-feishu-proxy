@@ -1,7 +1,7 @@
 # Open Issues
 
 Updated: 2026-12-18
-Baseline: `f6b898d`
+Baseline: `665f9a3`
 Status: current (issues / gaps only)
 
 This file tracks known open issues and current gaps. **Historical issues already
@@ -350,7 +350,8 @@ Conclusions:
 
 - 在线文档已支持按问题关键词选章（含无目录大文档）；map-reduce 摘要、扫描件低文本页 OCR/视觉兜底仍未完成。
 - 跨聊天来源元数据与 owner-only 隐私门控仍部分实现。
-- `budget.maxExecutionsPerDay` 已按自然日强制；token 硬预算仅覆盖筛选单轮，analysis/reply/execution token 记账仍未强制。
+- `budget.maxExecutionsPerDay` 已按自然日强制；token 预算新增 `budget.maxTokensPerDay`，已覆盖 filter/reply/analysis/review/execution/bot_analysis/dm_summary 记账并在超限时拒绝新调用；单轮 `maxTokensPerRun` 仍仅覆盖筛选。
+- 轮询截断已改为跨 tick 保留 nextCursor 连续分页，完成后才推进游标；单发送人消息上限不再丢消息；群摘要关注项全部持久化并显示前 20 条；权限/问题事件只处理已知 session；question 文本回复不再吞掉普通私聊，重复提交与自动拒绝失败已保护；watchdog 恢复卡死会话前跳过待处理交互会话；群自动回复透传取消信号。
 - worktree TTL 清理、日志轮转、Question 桥接、OpenCode watchdog 已实现；Mock 飞书集成、插件模式真实加载验证仍未完成（插件 smoke 步骤见 docs/OPS.md）。
 - `docs/INDEX.md` 已建，但历史快照（`BACKLOG`/`HANDOFF`/旧审计）仍需定期归档清理。
 - i18n 仍为外部化债务（见 `docs/I18N-BACKLOG.md`）。

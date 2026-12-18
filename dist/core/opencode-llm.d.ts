@@ -25,6 +25,7 @@ export interface OpenCodeLlmOptions {
     discardOnTimeout?: boolean;
     onCriticalError?(error: unknown, context: LlmErrorContext): void;
     onAttempt?(input: ModelAttempt): void;
+    canSpendTokens?(): boolean;
     sessionHistoryMessages?: number;
     sessionStore?: FilterSessionStore;
     logger?: Logger;

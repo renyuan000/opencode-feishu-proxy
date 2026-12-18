@@ -221,3 +221,40 @@ test("permission reconcile recovers missed request and prunes externally resolve
   assert.equal(permissionBridge.pendingCount(), 0);
   permissionBridge.stop();
 });
+
+test("permission bridge ignores requests from unknown sessions", async () => {
+  const cards: PermissionView[] = [];
+  const bridge = {
+    getClient: () => ({
+      permission: {
+        list: async () => ({ data: [] }),
+        reply: async () => ({ data: true }),
+      },
+      event: {
+        subscribe: async () => ({ stream: (async function* () {})() }),
+      },
+    }),
+  } as unknown as OpenCodeBridge;
+  const permissionBridge = new PermissionBridge({
+    bridge,
+    isKnownSession: (id) => id === "ses_known",
+    sendToOwner: async () => true,
+    sendPermissionCard: async (view) => {
+      cards.push(view);
+      return true;
+    },
+    logger: { info() {}, warn() {}, debug() {}, error() {}, child() { return this; } } as never,
+  });
+  await (permissionBridge as any).handleRequest({
+    type: "permission.asked",
+    properties: {
+      id: "perm_unknown",
+      sessionID: "ses_other",
+      permission: "bash",
+      patterns: ["*"],
+    },
+  });
+  assert.equal(cards.length, 0);
+  assert.equal(permissionBridge.pendingCount(), 0);
+  permissionBridge.stop();
+});

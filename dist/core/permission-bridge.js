@@ -210,6 +210,9 @@ export class PermissionBridge {
     pendingCount() {
         return this.pending.size;
     }
+    pendingSessionIds() {
+        return new Set([...this.pending.values()].map((request) => request.sessionID).filter(Boolean));
+    }
     async handleCompaction(event) {
         if (event?.type !== "session.compacted" && event?.type !== "session.next.compaction.ended") {
             return false;
@@ -256,6 +259,15 @@ export class PermissionBridge {
         };
         if (!request.requestID || this.pending.has(request.requestID))
             return;
+        if (request.sessionID &&
+            this.options.isKnownSession &&
+            !this.options.isKnownSession(request.sessionID)) {
+            this.options.logger.debug("ignoring permission from unknown session", {
+                requestID: request.requestID,
+                sessionId: request.sessionID,
+            });
+            return;
+        }
         request.createdAt = Date.now();
         this.pending.set(request.requestID, request);
         this.scheduleTimeout(request);

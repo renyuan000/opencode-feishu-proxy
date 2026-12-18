@@ -1,7 +1,7 @@
 # 架构与会话
 
 > Updated: 2026-12-18
-> Baseline: `f6b898d`
+> Baseline: `665f9a3`
 > Status: current
 
 项目定位、会话模型、上下文/记忆、重启恢复、目录结构、安全边界和当前开发状态。
@@ -210,7 +210,8 @@ docs/REQUIREMENTS.md    需求文档 v0.2
 - 恢复：启动补拉、失败筛选批次合并、未完成任务续作、旧卡操作兜底；执行中断不自动重放；分析按 session 活动状态超时（busy/retry 续期），超时收留晚到结果或干净 abort；prompt 超时自动 abort 并重置持久 worker 会话映射；启动对账失效 session 映射
 - 交互桥接：权限请求与问题请求（单选/多选/多题/自定义输入）推送 owner 卡片，支持按钮/私聊文本回复；15 分钟未处理自动拒绝并通知；仅 owner 私聊允许 `question`，其余链路显式 deny
 - Watchdog：每 60 秒检查 OpenCode 健康、pending 权限/问题、持久 session 状态；服务异常/恢复主动通知；无在途 prompt 但 `busy/retry` 超过 60 秒或单次 prompt 超过 45 分钟硬上限的持久会话自动 abort+归档+重置并通知
-- 观测：被动模型健康统计 `model-health.json`；筛选模型链超时/熔断/降级；心跳、doctor/status --json、logs -f；`proxy.log` 20MB×5 轮转
+- 观测：被动模型健康统计 `model-health.json`；筛选模型链超时/熔断/降级；心跳、doctor/status --json、logs -f；`proxy.log` 20MB×5 轮转；`token-budget.json` 按日统计各链路 token
+- 轮询与摘要：分页截断跨 tick 续查不丢消息；群摘要关注项全部持久化，卡片展示前 20 条并提示剩余；交互事件按 session 归属过滤，避免干扰其它 OpenCode 客户端
 
 未完成 / 下一步：
 
@@ -224,7 +225,7 @@ P0（必须先做）：
 P1：
 
 - 飞书 429 退避与重试抖动；发送限流已做，接收侧退避未做。
-- token 统计：筛选 LLM 已从 OpenCode `step-finish` 读取 input/output token，并累计到批次预算；预算仍在每批结束后检查，回复/分析/摘要 token 尚未计入；`budget.maxExecutionsPerDay` 已按自然日持久化强制。
+- token 统计：筛选 LLM 从 OpenCode `step-finish` 读取 token 并累计到批次预算；`budget.maxTokensPerDay` 覆盖 filter/reply/analysis/review/execution/dm_summary，超限拒绝新调用并告警一次；`budget.maxExecutionsPerDay` 已按自然日持久化强制。
 - 附件/图片/文件解析：OCR、文本提取和任务间引用已接入；视觉深度解析、超大文件 map-reduce 仍按需。
 - 群内结果回写（默认关闭，未实现）。
 - 执行器 worktree TTL 清理已接入每分钟 sweep（默认 `policy.worktreeTtlDays=30`，仅清理 clean 且已合并的终态/归档任务 worktree）。

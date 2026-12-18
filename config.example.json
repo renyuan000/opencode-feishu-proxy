@@ -231,6 +231,7 @@
   "budget": {
     "maxMessagesPerRun": 500,
     "maxTokensPerRun": 50000,
+    "maxTokensPerDay": 0,
     "maxExecutionsPerDay": 10
   }
 }

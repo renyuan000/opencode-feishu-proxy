@@ -1,7 +1,7 @@
 # 配置参考
 
 > Updated: 2026-12-18
-> Baseline: `f6b898d`
+> Baseline: `665f9a3`
 > Status: current
 
 包含安装向导、飞书权限、模型配置、关键并发/回复/卡片配置。
@@ -102,6 +102,7 @@ ATME_OPENCODE_URL=http://127.0.0.1:19876
 | `project.worktree`                     | 旧模式主项目代码目录；不填则自动解析      |
 | `repos[]`                              | 旧模式开发执行仓库白名单、测试/lint 命令  |
 | `budget.maxExecutionsPerDay`           | 每日执行次数上限，按自然日计数持久化；超限拒绝执行 |
+| `budget.maxTokensPerDay`               | 每日 token 预算上限（不填/0 表示不限）；按日统计 filter/reply/analysis/review/execution/dm_summary，超限后拒绝新的模型调用并私聊告警一次 |
 | `policy.worktreeTtlDays`               | worktree TTL 清理天数，默认 30；仅清理 clean 且已合并的终态/归档任务 worktree |
 | `context.storeMediaPlaceholders`       | 非 @ 的图片/文件等也存占位符，默认 true   |
 | `evidence.retentionDays`               | 群证据保留天数，默认 720                  |
@@ -140,7 +141,7 @@ ATME_OPENCODE_URL=http://127.0.0.1:19876
 - `reply.defaultStyle=concise`，默认 ≤320 字；对方说「详细/展开/步骤/why/how」才展开。
 - `concurrency.mentionConcurrency=4`：同一群 @ 消息并发数。
 - `concurrency.scanConcurrency=1`：同群批量筛选串行，避免上下文串台。
-- `polling.intervalSeconds` 默认 300 秒；单群独立游标，上一轮未完成时跳过下一轮。
+- `polling.intervalSeconds` 默认 300 秒；单群独立游标，上一轮未完成时跳过下一轮；单轮被 `maxMessagesPerRun`/`maxPages` 截断时保留 `nextCursor`，下个 tick 继续分页，全部取完后才推进时间游标，不再丢消息；飞书分页大小使用 `pageSize`。
 - `filter.primaryTimeoutMs` 默认 35 秒；`filter.finalTimeoutMs` 默认 70 秒；模型链外层 fallback 超时上限为 120 秒，避免外层过早截断内层真实错误。
 - `filter.primaryCooldownMs` 默认 5 分钟；`filter.primaryBlockAfter` 默认 2，避免一次抖动就进入长时间冷却。
 - `cards.deleteAfterAction` 默认 `["candidate","attention","filter","reminder"]`：这些卡片操作成功后回调返回并撤回原卡；审批卡、回复管理卡、删除确认卡按语义保留/替换；代答忽略、自动代答接受/撤回和 `reply_done` 会删卡。
@@ -159,14 +160,15 @@ ATME_OPENCODE_URL=http://127.0.0.1:19876
 - `reply.fastReply`：默认在当前配置缺失时按 `enabled=true, maxChars=160, minConfidence=0.85` 兜底；只有 actionability=question、置信度达标、文本短且不含承诺/排期词时自动回复，否则走审批。若要显式配置对象，请写明 `enabled: true`。
 - 分析中在进度卡点「取消任务」会立刻中止关联 OpenCode 会话、取消 run、把卡片原地更新为「任务已取消」，正在进行的分析返回后不再发进度/结果卡；「删除」同样先取消再走确认删除。
 - `concurrency.analysisTimeoutMs`（默认 180000）是分析“无进展”超时：期间会查询 OpenCode session 状态，`busy`/`retry` 会刷新活动时间；只有长期没有进展才中止。`concurrency.analysisMaxTimeoutMs`（默认 30 分钟）是硬上限。超时后先收留晚到结果，仍无结果才 aborted+清空 session。
-- **权限请求与超时**：OpenCode 权限请求事件（兼容 SSE `data`/`properties`、v1 `permission/patterns` 与 v2 `action/resources`）会推送 owner 卡片并记录 `permission requested/resolved` 日志；`PermissionBridge` 默认 15 分钟未响应会自动拒绝并私聊通知，避免永久阻塞会话。Worker/临时会话 prompt 超时或被取消时，会调用服务端 abort 并重置该持久会话映射（归档旧会话，下一条消息创建新会话），不再复用卡死会话导致连续超时。
-- **Question 桥接**：订阅 OpenCode `question.asked/question.replied/question.rejected`（兼容 `question.v2.*`），把选择题渲染成 owner 卡片：单选点选项即提交，多选/多题点「提交」，也可私聊回复数字（`1`、`1,3`）、选项文字或自定义文本；`question.replied/rejected` 或重复事件会原地更新/去重，卡片提供「拒绝/关闭」。启动时与 watchdog 周期调用 `question.list` 补齐离线/漏掉的问题，15 分钟未回答自动拒绝并私聊通知。只在 owner 私聊允许 `question`；群回复、浅答、视觉、分析、执行、评审与筛选 session 显式 deny `question`，不会在群里反问。
+- **权限请求与超时**：OpenCode 权限请求事件（兼容 SSE `data`/`properties`、v1 `permission/patterns` 与 v2 `action/resources`；只处理 session store 中已知会话，忽略其它服务会话）会推送 owner 卡片并记录 `permission requested/resolved` 日志；`PermissionBridge` 默认 15 分钟未响应会自动拒绝并私聊通知，避免永久阻塞会话。Worker/临时会话 prompt 超时或被取消时，会调用服务端 abort 并重置该持久会话映射（归档旧会话，下一条消息创建新会话），不再复用卡死会话导致连续超时。
+- **Question 桥接**：订阅 OpenCode `question.asked/question.replied/question.rejected`（兼容 `question.v2.*`），把选择题渲染成 owner 卡片：单选点选项即提交，多选/多题点「提交」，也可私聊回复数字（`1`、`1,3`）、选项文字或短自定义文本；只接管 session store 中已知会话的事件，忽略其它通道的会话；多个待回答问题存在时普通私聊不拦截；`question.replied/rejected` 或重复事件会原地更新/去重，重复提交有 in-flight 保护；自动拒绝失败会保留 pending 并重试；卡片提供「拒绝/关闭」。启动时与 watchdog 周期调用 `question.list` 补齐离线/漏掉的问题，15 分钟未回答自动拒绝并私聊通知。只在 owner 私聊允许 `question`；群回复、浅答、视觉、分析、执行、评审与筛选 session 显式 deny `question`，不会在群里反问。
 - **OpenCode 周期 watchdog**：每 60 秒执行一次主动检查：
   - `healthCheck` 连续 60 秒失败时私聊通知 owner（15 分钟冷却），恢复后再通知一次；
   - 周期对账 pending 权限/问题（补齐漏掉的 SSE 事件、清理外部已处理项）；
-  - 检查持久 session 状态：`busy/retry` 且没有进行中的 runtime prompt 超过 60 秒（或单次 prompt 超过 45 分钟硬上限）时自动 abort、归档旧会话、删除映射并通知 owner（同一会话 10 分钟冷却），下一条消息自动使用新会话；
+  - 检查持久 session 状态：`busy/retry` 且没有进行中的 runtime prompt 超过 60 秒（或单次 prompt 超过 45 分钟硬上限）时自动 abort、归档旧会话、删除映射并通知 owner（同一会话 10 分钟冷却），下一条消息自动使用新会话；存在待处理权限/问题请求的会话会被跳过，交给交互超时处理；
   - 审计写入 `opencode_session_recovered`。
-- **执行预算**：`budget.maxExecutionsPerDay` 真正生效，按自然日计数持久化在 `stateDir/execution-budget.json`；超限时任务标记失败并说明，不会创建工作区或执行；`budget.maxTokensPerRun` 当前用于批量筛选单轮 token 上限。
+- **执行预算**：`budget.maxExecutionsPerDay` 真正生效，按自然日计数持久化在 `stateDir/execution-budget.json`；超限时任务标记失败并说明，不会创建工作区或执行；`budget.maxTokensPerRun` 用于批量筛选单轮 token 上限。
+- **Token 预算**：`budget.maxTokensPerDay`（不填/0 不限）按自然日记录 filter/reply/analysis/review/execution/bot_analysis/dm_summary 的 token 到 `stateDir/token-budget.json`，超限后拒绝新的 OpenCode prompt/筛选调用并私聊 owner 告警一次（次日自动归零）。
 - **Worktree 清理**：`policy.worktreeTtlDays`（默认 30）配合每分钟 sweep，清理终态/归档且超过 TTL 的 worktree；仅当 worktree 无未提交改动且分支已合入主分支才移除，dirty/未合并/待交付（hold/push）一律保留。
 - **Session 对账**：启动时用 `session.get` 对账持久 session 映射，OpenCode 已不存在的映射自动删除；child session 清理不再受 `subagents.enabled` 限制（按 `archiveAfterDays`/`deleteAfterDays` 归档/删除）；长期空闲的 filter session 超过 `archiveAfterDays` 自动归档并移除映射（busy/retry 或近期活跃的保留）。
 - **日志轮转**：内置按大小轮转（默认 20MB × 5 份）。

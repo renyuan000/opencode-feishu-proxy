@@ -6,6 +6,7 @@ export class PollingService {
     running = false;
     logger;
     enabledGroups;
+    pendingPages = new Map();
     constructor(options) {
         this.options = options;
         this.logger = options.logger ?? createLogger({ scope: "poller" });
@@ -51,11 +52,14 @@ export class PollingService {
         }
     }
     async pollGroup(chatId, name) {
-        const endTime = Date.now();
-        const cursor = this.options.cursors.get(chatId);
-        const startTime = cursor !== undefined
-            ? Math.max(0, cursor - this.options.overlapMs)
-            : endTime - this.options.lookbackMs;
+        const pending = this.pendingPages.get(chatId);
+        const endTime = pending?.endTime ?? Date.now();
+        const cursor = pending ? undefined : this.options.cursors.get(chatId);
+        const startTime = pending
+            ? pending.startTime
+            : cursor !== undefined
+                ? Math.max(0, cursor - this.options.overlapMs)
+                : endTime - this.options.lookbackMs;
         if (startTime >= endTime)
             return;
         try {
@@ -63,12 +67,30 @@ export class PollingService {
                 chatId,
                 startTime,
                 endTime,
+                pageSize: this.options.pageSize,
+                ...(pending ? { cursor: pending.cursor } : {}),
                 maxPages: this.options.maxPages,
                 maxMessages: this.options.maxMessagesPerRun,
             });
             if (result.messages.length > 0) {
                 await this.options.onBatch(result.messages);
             }
+            if (result.nextCursor) {
+                this.pendingPages.set(chatId, {
+                    cursor: result.nextCursor,
+                    startTime,
+                    endTime,
+                });
+                this.logger.info("poll page truncated; continuing pagination next tick", {
+                    chatId,
+                    name,
+                    messages: result.messages.length,
+                    nextCursor: result.nextCursor,
+                    windowMs: endTime - startTime,
+                });
+                return;
+            }
+            this.pendingPages.delete(chatId);
             const last = result.messages.reduce((latest, message) => !latest || message.createdAt >= latest.createdAt ? message : latest, undefined);
             this.options.cursors.set(chatId, endTime, {
                 ...(last ? { messageId: last.messageId, messageTime: last.createdAt } : {}),

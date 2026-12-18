@@ -70,7 +70,7 @@ export class OwnerDigestService {
             message,
           ]),
         ).values(),
-      ].slice(0, 8);
+      ];
       this.pendingUncertain.delete(chatId);
     } else if (uncertain.length > 0) {
       this.pendingUncertain.set(chatId, {
@@ -84,11 +84,11 @@ export class OwnerDigestService {
     if (highlighted.length === 0) return;
     const senderNames = new Map<string, string>();
     await Promise.all(
-      highlighted.slice(0, 8).map(async (message) => {
+      highlighted.slice(0, 20).map(async (message) => {
         senderNames.set(message.messageId, await this.options.resolveSenderLabel(message));
       }),
     );
-    for (const message of highlighted.slice(0, 8)) {
+    for (const message of highlighted.slice(0, 20)) {
       const item = byId.get(message.messageId);
       const sender = senderNames.get(message.messageId) ?? "成员";
       const time = formatLocalTime(message.createdAt);
@@ -112,25 +112,32 @@ export class OwnerDigestService {
     const group = first
       ? await this.options.groupLabel(first.chat.id, first.chat.name)
       : "未知群";
-    const highlightedMessages = highlighted.slice(0, 8);
+    const displayedMessages = highlighted.slice(0, 20);
+    const remainingCount = highlighted.length - displayedMessages.length;
     const messageLinks = await Promise.all(
-      highlightedMessages.map((message) => this.resolveMessageLink(message)),
+      displayedMessages.map((message) => this.resolveMessageLink(message)),
     );
     const firstLink =
       messageLinks.find((link): link is string => Boolean(link)) ??
       (first ? await this.resolveMessageLink(first) : undefined);
-    const attentionIds = await Promise.all(
-      highlightedMessages.map(async (message) => {
-        const item = byId.get(message.messageId);
-        return item?.ownerAttention || item?.ownerUncertain
+    const allAttention = new Map<string, string | undefined>();
+    for (const message of highlighted) {
+      const item = byId.get(message.messageId);
+      allAttention.set(
+        message.messageId,
+        item?.ownerAttention || item?.ownerUncertain
           ? await this.options.rememberAttention(message, item)
-          : undefined;
-      }),
-    );
+          : undefined,
+      );
+    }
+    const attentionIds = displayedMessages.map((message) => allAttention.get(message.messageId));
     const view: NotificationView = {
       title: `群消息分析 · ${group}`,
-      subtitle: summary,
-      sections: highlightedMessages.map((message, index) => {
+      subtitle:
+        remainingCount > 0
+          ? `${summary}；另有 ${remainingCount} 条已记录关注项`
+          : summary,
+      sections: displayedMessages.map((message, index) => {
         const item = byId.get(message.messageId);
         const link = messageLinks[index];
         const attentionId = attentionIds[index];

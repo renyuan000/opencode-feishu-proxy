@@ -12,6 +12,7 @@ export interface RuntimeOptions {
     logger?: Logger;
     llm?: LlmClient;
     restart?: () => void;
+    canSpendTokens?: () => boolean;
 }
 export declare class ProxyRuntime {
     private readonly options;
@@ -19,6 +20,7 @@ export declare class ProxyRuntime {
     private readonly config;
     private readonly stateDir;
     private readonly modelHealth;
+    private readonly tokenBudget;
     private readonly modelHealthNotifiedAt;
     private readonly modelFailureTimes;
     private readonly opencodeStuckSince;
@@ -213,6 +215,7 @@ export declare class ProxyRuntime {
     private normalizeGroupQuery;
     private matchGroups;
     private sweepTaskRetries;
+    private recordTokenUsage;
     private sweepOpenCodeWatchdog;
     private sweepWorktrees;
     private sweepTaskRuns;

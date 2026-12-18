@@ -72,6 +72,13 @@ export interface ExecutionServiceOptions {
   attachTaskRunSession?(runId: string, sessionId: string, chatId: string): Promise<unknown>;
   finishTaskRun?(runId: string, chatId: string, status: string): Promise<unknown>;
   touchTaskRun?(runId: string, chatId: string): Promise<unknown>;
+  canSpendTokens?(): boolean;
+  onTokenUsage?(input: {
+    role: string;
+    chatId?: string;
+    taskId?: string;
+    usage: import("./opencode.js").PromptUsage;
+  }): void;
 }
 
 export class ExecutionService {
@@ -436,13 +443,30 @@ export class ExecutionService {
   private async promptWithTimeout(
     sessionId: string,
     input: Parameters<OpenCodeBridge["prompt"]>[1],
+    meta: { role: string; chatId?: string; taskId?: string } = { role: "execution" },
   ): Promise<string> {
+    if (this.options.canSpendTokens && !this.options.canSpendTokens()) {
+      throw new Error("今日 token 预算已用完（budget.maxTokensPerDay），已停止新的模型调用。");
+    }
     const controller = new AbortController();
     const timer = setTimeout(
       () => controller.abort(new Error("execution timed out")),
       this.options.config.policy.executionTimeoutMinutes * 60_000,
     );
     try {
+      if (this.options.bridge.promptWithUsage) {
+        const result = await this.options.bridge.promptWithUsage(sessionId, {
+          ...input,
+          signal: controller.signal,
+        });
+        this.options.onTokenUsage?.({
+          role: meta.role,
+          ...(meta.chatId ? { chatId: meta.chatId } : {}),
+          ...(meta.taskId ? { taskId: meta.taskId } : {}),
+          usage: result.usage,
+        });
+        return result.text;
+      }
       return await this.options.bridge.prompt(sessionId, { ...input, signal: controller.signal });
     } finally {
       clearTimeout(timer);
@@ -731,11 +755,15 @@ export class ExecutionService {
       await this.attachRun(run, task, sessionId);
       let output = "";
       try {
-        output = await this.promptWithTimeout(sessionId, {
-          directory: taskWorkspace,
-          title: `${this.options.config.opencode.sessionTitlePrefix}:exec:${task.id}`,
-          text: prompt,
-        });
+        output = await this.promptWithTimeout(
+          sessionId,
+          {
+            directory: taskWorkspace,
+            title: `${this.options.config.opencode.sessionTitlePrefix}:exec:${task.id}`,
+            text: prompt,
+          },
+          { role: "execution", chatId: task.chatId, taskId: task.id },
+        );
       } finally {
         releaseChild();
         await this.options.sessionManager.finishSession(
@@ -933,11 +961,15 @@ export class ExecutionService {
       await this.attachRun(run, task, sessionId);
       let output = "";
       try {
-        output = await this.promptWithTimeout(sessionId, {
-          directory: worktree,
-          title: `${this.options.config.opencode.sessionTitlePrefix}:exec:${task.id}`,
-          text: prompt,
-        });
+        output = await this.promptWithTimeout(
+          sessionId,
+          {
+            directory: worktree,
+            title: `${this.options.config.opencode.sessionTitlePrefix}:exec:${task.id}`,
+            text: prompt,
+          },
+          { role: "execution", chatId: task.chatId, taskId: task.id },
+        );
       } finally {
         release();
         await this.options.sessionManager.finishSession(
@@ -1061,22 +1093,26 @@ export class ExecutionService {
       });
       await this.attachRun(run, input.task, sessionId);
       try {
-        const review = await this.promptWithTimeout(sessionId, {
-          directory: input.directory,
-          title,
-          text: [
-            "你是只读评审。不要修改文件，不要执行写操作。",
-            "检查这次改动是否满足任务验收标准，指出风险或遗漏。",
-            "第一行必须只输出：结论：通过 或 结论：需修改。",
-            "总输出最多 5 行，结论后给发现。",
-            `任务：${input.task.title}`,
-            `验收标准：${input.analysis.acceptanceCriteria.length > 0 ? truncate(input.analysis.acceptanceCriteria.join("；"), 800) : "未提供"}`,
-            `计划文件：${input.analysis.files?.length ? truncate(input.analysis.files.join("；"), 800) : "未提供"}`,
-            `执行计划：${input.analysis.plan.length > 0 ? truncate(input.analysis.plan.map((step) => step.detail ? `${step.step}：${step.detail}` : step.step).join("；"), 800) : "未提供"}`,
-            `执行摘要：${truncate(input.summary, 800)}`,
-            ...(input.diffStat ? [`diff：${truncate(input.diffStat, 1200)}`] : []),
-          ].join("\n"),
-        });
+        const review = await this.promptWithTimeout(
+          sessionId,
+          {
+            directory: input.directory,
+            title,
+            text: [
+              "你是只读评审。不要修改文件，不要执行写操作。",
+              "检查这次改动是否满足任务验收标准，指出风险或遗漏。",
+              "第一行必须只输出：结论：通过 或 结论：需修改。",
+              "总输出最多 5 行，结论后给发现。",
+              `任务：${input.task.title}`,
+              `验收标准：${input.analysis.acceptanceCriteria.length > 0 ? truncate(input.analysis.acceptanceCriteria.join("；"), 800) : "未提供"}`,
+              `计划文件：${input.analysis.files?.length ? truncate(input.analysis.files.join("；"), 800) : "未提供"}`,
+              `执行计划：${input.analysis.plan.length > 0 ? truncate(input.analysis.plan.map((step) => step.detail ? `${step.step}：${step.detail}` : step.step).join("；"), 800) : "未提供"}`,
+              `执行摘要：${truncate(input.summary, 800)}`,
+              ...(input.diffStat ? [`diff：${truncate(input.diffStat, 1200)}`] : []),
+            ].join("\n"),
+          },
+          { role: "review", chatId: input.task.chatId, taskId: input.task.id },
+        );
         const text = truncate(review.trim(), 800);
         const conclusion = /结论\s*[:：]\s*(通过|需修改)/.exec(text)?.[1];
         const verdict =
@@ -1129,11 +1165,15 @@ export class ExecutionService {
       });
       let output = "";
       try {
-        output = await this.promptWithTimeout(sessionId, {
-          directory: worktree.path,
-          title: `${this.options.config.opencode.sessionTitlePrefix}:exec:${task.id}`,
-          text: prompt,
-        });
+        output = await this.promptWithTimeout(
+          sessionId,
+          {
+            directory: worktree.path,
+            title: `${this.options.config.opencode.sessionTitlePrefix}:exec:${task.id}`,
+            text: prompt,
+          },
+          { role: "execution", chatId: task.chatId, taskId: task.id },
+        );
       } finally {
         release();
         await this.options.sessionManager.finishSession(

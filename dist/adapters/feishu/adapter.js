@@ -384,6 +384,7 @@ export class FeishuAdapter {
     async listMessages(input) {
         const messages = [];
         let pageToken = input.cursor;
+        let nextCursor;
         for (let page = 0; page < input.maxPages; page++) {
             const response = await this.client.request({
                 method: "GET",
@@ -394,7 +395,7 @@ export class FeishuAdapter {
                     start_time: String(Math.floor(input.startTime / 1000)),
                     end_time: String(Math.floor(input.endTime / 1000)),
                     sort_type: "ByCreateTimeAsc",
-                    page_size: 50,
+                    page_size: Math.max(1, Math.min(50, input.pageSize ?? 50)),
                     ...(pageToken ? { page_token: pageToken } : {}),
                 },
             });
@@ -406,18 +407,19 @@ export class FeishuAdapter {
                 const mapped = mapHistoryItem(item);
                 if (mapped)
                     messages.push(mapped);
-                if (messages.length >= input.maxMessages)
-                    break;
             }
-            if (messages.length >= input.maxMessages)
+            const nextPageToken = response?.data?.has_more && typeof response?.data?.page_token === "string"
+                ? response.data.page_token
+                : undefined;
+            if (messages.length >= input.maxMessages) {
+                nextCursor = nextPageToken;
                 break;
-            if (!response?.data?.has_more)
+            }
+            if (!nextPageToken)
                 break;
-            pageToken = response?.data?.page_token;
-            if (!pageToken)
-                break;
+            pageToken = nextPageToken;
         }
-        return { messages, ...(pageToken ? { nextCursor: pageToken } : {}) };
+        return { messages, ...(nextCursor ? { nextCursor } : {}) };
     }
     async send(target, message) {
         const receiveIdType = target.kind === "chat" ? "chat_id" : "open_id";

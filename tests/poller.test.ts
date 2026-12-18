@@ -144,3 +144,44 @@ test("poll does nothing when platform lacks history", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("poll continues paginated results across ticks without advancing cursor early", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-poll-"));
+  try {
+    const cursors = new CursorStore({ file: join(dir, "cursors.json") });
+    await cursors.load();
+    const seen: string[] = [];
+    const tokens: Array<string | undefined> = [];
+    const platform = adapter(true);
+    platform.listMessages = async (input) => {
+      tokens.push(input.cursor);
+      if (!input.cursor) return { messages: [message("m1")], nextCursor: "page_2" };
+      return { messages: [message("m2")] };
+    };
+    const poller = new PollingService({
+      enabled: true,
+      platform,
+      cursors,
+      groups: [{ chatId: "chat1", enabled: true }],
+      intervalMs: 60000,
+      overlapMs: 60000,
+      lookbackMs: 3600000,
+      pageSize: 1,
+      maxPages: 5,
+      maxMessagesPerRun: 1,
+      onBatch: async (messages) => {
+        seen.push(...messages.map((item) => item.messageId));
+      },
+    });
+    await poller.tick();
+    assert.deepEqual(seen, ["m1"]);
+    assert.equal(cursors.get("chat1"), undefined);
+    await poller.tick();
+    assert.deepEqual(seen, ["m1", "m2"]);
+    assert.ok((cursors.get("chat1") ?? 0) > 0);
+    assert.equal(tokens[0], undefined);
+    assert.equal(tokens[1], "page_2");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

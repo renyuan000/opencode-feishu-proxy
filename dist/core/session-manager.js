@@ -14,6 +14,22 @@ export class SessionManager {
         this.childSlots = new Semaphore(options.config.subagents.maxChildrenGlobal);
         this.visionSlots = new Semaphore(Math.min(2, options.config.subagents.maxChildrenGlobal));
     }
+    async prompt(sessionId, input, meta = { role: "session" }) {
+        if (this.options.canSpendTokens && !this.options.canSpendTokens()) {
+            throw new Error("今日 token 预算已用完（budget.maxTokensPerDay），已停止新的模型调用。");
+        }
+        if (this.options.bridge.promptWithUsage) {
+            const result = await this.options.bridge.promptWithUsage(sessionId, input);
+            this.options.onTokenUsage?.({
+                role: meta.role,
+                ...(meta.chatId ? { chatId: meta.chatId } : {}),
+                ...(meta.taskId ? { taskId: meta.taskId } : {}),
+                usage: result.usage,
+            });
+            return result.text;
+        }
+        return this.options.bridge.prompt(sessionId, input);
+    }
     async probeSession(sessionId, directory) {
         const probe = this.options.bridge.getSession;
         if (!probe)
@@ -528,13 +544,13 @@ export class SessionManager {
                     ? await promptText({ hydrate: true, sessionId })
                     : promptText;
                 try {
-                    return await this.options.bridge.prompt(sessionId, {
+                    return await this.prompt(sessionId, {
                         directory: input.directory,
                         title: input.title,
                         text,
                         ...(attachments ? { attachments } : {}),
                         ...(signal ? { signal } : {}),
-                    });
+                    }, { role: input.role, chatId: input.chatId, ...(input.taskId ? { taskId: input.taskId } : {}) });
                 }
                 catch (error) {
                     if (signal?.aborted)
@@ -576,13 +592,13 @@ export class SessionManager {
             });
             let result;
             try {
-                result = await this.options.bridge.prompt(sessionId, {
+                result = await this.prompt(sessionId, {
                     directory: input.directory,
                     title: input.title,
                     text,
                     ...(attachments ? { attachments } : {}),
                     ...(signal ? { signal } : {}),
-                });
+                }, { role: input.role, chatId: input.chatId, ...(input.taskId ? { taskId: input.taskId } : {}) });
             }
             catch (error) {
                 const message = toErrorMessage(error);
@@ -702,13 +718,13 @@ export class SessionManager {
                 ...(input.model ? { model: input.model } : {}),
             });
             try {
-                return await this.options.bridge.prompt(sessionId, {
+                return await this.prompt(sessionId, {
                     directory: input.directory,
                     title: input.title,
                     text: promptText,
                     ...(attachments ? { attachments } : {}),
                     ...(signal ? { signal } : {}),
-                });
+                }, { role: input.role, chatId: input.chatId, ...(input.taskId ? { taskId: input.taskId } : {}) });
             }
             catch (error) {
                 if (signal?.aborted)

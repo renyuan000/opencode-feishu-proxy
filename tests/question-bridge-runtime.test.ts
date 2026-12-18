@@ -106,6 +106,10 @@ test("runtime wires question events to owner card and submits selected answer", 
       }),
     } as unknown as OpenCodeBridge;
     const runtime = new ProxyRuntime({ platform: adapter, bridge, loaded });
+    (runtime as any).sessions.set("worker:reply:feishu:dm:e1", "ses_1", "/repo/demo", {
+      kind: "worker",
+      chatId: "chat",
+    });
     await runtime.start();
     await new Promise((resolve) => setTimeout(resolve, 50));
     assert.equal(sent.length, 1);

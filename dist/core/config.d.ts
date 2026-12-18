@@ -1447,14 +1447,17 @@ export declare const AppConfigSchema: z.ZodObject<{
     budget: z.ZodDefault<z.ZodObject<{
         maxMessagesPerRun: z.ZodDefault<z.ZodNumber>;
         maxTokensPerRun: z.ZodDefault<z.ZodNumber>;
+        maxTokensPerDay: z.ZodOptional<z.ZodNumber>;
         maxExecutionsPerDay: z.ZodDefault<z.ZodNumber>;
     }, "strip", z.ZodTypeAny, {
         maxTokensPerRun: number;
         maxMessagesPerRun: number;
         maxExecutionsPerDay: number;
+        maxTokensPerDay?: number | undefined;
     }, {
         maxTokensPerRun?: number | undefined;
         maxMessagesPerRun?: number | undefined;
+        maxTokensPerDay?: number | undefined;
         maxExecutionsPerDay?: number | undefined;
     }>>;
 }, "strip", z.ZodTypeAny, {
@@ -1772,6 +1775,7 @@ export declare const AppConfigSchema: z.ZodObject<{
         maxTokensPerRun: number;
         maxMessagesPerRun: number;
         maxExecutionsPerDay: number;
+        maxTokensPerDay?: number | undefined;
     };
     workspace?: {
         root?: string | undefined;
@@ -2189,6 +2193,7 @@ export declare const AppConfigSchema: z.ZodObject<{
     budget?: {
         maxTokensPerRun?: number | undefined;
         maxMessagesPerRun?: number | undefined;
+        maxTokensPerDay?: number | undefined;
         maxExecutionsPerDay?: number | undefined;
     } | undefined;
 }>;

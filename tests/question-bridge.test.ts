@@ -286,3 +286,54 @@ test("question reconcile recovers missed events and clears externally resolved q
   assert.match(updates.at(-1)?.view.title ?? "", /问题已回答/);
   questionBridge.stop();
 });
+
+test("question bridge ignores unknown sessions and does not swallow normal chat", async () => {
+  const cards: NotificationView[] = [];
+  const replies: Array<{ requestID: string; answers: string[][] }> = [];
+  const bridge = {
+    getClient: () => ({
+      question: {
+        list: async () => ({ data: [] }),
+        reply: async (input: { requestID: string; answers: string[][] }) => {
+          replies.push(input);
+          return { data: true };
+        },
+        reject: async () => ({ data: true }),
+      },
+      event: {
+        subscribe: async () => ({ stream: (async function* () {})() }),
+      },
+    }),
+  } as unknown as OpenCodeBridge;
+  const questionBridge = new QuestionBridge({
+    bridge,
+    isKnownSession: (id) => id === "ses_known",
+    send: async (view) => {
+      cards.push(view);
+      return { ok: true, messageId: `card_${cards.length}` };
+    },
+    updateCard: async () => {},
+    logger,
+  });
+  const anyBridge = questionBridge as any;
+  await anyBridge.handleAsked({
+    id: "q_unknown",
+    sessionID: "ses_other",
+    questions: singleQuestion,
+  });
+  assert.equal(cards.length, 0);
+  assert.equal(questionBridge.pendingCount(), 0);
+  await anyBridge.handleAsked({
+    id: "q_custom",
+    sessionID: "ses_known",
+    questions: [{ question: "请补充备注", options: [], custom: true }],
+  });
+  assert.equal(cards.length, 1);
+  const normal = await questionBridge.answerText("请总结昨天的群消息");
+  assert.equal(normal.handled, false);
+  assert.equal(replies.length, 0);
+  const short = await questionBridge.answerText("备注内容");
+  assert.equal(short.handled, true);
+  assert.deepEqual(replies, [{ requestID: "q_custom", answers: [["备注内容"]] }]);
+  questionBridge.stop();
+});

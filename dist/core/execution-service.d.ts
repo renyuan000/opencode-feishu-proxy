@@ -70,6 +70,13 @@ export interface ExecutionServiceOptions {
     attachTaskRunSession?(runId: string, sessionId: string, chatId: string): Promise<unknown>;
     finishTaskRun?(runId: string, chatId: string, status: string): Promise<unknown>;
     touchTaskRun?(runId: string, chatId: string): Promise<unknown>;
+    canSpendTokens?(): boolean;
+    onTokenUsage?(input: {
+        role: string;
+        chatId?: string;
+        taskId?: string;
+        usage: import("./opencode.js").PromptUsage;
+    }): void;
 }
 export declare class ExecutionService {
     private readonly options;

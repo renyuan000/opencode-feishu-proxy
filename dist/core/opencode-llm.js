@@ -10,6 +10,9 @@ export class OpenCodeLlmClient {
         this.logger = options.logger ?? createLogger({ scope: "opencode-llm" });
     }
     async complete(messages, signal, options) {
+        if (this.options.canSpendTokens && !this.options.canSpendTokens()) {
+            throw new Error("今日 token 预算已用完（budget.maxTokensPerDay），已停止新的模型调用。");
+        }
         const system = messages.find((message) => message.role === "system")?.content ?? "";
         const user = messages.find((message) => message.role === "user")?.content ?? "";
         const persistentKey = this.options.persistentSession

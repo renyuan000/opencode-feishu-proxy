@@ -323,10 +323,26 @@ export class ExecutionService {
         this.runHeartbeats.delete(run.id);
         await this.options.finishTaskRun?.(run.id, task.chatId, status);
     }
-    async promptWithTimeout(sessionId, input) {
+    async promptWithTimeout(sessionId, input, meta = { role: "execution" }) {
+        if (this.options.canSpendTokens && !this.options.canSpendTokens()) {
+            throw new Error("今日 token 预算已用完（budget.maxTokensPerDay），已停止新的模型调用。");
+        }
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(new Error("execution timed out")), this.options.config.policy.executionTimeoutMinutes * 60_000);
         try {
+            if (this.options.bridge.promptWithUsage) {
+                const result = await this.options.bridge.promptWithUsage(sessionId, {
+                    ...input,
+                    signal: controller.signal,
+                });
+                this.options.onTokenUsage?.({
+                    role: meta.role,
+                    ...(meta.chatId ? { chatId: meta.chatId } : {}),
+                    ...(meta.taskId ? { taskId: meta.taskId } : {}),
+                    usage: result.usage,
+                });
+                return result.text;
+            }
             return await this.options.bridge.prompt(sessionId, { ...input, signal: controller.signal });
         }
         finally {
@@ -554,7 +570,7 @@ export class ExecutionService {
                     directory: taskWorkspace,
                     title: `${this.options.config.opencode.sessionTitlePrefix}:exec:${task.id}`,
                     text: prompt,
-                });
+                }, { role: "execution", chatId: task.chatId, taskId: task.id });
             }
             finally {
                 releaseChild();
@@ -731,7 +747,7 @@ export class ExecutionService {
                     directory: worktree,
                     title: `${this.options.config.opencode.sessionTitlePrefix}:exec:${task.id}`,
                     text: prompt,
-                });
+                }, { role: "execution", chatId: task.chatId, taskId: task.id });
             }
             finally {
                 release();
@@ -860,7 +876,7 @@ export class ExecutionService {
                         `执行摘要：${truncate(input.summary, 800)}`,
                         ...(input.diffStat ? [`diff：${truncate(input.diffStat, 1200)}`] : []),
                     ].join("\n"),
-                });
+                }, { role: "review", chatId: input.task.chatId, taskId: input.task.id });
                 const text = truncate(review.trim(), 800);
                 const conclusion = /结论\s*[:：]\s*(通过|需修改)/.exec(text)?.[1];
                 const verdict = conclusion === "需修改" || /不通过|未通过/.test(text)
@@ -907,7 +923,7 @@ export class ExecutionService {
                     directory: worktree.path,
                     title: `${this.options.config.opencode.sessionTitlePrefix}:exec:${task.id}`,
                     text: prompt,
-                });
+                }, { role: "execution", chatId: task.chatId, taskId: task.id });
             }
             finally {
                 release();

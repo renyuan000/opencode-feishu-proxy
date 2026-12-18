@@ -25,6 +25,10 @@ export class PollingService {
   private running = false;
   private readonly logger: Logger;
   private readonly enabledGroups: Array<{ chatId: string; name?: string }>;
+  private readonly pendingPages = new Map<
+    string,
+    { cursor: string; startTime: number; endTime: number }
+  >();
 
   constructor(private readonly options: PollingOptions) {
     this.logger = options.logger ?? createLogger({ scope: "poller" });
@@ -71,10 +75,12 @@ export class PollingService {
   }
 
   private async pollGroup(chatId: string, name?: string): Promise<void> {
-    const endTime = Date.now();
-    const cursor = this.options.cursors.get(chatId);
-    const startTime =
-      cursor !== undefined
+    const pending = this.pendingPages.get(chatId);
+    const endTime = pending?.endTime ?? Date.now();
+    const cursor = pending ? undefined : this.options.cursors.get(chatId);
+    const startTime = pending
+      ? pending.startTime
+      : cursor !== undefined
         ? Math.max(0, cursor - this.options.overlapMs)
         : endTime - this.options.lookbackMs;
     if (startTime >= endTime) return;
@@ -83,12 +89,30 @@ export class PollingService {
         chatId,
         startTime,
         endTime,
+        pageSize: this.options.pageSize,
+        ...(pending ? { cursor: pending.cursor } : {}),
         maxPages: this.options.maxPages,
         maxMessages: this.options.maxMessagesPerRun,
       });
       if (result.messages.length > 0) {
         await this.options.onBatch(result.messages);
       }
+      if (result.nextCursor) {
+        this.pendingPages.set(chatId, {
+          cursor: result.nextCursor,
+          startTime,
+          endTime,
+        });
+        this.logger.info("poll page truncated; continuing pagination next tick", {
+          chatId,
+          name,
+          messages: result.messages.length,
+          nextCursor: result.nextCursor,
+          windowMs: endTime - startTime,
+        });
+        return;
+      }
+      this.pendingPages.delete(chatId);
       const last = result.messages.reduce<IncomingMessage | undefined>(
         (latest, message) =>
           !latest || message.createdAt >= latest.createdAt ? message : latest,

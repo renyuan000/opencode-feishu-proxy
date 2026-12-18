@@ -47,6 +47,7 @@ export interface ListMessagesInput {
   startTime: number;
   endTime: number;
   cursor?: string;
+  pageSize?: number;
   maxPages: number;
   maxMessages: number;
 }

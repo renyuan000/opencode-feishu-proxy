@@ -6,6 +6,7 @@ export interface PermissionBridgeOptions {
     sendToOwner(text: string): Promise<boolean>;
     sendPermissionCard?(view: PermissionView): Promise<boolean>;
     onSessionCompacted?(sessionId: string): void | Promise<void>;
+    isKnownSession?(sessionId: string): boolean;
     permissionTimeoutMs?: number;
     logger: Logger;
 }
@@ -26,6 +27,7 @@ export declare class PermissionBridge {
     private reconnect;
     private consume;
     pendingCount(): number;
+    pendingSessionIds(): Set<string>;
     private handleCompaction;
     private handleReplied;
     private handleRequest;

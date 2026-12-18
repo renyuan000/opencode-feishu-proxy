@@ -330,18 +330,7 @@ export class ScanService {
       return !this.options.dedup.has(key, message.chat.id) && !this.options.activeMessageIds.has(key);
     });
     if (fresh.length === 0) return;
-    const perSender = new Map<string, number>();
-    const capped = fresh.filter((message) => {
-      const count = (perSender.get(message.sender.id) ?? 0) + 1;
-      if (count > this.options.config.botReply.maxMessagesPerSenderPerRun) return false;
-      perSender.set(message.sender.id, count);
-      return true;
-    });
-    if (capped.length < fresh.length) {
-      this.options.logger.warn("per-sender message cap applied", {
-        dropped: fresh.length - capped.length,
-      });
-    }
+    const capped = fresh;
     for (const message of capped) {
       this.options.activeMessageIds.add(`${message.platform}:${message.messageId}`);
     }

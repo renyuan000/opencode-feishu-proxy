@@ -17,6 +17,7 @@ export interface PermissionBridgeOptions {
   sendToOwner(text: string): Promise<boolean>;
   sendPermissionCard?(view: PermissionView): Promise<boolean>;
   onSessionCompacted?(sessionId: string): void | Promise<void>;
+  isKnownSession?(sessionId: string): boolean;
   permissionTimeoutMs?: number;
   logger: Logger;
 }
@@ -240,6 +241,12 @@ export class PermissionBridge {
     return this.pending.size;
   }
 
+  pendingSessionIds(): Set<string> {
+    return new Set(
+      [...this.pending.values()].map((request) => request.sessionID).filter(Boolean),
+    );
+  }
+
   private async handleCompaction(event: any): Promise<boolean> {
     if (event?.type !== "session.compacted" && event?.type !== "session.next.compaction.ended") {
       return false;
@@ -287,6 +294,17 @@ export class PermissionBridge {
         : {}),
     };
     if (!request.requestID || this.pending.has(request.requestID)) return;
+    if (
+      request.sessionID &&
+      this.options.isKnownSession &&
+      !this.options.isKnownSession(request.sessionID)
+    ) {
+      this.options.logger.debug("ignoring permission from unknown session", {
+        requestID: request.requestID,
+        sessionId: request.sessionID,
+      });
+      return;
+    }
     request.createdAt = Date.now();
     this.pending.set(request.requestID, request);
     this.scheduleTimeout(request);
