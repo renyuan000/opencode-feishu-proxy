@@ -5476,7 +5476,7 @@ export class ProxyRuntime {
         }
     }
     async selectDocumentContext(input) {
-        const candidates = input.documents.filter((doc) => doc.outline.length > 0);
+        const candidates = input.documents.filter((doc) => doc.outline.length > 0 || doc.chunks.length > 0);
         if (candidates.length === 0)
             return undefined;
         const docBlocks = candidates.map((doc, index) => {
@@ -5484,15 +5484,15 @@ export class ProxyRuntime {
                 .slice(0, 40)
                 .map((item) => `${"  ".repeat(Math.max(0, item.level - 1))}- ${item.title} (chunk ${item.chunkIndex + 1})`)
                 .join("\n");
+            const previewLimit = doc.outline.length > 0 ? 6 : 24;
             const previews = doc.chunks
-                .slice(0, 6)
+                .slice(0, previewLimit)
                 .map((chunk) => `[${chunk.id}${chunk.headingPath.length > 0 ? ` ${chunk.headingPath.join(" > ")}` : ""}] ${chunk.preview}`)
                 .join("\n");
             return [
                 `文档 ${index + 1}: ${doc.name ?? doc.messageId}（messageId=${doc.messageId}，${doc.chars} 字符，质量=${doc.quality.score.toFixed(2)}）`,
-                "目录：",
-                outline,
-                ...(previews ? ["章节预览：", previews] : []),
+                ...(outline ? ["目录：", outline] : ["目录：无（按分块预览选择）"]),
+                ...(previews ? [doc.outline.length > 0 ? "章节预览：" : "分块预览：", previews] : []),
             ].join("\n");
         });
         try {
@@ -5503,6 +5503,7 @@ export class ProxyRuntime {
                         "你是文档章节选择器，只输出严格 JSON，不分析、不总结。",
                         '输出格式：{"documents":[{"messageId":"...","chunkIds":["c1"],"reason":"..."}]}',
                         "只选择与任务必要相关的章节；无关文档不要出现在 documents 中。",
+                        "chunkIds 使用候选预览中的 [cN] 标识；无目录文档请根据分块预览选择。",
                         "如果文档不需要，省略该文档；如果都不需要，返回 {\"documents\":[]}。",
                         "不确定时宁可多选相邻章节，不要漏选。",
                     ].join("\n"),

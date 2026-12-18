@@ -679,7 +679,9 @@ export class ContextService {
       this.options.documentSelectFor &&
       documentEntries.some(
         (item) =>
-          item.bundle && item.bundle.text.length > documentBudget && item.bundle.outline.length > 0,
+          item.bundle &&
+          item.bundle.text.length > documentBudget &&
+          (item.bundle.outline.length > 0 || item.bundle.chunks.length > 1),
       )
     ) {
       const candidates: DocumentSelectCandidate[] = documentEntries

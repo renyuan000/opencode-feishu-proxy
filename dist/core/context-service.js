@@ -518,7 +518,9 @@ export class ContextService {
         const documentBudget = documentEntries.length > 0 ? Math.max(3_000, Math.floor(14_000 / documentEntries.length)) : 0;
         let selectedDocuments;
         if (this.options.documentSelectFor &&
-            documentEntries.some((item) => item.bundle && item.bundle.text.length > documentBudget && item.bundle.outline.length > 0)) {
+            documentEntries.some((item) => item.bundle &&
+                item.bundle.text.length > documentBudget &&
+                (item.bundle.outline.length > 0 || item.bundle.chunks.length > 1))) {
             const candidates = documentEntries
                 .filter((item) => Boolean(item.bundle))
                 .map((item) => ({
