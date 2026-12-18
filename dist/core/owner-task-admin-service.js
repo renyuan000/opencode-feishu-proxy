@@ -322,6 +322,7 @@ export class OwnerTaskAdminService {
             await this.options.tasks.save(task);
             this.options.pending.deleteForTask(id);
             await this.options.sessionManager.archiveTaskChildren(id);
+            await this.options.onTaskCanceled?.(task);
             await this.options.audit.append({
                 actor: { system: true },
                 action: "task_canceled",

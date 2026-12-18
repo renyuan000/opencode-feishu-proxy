@@ -27,6 +27,7 @@ export interface OwnerTaskAdminServiceOptions {
   analyzeTask(task: TaskRecord): Promise<void>;
   track<T>(promise: Promise<T>): Promise<T>;
   forgetTask(chatId: string, taskId: string): void;
+  onTaskCanceled?(task: TaskRecord): Promise<void> | void;
 }
 
 export class OwnerTaskAdminService {
@@ -351,6 +352,7 @@ export class OwnerTaskAdminService {
       await this.options.tasks.save(task);
       this.options.pending.deleteForTask(id);
       await this.options.sessionManager.archiveTaskChildren(id);
+      await this.options.onTaskCanceled?.(task);
       await this.options.audit.append({
         actor: { system: true },
         action: "task_canceled",

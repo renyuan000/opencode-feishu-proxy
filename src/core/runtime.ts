@@ -724,6 +724,7 @@ export class ProxyRuntime {
       analyzeTask: (task) => this.analyzeTask(task),
       track: (promise) => this.track(promise),
       forgetTask: (chatId, taskId) => this.tasks.forgetTask(chatId, taskId),
+      onTaskCanceled: (task) => this.onTaskCanceled(task),
     });
     this.ownerCommandService = new OwnerCommandService({
       pending: this.pending as unknown as PendingStore,
@@ -1938,6 +1939,17 @@ export class ProxyRuntime {
   private async updateAnalysisProgress(task: TaskRecord, stage: string, detail?: string): Promise<void> {
     const ownerId = this.ownerOpenId();
     if (!ownerId) return;
+    const fresh = await this.tasks.get(task.id).catch(() => undefined);
+    if (
+      fresh &&
+      (fresh.state === "canceled" ||
+        fresh.state === "rejected" ||
+        fresh.state === "done" ||
+        fresh.archivedAt)
+    ) {
+      await this.clearAnalysisProgressCard(task.id);
+      return;
+    }
     const group =
       task.chatName && task.chatName.trim() && task.chatName !== task.chatId
         ? task.chatName
@@ -1953,6 +1965,11 @@ export class ProxyRuntime {
           meta: "分析中",
           ...(detail ? { detail } : {}),
         },
+      ],
+      footer: `任务ID：${task.id}`,
+      actions: [
+        { label: "取消任务", action: "task_cancel", taskId: task.id, type: "danger" },
+        { label: "删除", action: "task_delete_request", taskId: task.id, type: "danger" },
       ],
     };
     const persisted = await this.tasks.get(task.id).catch(() => undefined);
@@ -2369,6 +2386,47 @@ export class ProxyRuntime {
         error: toErrorMessage(error),
       });
     });
+  }
+
+  private async onTaskCanceled(task: TaskRecord): Promise<void> {
+    this.analysisProgressCards.delete(task.id);
+    this.executionProgressCards.delete(task.id);
+    const ownerId = this.ownerOpenId();
+    if (!ownerId) return;
+    const fresh = (await this.tasks.get(task.id).catch(() => undefined)) ?? task;
+    const group =
+      fresh.chatName && fresh.chatName.trim() && fresh.chatName !== fresh.chatId
+        ? fresh.chatName
+        : (await this.describeTask(fresh).catch(() => undefined))?.chatLabel ??
+          this.config.platforms.feishu.groups.find((item) => item.chatId === fresh.chatId)?.name ??
+          "群";
+    const view: NotificationView = {
+      title: `任务已取消 · ${group}`,
+      headerMeta: { right: "canceled" },
+      sections: [
+        {
+          title: fresh.title,
+          meta: "已取消",
+          detail: "已停止后台任务和关联会话；不会继续分析、执行或推送。",
+          ...(fresh.messageLink
+            ? { link: { label: "查看原消息", url: fresh.messageLink } }
+            : {}),
+        },
+      ],
+      footer: `任务ID：${fresh.id}`,
+      actions: [
+        { label: "重新分析", action: "task_reanalyze", taskId: fresh.id },
+        { label: "删除", action: "task_delete_request", taskId: fresh.id, type: "danger" },
+      ],
+    };
+    await this.sendTaskStatusCard(fresh.id, view).catch((error) => {
+      this.logger.warn("failed to update canceled task card", {
+        taskId: fresh.id,
+        error: toErrorMessage(error),
+      });
+    });
+    this.taskLinks.clearNotificationCard(fresh.id, "progress");
+    this.taskLinks.clearNotificationCard(fresh.id, "execution_progress");
   }
 
   private async sendTaskStatusCard(

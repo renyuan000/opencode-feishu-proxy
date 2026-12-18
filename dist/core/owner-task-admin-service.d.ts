@@ -25,6 +25,7 @@ export interface OwnerTaskAdminServiceOptions {
     analyzeTask(task: TaskRecord): Promise<void>;
     track<T>(promise: Promise<T>): Promise<T>;
     forgetTask(chatId: string, taskId: string): void;
+    onTaskCanceled?(task: TaskRecord): Promise<void> | void;
 }
 export declare class OwnerTaskAdminService {
     private readonly options;

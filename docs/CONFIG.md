@@ -148,6 +148,7 @@ ATME_OPENCODE_URL=http://127.0.0.1:19876
 - 代答审批卡支持卡片内直接编辑：输入框修改后可点「保存草稿」，无需重新生成；已处理的卡片带「关闭」按钮可直接消失。
 - 纯确认/致谢类 @我 消息（如“好的/收到/哦哦，我懂你意思了”）会被识别为致谢并跳过，不创建代答任务；草稿为空时也不发送空审批卡，改为私聊一句知会。
 - `reply.fastReply`：默认在当前配置缺失时按 `enabled=true, maxChars=160, minConfidence=0.85` 兜底；只有 actionability=question、置信度达标、文本短且不含承诺/排期词时自动回复，否则走审批。若要显式配置对象，请写明 `enabled: true`。
+- 分析中在进度卡点「取消任务」会立刻中止关联 OpenCode 会话、取消 run、把卡片原地更新为「任务已取消」，正在进行的分析返回后不再发进度/结果卡；「删除」同样先取消再走确认删除。
 - `concurrency.analysisTimeoutMs`（默认 180000）是分析“无进展”超时：期间会查询 OpenCode session 状态，`busy`/`retry` 会刷新活动时间；只有长期没有进展才中止。`concurrency.analysisMaxTimeoutMs`（默认 30 分钟）是硬上限。超时后先收留晚到结果，仍无结果才 aborted+清空 session。
 - 飞书 PATCH 有 14 天限制；旧卡更新失败应标记/降级为新卡，不要假设可永久更新。
 

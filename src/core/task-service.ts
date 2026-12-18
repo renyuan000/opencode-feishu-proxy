@@ -87,6 +87,17 @@ export interface TaskServiceOptions {
 export class TaskService {
   constructor(private readonly options: TaskServiceOptions) {}
 
+  private async isAnalysisCanceled(taskId: string): Promise<boolean> {
+    const current = await this.options.tasks.get(taskId).catch(() => undefined);
+    return Boolean(
+      current &&
+        (current.state === "canceled" ||
+          current.state === "rejected" ||
+          current.state === "done" ||
+          current.archivedAt),
+    );
+  }
+
   async analyzeTask(task: TaskRecord): Promise<void> {
     const startedAt = Date.now();
     task.analysisStartedAt = startedAt;
@@ -159,6 +170,10 @@ export class TaskService {
     let analysis: TaskAnalysis | undefined;
     let verification: AnalysisVerification | undefined;
     try {
+      if (await this.isAnalysisCanceled(task.id)) {
+        if (run) await this.options.finishTaskRun?.(run.id, task.chatId, "canceled");
+        return;
+      }
       await this.options.onAnalysisStage?.(task, "读取上下文", "正在整理原消息、群上下文和文件");
       analysis = await this.buildAnalysis(
         task,
@@ -168,9 +183,17 @@ export class TaskService {
           if (run) await this.options.attachTaskRunSession?.(run.id, sessionId, task.chatId);
         },
       );
+      if (await this.isAnalysisCanceled(task.id)) {
+        if (run) await this.options.finishTaskRun?.(run.id, task.chatId, "canceled");
+        return;
+      }
       await this.options.onAnalysisStage?.(task, "核实分析", "正在检查分析结果与证据");
       verification = await this.verifyAnalysis(task, analysis, controller.signal);
     } catch (error) {
+      if (await this.isAnalysisCanceled(task.id)) {
+        if (run) await this.options.finishTaskRun?.(run.id, task.chatId, "canceled");
+        return;
+      }
       const timedOut = controller.signal.aborted;
       if (timedOut && analysisSessionId) {
         const directory = await this.analysisDirectory(task).catch(() => undefined);
@@ -190,6 +213,10 @@ export class TaskService {
       clearInterval(timer);
       clearTimeout(longTimer);
       if (heartbeat) clearInterval(heartbeat);
+    }
+    if (await this.isAnalysisCanceled(task.id)) {
+      if (run) await this.options.finishTaskRun?.(run.id, task.chatId, "canceled");
+      return;
     }
     analysis.verification = verification;
     const isReport =

@@ -83,6 +83,7 @@ export interface TaskServiceOptions {
 export declare class TaskService {
     private readonly options;
     constructor(options: TaskServiceOptions);
+    private isAnalysisCanceled;
     analyzeTask(task: TaskRecord): Promise<void>;
     appendSupplement(task: TaskRecord, message: IncomingMessage): Promise<TaskRecord["state"]>;
     private mergeRelatedMessages;

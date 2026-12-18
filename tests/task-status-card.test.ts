@@ -291,3 +291,42 @@ test("status card reuses the analysis progress card in place", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("canceling a task updates the task card to canceled in place", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-status-cancel-"));
+  try {
+    const adapter = new Adapter();
+    const runtime = new ProxyRuntime({ platform: adapter, bridge: new Bridge(), loaded: cfg(dir) });
+    await runtime.start();
+    const anyRuntime = runtime as any;
+    const cancelTask = statusTask({ id: "task_abc123def456", state: "analyzing" });
+    await anyRuntime.tasks.save(cancelTask);
+    anyRuntime.taskLinks.upsertNotification({
+      taskId: cancelTask.id,
+      chatId: "chat",
+      kind: "progress",
+      title: "正在分析 · 产品群",
+      summary: "确认/完成服务部署到 118",
+      cardMessageId: "progress_card_cancel",
+    });
+    const result = await adapter.act({
+      platform: "feishu",
+      actionId: "cancel1",
+      taskId: cancelTask.id,
+      action: "task_cancel",
+      chatId: "dm",
+      messageId: "progress_card_cancel",
+      actor: { platform: "feishu", id: "owner" },
+    });
+    assert.equal(result.ok, true);
+    const saved = await anyRuntime.tasks.get(cancelTask.id);
+    assert.equal(saved?.state, "canceled");
+    assert.equal(adapter.updates.length, 1);
+    assert.equal(adapter.updates[0]?.messageId, "progress_card_cancel");
+    const card = adapter.updates[0]?.message as { card?: { title?: string } };
+    assert.match(JSON.stringify(card), /任务已取消/);
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

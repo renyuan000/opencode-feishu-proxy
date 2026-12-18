@@ -145,6 +145,7 @@ export declare class ProxyRuntime {
     private notifyAutoReply;
     private loadPendingDeleteViews;
     private persistPendingDeleteViews;
+    private onTaskCanceled;
     private sendTaskStatusCard;
     private sendOwnerNotification;
     private sendOwnerNotificationResult;
