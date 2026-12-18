@@ -74,6 +74,7 @@ export interface OpenCodeBridge {
   listChildren?(sessionId: string, directory?: string): Promise<SessionInfo[]>;
   abort?(sessionId: string, directory?: string): Promise<void>;
   readLastAssistantMessage?(sessionId: string, directory?: string): Promise<AssistantMessageResult>;
+  sessionStatus?(sessionId: string, directory?: string): Promise<"idle" | "busy" | "retry" | "unknown">;
 }
 
 function providerError(data: unknown): Error | undefined {
@@ -135,6 +136,21 @@ async function readLastAssistantMessage(
   });
   if (result.error) throw new Error(`list messages failed: ${formatError(result.error)}`);
   return lastAssistantMessageResult(result.data);
+}
+
+async function sessionStatus(
+  client: OpencodeClient,
+  sessionId: string,
+  directory?: string,
+): Promise<"idle" | "busy" | "retry" | "unknown"> {
+  const result = await client.session.status(directory ? { directory } : undefined);
+  if (result.error || !result.data) return "unknown";
+  const entry = (result.data as Record<string, { type?: unknown }>)[sessionId];
+  if (!entry || typeof entry.type !== "string") return "idle";
+  if (entry.type === "busy" || entry.type === "retry" || entry.type === "idle") {
+    return entry.type;
+  }
+  return "unknown";
 }
 
 export class HttpOpenCodeBridge implements OpenCodeBridge {
@@ -391,6 +407,13 @@ export class HttpOpenCodeBridge implements OpenCodeBridge {
     return readLastAssistantMessage(this.client, sessionId, directory);
   }
 
+  async sessionStatus(
+    sessionId: string,
+    directory?: string,
+  ): Promise<"idle" | "busy" | "retry" | "unknown"> {
+    return sessionStatus(this.client, sessionId, directory);
+  }
+
   async clearSessionMessages(
     sessionId: string,
     directory?: string,
@@ -614,6 +637,13 @@ export class InjectedOpenCodeBridge implements OpenCodeBridge {
     directory?: string,
   ): Promise<AssistantMessageResult> {
     return readLastAssistantMessage(this.client, sessionId, directory);
+  }
+
+  async sessionStatus(
+    sessionId: string,
+    directory?: string,
+  ): Promise<"idle" | "busy" | "retry" | "unknown"> {
+    return sessionStatus(this.client, sessionId, directory);
   }
 
   async clearSessionMessages(

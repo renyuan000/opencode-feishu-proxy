@@ -32,8 +32,54 @@ export class TaskService {
             }, 15_000)
             : undefined;
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(new Error("analysis timed out")), this.options.config.concurrency.analysisTimeoutMs);
+        const idleTimeoutMs = this.options.config.concurrency.analysisTimeoutMs;
+        const maxTimeoutMs = this.options.config.concurrency.analysisMaxTimeoutMs ?? 30 * 60_000;
+        const analysisStartAt = Date.now();
+        let lastActiveAt = analysisStartAt;
         let analysisSessionId;
+        let analysisDirectory = await this.analysisDirectory(task).catch(() => undefined);
+        let statusChecking = false;
+        const checkIntervalMs = Math.max(20, Math.min(10_000, Math.floor(idleTimeoutMs / 3)));
+        const timer = setInterval(() => {
+            if (controller.signal.aborted || statusChecking)
+                return;
+            const now = Date.now();
+            if (now - analysisStartAt > maxTimeoutMs) {
+                controller.abort(new Error("analysis hard timed out"));
+                return;
+            }
+            if (!analysisSessionId || !analysisDirectory) {
+                if (now - lastActiveAt > idleTimeoutMs) {
+                    controller.abort(new Error("analysis idle timed out"));
+                }
+                return;
+            }
+            const sessionId = analysisSessionId;
+            const directory = analysisDirectory;
+            statusChecking = true;
+            const statusPromise = this.options.sessionManager.sessionStatus
+                ? this.options.sessionManager.sessionStatus(sessionId, directory)
+                : Promise.resolve("unknown");
+            void statusPromise
+                .then((state) => {
+                if (state === "busy" || state === "retry") {
+                    lastActiveAt = Date.now();
+                    return;
+                }
+                if (Date.now() - lastActiveAt > idleTimeoutMs) {
+                    controller.abort(new Error("analysis idle timed out"));
+                }
+            })
+                .catch(() => {
+                if (Date.now() - lastActiveAt > idleTimeoutMs) {
+                    controller.abort(new Error("analysis idle timed out"));
+                }
+            })
+                .finally(() => {
+                statusChecking = false;
+            });
+        }, checkIntervalMs);
+        timer.unref?.();
         let analysis;
         let verification;
         try {
@@ -59,13 +105,12 @@ export class TaskService {
                 }
             }
             if (!analysis) {
-                await this.options.onAnalysisDone?.(task);
                 await this.failAnalysis(task, run, error, timedOut, analysisSessionId);
                 return;
             }
         }
         finally {
-            clearTimeout(timer);
+            clearInterval(timer);
             clearTimeout(longTimer);
             if (heartbeat)
                 clearInterval(heartbeat);
@@ -167,7 +212,6 @@ ${truncate(this.formatReport(analysis), 3800)}`);
                 latest.analysisPendingAt = undefined;
                 latest.updatedAt = Date.now();
                 await this.options.tasks.save(latest);
-                await this.options.onAnalysisDone?.(latest);
                 await this.notifyTaskAction({
                     title: "分析补充重跑已达上限",
                     task: latest,
@@ -220,7 +264,6 @@ ${truncate(this.formatReport(analysis), 3800)}`);
             task.lastNudgeAt = Date.now();
             task.updatedAt = Date.now();
             await this.options.tasks.save(task);
-            await this.options.onAnalysisDone?.(task);
             await this.notifyTaskAction({
                 title: "任务需要补充信息",
                 task,
@@ -234,11 +277,9 @@ ${truncate(this.formatReport(analysis), 3800)}`);
             return;
         }
         if (task.ownerDirect && this.options.autoExecute) {
-            await this.options.onAnalysisDone?.(task);
             await this.options.autoExecute(task, analysis);
             return;
         }
-        await this.options.onAnalysisDone?.(task);
         await this.options.sendApproval(task, analysis);
     }
     async appendSupplement(task, message) {
@@ -963,13 +1004,12 @@ ${truncate(this.formatReport(analysis), 3800)}`);
             type: "analysis.failed",
             payload: { error: toErrorMessage(error), timedOut },
         });
-        const timeoutSeconds = Math.round(this.options.config.concurrency.analysisTimeoutMs / 1000);
         await this.notifyTaskAction({
             title: timedOut ? "任务分析超时" : "任务分析失败",
             task,
             detail: timedOut
                 ? [
-                    `分析耗时超过 ${timeoutSeconds} 秒，已停止后台任务并回收会话。`,
+                    `分析长时间没有进展（或超过最大时长），已停止后台任务并回收会话。`,
                     ...(critical && retryCount <= 4
                         ? [`已安排自动重试（${retryCount}/4）；下次尝试：${new Date(task.analysisRetryAt ?? Date.now()).toLocaleString()}`]
                         : []),

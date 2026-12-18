@@ -1334,6 +1334,7 @@ export declare const AppConfigSchema: z.ZodObject<{
         replyTimeoutMs: z.ZodOptional<z.ZodNumber>;
         scanTimeoutMs: z.ZodDefault<z.ZodNumber>;
         analysisTimeoutMs: z.ZodDefault<z.ZodNumber>;
+        analysisMaxTimeoutMs: z.ZodOptional<z.ZodNumber>;
         analysisLateResultGraceMs: z.ZodOptional<z.ZodNumber>;
         maxRetries: z.ZodDefault<z.ZodNumber>;
         retryDelayMs: z.ZodDefault<z.ZodNumber>;
@@ -1350,6 +1351,7 @@ export declare const AppConfigSchema: z.ZodObject<{
         retryDelayMs: number;
         intentTimeoutMs?: number | undefined;
         replyTimeoutMs?: number | undefined;
+        analysisMaxTimeoutMs?: number | undefined;
         analysisLateResultGraceMs?: number | undefined;
     }, {
         global?: number | undefined;
@@ -1362,6 +1364,7 @@ export declare const AppConfigSchema: z.ZodObject<{
         replyTimeoutMs?: number | undefined;
         scanTimeoutMs?: number | undefined;
         analysisTimeoutMs?: number | undefined;
+        analysisMaxTimeoutMs?: number | undefined;
         analysisLateResultGraceMs?: number | undefined;
         maxRetries?: number | undefined;
         retryDelayMs?: number | undefined;
@@ -1725,6 +1728,7 @@ export declare const AppConfigSchema: z.ZodObject<{
         retryDelayMs: number;
         intentTimeoutMs?: number | undefined;
         replyTimeoutMs?: number | undefined;
+        analysisMaxTimeoutMs?: number | undefined;
         analysisLateResultGraceMs?: number | undefined;
     };
     repos: {
@@ -2136,6 +2140,7 @@ export declare const AppConfigSchema: z.ZodObject<{
         replyTimeoutMs?: number | undefined;
         scanTimeoutMs?: number | undefined;
         analysisTimeoutMs?: number | undefined;
+        analysisMaxTimeoutMs?: number | undefined;
         analysisLateResultGraceMs?: number | undefined;
         maxRetries?: number | undefined;
         retryDelayMs?: number | undefined;

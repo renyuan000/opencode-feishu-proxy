@@ -86,6 +86,7 @@ export interface OpenCodeBridge {
     listChildren?(sessionId: string, directory?: string): Promise<SessionInfo[]>;
     abort?(sessionId: string, directory?: string): Promise<void>;
     readLastAssistantMessage?(sessionId: string, directory?: string): Promise<AssistantMessageResult>;
+    sessionStatus?(sessionId: string, directory?: string): Promise<"idle" | "busy" | "retry" | "unknown">;
 }
 export declare class HttpOpenCodeBridge implements OpenCodeBridge {
     private readonly options;
@@ -128,6 +129,7 @@ export declare class HttpOpenCodeBridge implements OpenCodeBridge {
     deleteSession(sessionId: string): Promise<void>;
     abort(sessionId: string, directory?: string): Promise<void>;
     readLastAssistantMessage(sessionId: string, directory?: string): Promise<AssistantMessageResult>;
+    sessionStatus(sessionId: string, directory?: string): Promise<"idle" | "busy" | "retry" | "unknown">;
     clearSessionMessages(sessionId: string, directory?: string, keepRecent?: number): Promise<void>;
 }
 export declare class InjectedOpenCodeBridge implements OpenCodeBridge {
@@ -162,6 +164,7 @@ export declare class InjectedOpenCodeBridge implements OpenCodeBridge {
     deleteSession(sessionId: string): Promise<void>;
     abort(sessionId: string, directory?: string): Promise<void>;
     readLastAssistantMessage(sessionId: string, directory?: string): Promise<AssistantMessageResult>;
+    sessionStatus(sessionId: string, directory?: string): Promise<"idle" | "busy" | "retry" | "unknown">;
     clearSessionMessages(sessionId: string, directory?: string, keepRecent?: number): Promise<void>;
 }
 export interface ExecutorOptions {

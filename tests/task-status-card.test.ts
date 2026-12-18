@@ -262,3 +262,32 @@ test("delete cancel restores the original card even after a restart", async () =
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("status card reuses the analysis progress card in place", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-status-reuse-progress-"));
+  try {
+    const adapter = new Adapter();
+    const runtime = new ProxyRuntime({ platform: adapter, bridge: new Bridge(), loaded: cfg(dir) });
+    await runtime.start();
+    const anyRuntime = runtime as any;
+    const task = statusTask({ statusCardMessageId: undefined });
+    await anyRuntime.tasks.save(task);
+    anyRuntime.taskLinks.upsertNotification({
+      taskId: task.id,
+      chatId: task.chatId,
+      kind: "progress",
+      title: "正在分析 · 产品群",
+      summary: task.title,
+      cardMessageId: "progress_card_1",
+    });
+
+    const updated = await anyRuntime.sendTaskStatusCard(task.id, view("任务分析超时 · 产品群"));
+    assert.equal(updated.messageId, "progress_card_1");
+    assert.equal(adapter.sent.length, 0);
+    assert.equal(adapter.updates.length, 1);
+    assert.equal(adapter.updates[0]?.messageId, "progress_card_1");
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

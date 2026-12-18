@@ -48,6 +48,18 @@ async function readLastAssistantMessage(client, sessionId, directory) {
         throw new Error(`list messages failed: ${formatError(result.error)}`);
     return lastAssistantMessageResult(result.data);
 }
+async function sessionStatus(client, sessionId, directory) {
+    const result = await client.session.status(directory ? { directory } : undefined);
+    if (result.error || !result.data)
+        return "unknown";
+    const entry = result.data[sessionId];
+    if (!entry || typeof entry.type !== "string")
+        return "idle";
+    if (entry.type === "busy" || entry.type === "retry" || entry.type === "idle") {
+        return entry.type;
+    }
+    return "unknown";
+}
 export class HttpOpenCodeBridge {
     options;
     logger;
@@ -280,6 +292,9 @@ export class HttpOpenCodeBridge {
     async readLastAssistantMessage(sessionId, directory) {
         return readLastAssistantMessage(this.client, sessionId, directory);
     }
+    async sessionStatus(sessionId, directory) {
+        return sessionStatus(this.client, sessionId, directory);
+    }
     async clearSessionMessages(sessionId, directory, keepRecent = 0) {
         const sessionClient = this.client.session;
         for (let attempt = 1; attempt <= 5; attempt += 1) {
@@ -491,6 +506,9 @@ export class InjectedOpenCodeBridge {
     }
     async readLastAssistantMessage(sessionId, directory) {
         return readLastAssistantMessage(this.client, sessionId, directory);
+    }
+    async sessionStatus(sessionId, directory) {
+        return sessionStatus(this.client, sessionId, directory);
     }
     async clearSessionMessages(sessionId, directory, keepRecent = 0) {
         const sessionClient = this.client.session;

@@ -727,6 +727,14 @@ export class SessionManager {
     }
   }
 
+  async sessionStatus(
+    sessionId: string,
+    directory?: string,
+  ): Promise<"idle" | "busy" | "retry" | "unknown"> {
+    if (!this.options.bridge.sessionStatus) return "unknown";
+    return this.options.bridge.sessionStatus(sessionId, directory);
+  }
+
   async runEphemeral(
     input: WorkerInput,
     promptText: string,

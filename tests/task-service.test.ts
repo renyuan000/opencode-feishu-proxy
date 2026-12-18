@@ -393,3 +393,133 @@ test("analysis timeout without a late result aborts and clears the session", asy
   assert.ok(view);
   assert.equal(view.title, "任务分析超时 · 群");
 });
+
+test("analysis stays alive while opencode session is busy", async () => {
+  const saved = new Map<string, TaskRecord>();
+  let approved = 0;
+  const service = new TaskService({
+    config: {
+      policy: { autoAnalyzeTasks: false },
+      filter: { profile: { keywords: [] } },
+      memory: { enabled: false, extract: false },
+      platforms: { feishu: { groups: [] } },
+      repos: [],
+      concurrency: { analysisTimeoutMs: 40, analysisMaxTimeoutMs: 2000 },
+    } as unknown as AppConfig,
+    stateDir: "/tmp",
+    tasks: {
+      get: async (taskId: string) => saved.get(taskId),
+      list: async () => [...saved.values()],
+      save: async (task: TaskRecord) => {
+        saved.set(task.id, task);
+      },
+    } as any,
+    audit: { append: async () => undefined } as any,
+    contextService: {} as any,
+    sessionManager: {
+      sessionStatus: async () => "busy",
+    } as any,
+    logger: { warn() {}, info() {}, error() {}, child() { return this; } } as any,
+    readOnlyPermission: [],
+    resolveProject: async () => ({ worktree: "/tmp", resolved: true }),
+    projectId: () => undefined,
+    memory: { upsert: () => {}, flush: async () => {} } as any,
+    startAnalysis: () => {},
+    sendToApprover: async () => true,
+    sendApproval: async () => {
+      approved += 1;
+    },
+  } as any);
+
+  const task: TaskRecord = { ...candidateTaskForRerun(), state: "analyzing" };
+  saved.set(task.id, task);
+  const analysis = {
+    taskId: task.id,
+    version: 1,
+    needsInfo: false,
+    goal: "g",
+    scope: ["s"],
+    outOfScope: [],
+    repos: [],
+    files: ["a.ts"],
+    plan: [{ step: "s" }],
+    commands: [],
+    risks: [],
+    openQuestions: [],
+    acceptanceCriteria: ["a"],
+    model: "m",
+    createdAt: Date.now(),
+    planHash: "h",
+  };
+  (service as any).buildAnalysis = async (_t: TaskRecord, _signal: AbortSignal, onSession?: (id: string) => void) => {
+    await onSession?.("session-busy");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    return analysis;
+  };
+  (service as any).verifyAnalysis = async () => ({
+    drift: "none",
+    reasons: [],
+    unverifiedIdentifiers: [],
+    checked: [],
+  });
+
+  await service.analyzeTask(task);
+  assert.equal(approved, 1);
+  assert.equal(saved.get(task.id)?.state, "awaiting_approval");
+});
+
+test("analysis aborts when opencode session stays idle past timeout", async () => {
+  const saved = new Map<string, TaskRecord>();
+  let view: NotificationView | undefined;
+  const service = new TaskService({
+    config: {
+      policy: { autoAnalyzeTasks: false },
+      filter: { profile: { keywords: [] } },
+      memory: { enabled: false, extract: false },
+      platforms: { feishu: { groups: [] } },
+      repos: [],
+      concurrency: { analysisTimeoutMs: 40, analysisMaxTimeoutMs: 2000, analysisLateResultGraceMs: 0 },
+    } as unknown as AppConfig,
+    stateDir: "/tmp",
+    tasks: {
+      get: async (taskId: string) => saved.get(taskId),
+      list: async () => [...saved.values()],
+      save: async (task: TaskRecord) => {
+        saved.set(task.id, task);
+      },
+    } as any,
+    audit: { append: async () => undefined } as any,
+    contextService: {} as any,
+    sessionManager: {
+      sessionStatus: async () => "idle",
+      abortSession: async () => undefined,
+      clearSessionMessages: async () => undefined,
+    } as any,
+    logger: { warn() {}, info() {}, error() {}, child() { return this; } } as any,
+    readOnlyPermission: [],
+    resolveProject: async () => ({ worktree: "/tmp", resolved: true }),
+    projectId: () => undefined,
+    memory: { upsert: () => {}, flush: async () => {} } as any,
+    startAnalysis: () => {},
+    sendToApprover: async () => true,
+    sendOwnerNotification: async (input: NotificationView) => {
+      view = input;
+      return true;
+    },
+    sendApproval: async () => {},
+  } as any);
+
+  const task: TaskRecord = { ...candidateTaskForRerun(), state: "analyzing" };
+  saved.set(task.id, task);
+  (service as any).buildAnalysis = async (_t: TaskRecord, signal: AbortSignal, onSession?: (id: string) => void) => {
+    await onSession?.("session-idle");
+    await new Promise<never>((_resolve, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason ?? new Error("aborted")));
+    });
+  };
+
+  await service.analyzeTask(task);
+  assert.equal(saved.get(task.id)?.state, "needs_info");
+  assert.ok(view);
+  assert.equal(view.title, "任务分析超时 · 群");
+});

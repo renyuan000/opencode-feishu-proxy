@@ -560,6 +560,11 @@ export class SessionManager {
             await this.options.bridge.clearSessionMessages(sessionId, directory, keepRecent);
         }
     }
+    async sessionStatus(sessionId, directory) {
+        if (!this.options.bridge.sessionStatus)
+            return "unknown";
+        return this.options.bridge.sessionStatus(sessionId, directory);
+    }
     async runEphemeral(input, promptText, signal, attachments) {
         const releaseSlot = await this.visionSlots.acquire(signal);
         let sessionId;

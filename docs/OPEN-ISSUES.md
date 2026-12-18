@@ -308,15 +308,22 @@ Conclusions:
 - 生产 `HybridFeishuAdapter` 已转发 `updateMessage`，进度卡/最终卡/旧卡复用可以原地更新；更新失败才降级发新卡。
 
 
-## Current gaps (2026-12-17)
+## Current gaps (2026-12-18)
 
 ### P0 / Harness reliability（仍未完成）
 
-- Real Feishu + real OpenCode E2E 仍未成为强制 CI 门禁。
-- 任务分析 late-result / 原 session 继续分析未完成。
-- push / PR / merge 二次审批未实现；执行器不会自动推送。
-- 旧任务（`needs_info/group_scan`）与旧 OpenCode session 缺少自动清理/迁移。
+- Real Feishu + real OpenCode 完整 E2E 仍未成为强制 CI 门禁（已有只读 `e2e:smoke` 脚本；"审批→执行→测试→diff"完整链路未固定回归）。
+- 旧任务（`needs_info/group_scan`）与旧 OpenCode session 缺少自动清理/迁移；已有任务 TTL 归档、needs_info 90 天、tombstone 720 天；原始消息 retention 当前配置 `enabled=false`。
 - 旧筛选失败批次（无 `cardMessageId`）的兼容迁移：基本已 moot（`loadFailedBatches` 超过 1 小时即丢弃，旧批次早已过期）。
+
+### 已完成（2026-12-18 校准）
+
+- 任务分析 late-result / 超时收留与干净 abort（`f05d193`）。
+- push / PR / merge / tag 二次审批与交付动作（`ddf1cbf`）；执行阶段禁止 push/merge/tag。
+- 工作空间根目录按平台自动解析（Linux/WSL2 XDG、macOS Application Support），setup/doctor 提示，去硬编码路径（`377120c`/`383da9d`）。
+- 模型异常卡带「忽略」；报错改私聊通知 owner 不刷群（`c216e59`/`e390830`）。
+- 群内自动参与：批量筛选复用 + 普通群问题浅答 + 自动代答/自动回复进度卡同卡更新 + 相互关联上下文合并（`6cfb06f`/`d47fef0`/`328bd94`）。
+- 同一任务一张卡：候选/进度/状态/审批卡共用并跨重启持久化；删除确认原卡视图持久化；告警冷却持久化（`dab12f7`/`3d28bed`/`cd28969`）。
 
 ### P1 / 通知与卡片生命周期（大部分已做，剩收尾）
 
@@ -330,6 +337,8 @@ Conclusions:
 
 剩余：
 - 所有卡片更新调用已统一走 `updateCardOrSend`（reply/runtime 均已接入）。
+- 自动回复通知卡生成中→完成同卡原地更新，撤回/接受/失败取消均更新同卡，更新失败降级新卡。
+- 代答审批卡支持卡片内表单直接编辑草稿；纯致谢/确认类 @我 跳过；已处理卡片带「关闭」。
 - 仍有少量有意保留的纯文本通知（安全告警/claim/报告正文/卡片失败兜底），未强制 CI 断言“业务通知必须用卡片”。
 - 尚无 token 级流式卡片（当前只有阶段级）；若做 token 流式，还需 `interactionReplied` 点击保护与 PATCH 限流兜底。
 

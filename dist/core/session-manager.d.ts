@@ -102,6 +102,7 @@ export declare class SessionManager {
     abortSession(sessionId: string, directory?: string): Promise<void>;
     readLastAssistantMessage(sessionId: string, directory?: string): Promise<AssistantMessageResult | undefined>;
     clearSessionMessages(sessionId: string, directory?: string, keepRecent?: number): Promise<void>;
+    sessionStatus(sessionId: string, directory?: string): Promise<"idle" | "busy" | "retry" | "unknown">;
     runEphemeral(input: WorkerInput, promptText: string, signal?: AbortSignal, attachments?: PromptAttachment[]): Promise<string>;
     createChildSession(input: ChildInput): Promise<{
         sessionId: string;

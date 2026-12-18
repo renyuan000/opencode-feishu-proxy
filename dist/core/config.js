@@ -398,6 +398,7 @@ const ConcurrencySchema = z.object({
     replyTimeoutMs: z.number().int().min(1000).optional(),
     scanTimeoutMs: z.number().int().min(1000).default(160_000),
     analysisTimeoutMs: z.number().int().min(1000).default(180_000),
+    analysisMaxTimeoutMs: z.number().int().min(1000).optional(),
     analysisLateResultGraceMs: z.number().int().min(0).optional(),
     maxRetries: z.number().int().min(0).default(1),
     retryDelayMs: z.number().int().min(0).default(1000),
