@@ -1047,6 +1047,40 @@ export class SessionManager {
     const now = Date.now();
     const archiveMs = this.options.config.subagents.archiveAfterDays * 86_400_000;
     const deleteMs = this.options.config.subagents.deleteAfterDays * 86_400_000;
+    for (const [key, record] of this.options.sessions.list("filter")) {
+      const lastActive = record.updatedAt || record.createdAt || 0;
+      if (now - lastActive < archiveMs) continue;
+      if (this.options.bridge.sessionStatus) {
+        const status = await this.options.bridge
+          .sessionStatus(record.sessionId, record.directory)
+          .catch(() => "unknown" as const);
+        if (status === "busy" || status === "retry") continue;
+      }
+      try {
+        const archived = this.options.bridge.archiveSession
+          ? await this.options.bridge
+              .archiveSession(record.sessionId, record.directory)
+              .then(() => true)
+              .catch(() => false)
+          : false;
+        if (!archived) {
+          if (now - lastActive < deleteMs) continue;
+          await this.options.bridge.deleteSession(record.sessionId);
+        }
+        this.options.sessions.delete(key);
+        this.options.logger.info("idle filter session retired", {
+          key,
+          sessionId: record.sessionId,
+          idleDays: Math.round((now - lastActive) / 86_400_000),
+          archived,
+        });
+      } catch (error) {
+        this.options.logger.warn("filter session cleanup failed", {
+          sessionId: record.sessionId,
+          error: toErrorMessage(error),
+        });
+      }
+    }
     for (const [key, record] of this.options.sessions.list("child")) {
       const age = now - record.createdAt;
       const archivedAge = record.archivedAt ? now - record.archivedAt : 0;

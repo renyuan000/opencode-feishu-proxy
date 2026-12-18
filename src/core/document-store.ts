@@ -228,6 +228,73 @@ function splitDocument(
   };
 }
 
+export function selectDocumentExcerpt(
+  title: string | undefined,
+  text: string,
+  query: string,
+  maxChars: number,
+): string {
+  if (text.length <= maxChars) return text;
+  const parsed = splitDocument("online", text);
+  const terms = [...new Set(
+    (query.toLowerCase().match(/[a-z0-9_.-]{2,}|[\u4e00-\u9fff]{2,}/g) ?? []),
+  )];
+  const scored = parsed.chunks.map((chunk) => {
+    const haystack = `${chunk.headingPath.join(" ")} ${chunk.text}`.toLowerCase();
+    let score = 0;
+    for (const term of terms) {
+      if (!haystack.includes(term)) continue;
+      score += chunk.headingPath.some((item) => item.toLowerCase().includes(term)) ? 3 : 1;
+    }
+    return { chunk, score };
+  });
+  const hasHits = scored.some((item) => item.score > 0);
+  const ordered = [...scored].sort((a, b) => {
+    if (hasHits) {
+      if (b.score !== a.score) return b.score - a.score;
+      return a.chunk.index - b.chunk.index;
+    }
+    return a.chunk.index - b.chunk.index;
+  });
+  const selected: DocumentChunk[] = [];
+  const outlineBudget = parsed.outline.length > 0 ? Math.min(1200, Math.floor(maxChars * 0.15)) : 0;
+  let used = outlineBudget;
+  for (const item of ordered) {
+    if (selected.length > 0 && used + item.chunk.text.length > maxChars) continue;
+    selected.push(item.chunk);
+    used += item.chunk.text.length;
+    if (used >= maxChars) break;
+  }
+  if (selected.length === 0) {
+    selected.push(parsed.chunks[0]!);
+  }
+  selected.sort((a, b) => a.index - b.index);
+  const outline =
+    parsed.outline.length > 0
+      ? parsed.outline
+          .slice(0, 40)
+          .map((item) => `${"  ".repeat(Math.max(0, item.level - 1))}- ${item.title} (chunk ${item.chunkIndex + 1})`)
+          .join("\n")
+      : "";
+  const body: string[] = [];
+  let bodyUsed = 0;
+  for (const chunk of selected) {
+    const heading = chunk.headingPath.length > 0 ? ` ${chunk.headingPath.join(" > ")}` : "";
+    const header = `[${chunk.id}${heading}]\n`;
+    const remain = Math.max(0, maxChars - bodyUsed - header.length);
+    if (remain <= 0) break;
+    const value =
+      chunk.text.length <= remain
+        ? chunk.text
+        : `${chunk.text.slice(0, Math.max(0, remain - 20))}\n[本章节已截断]`;
+    body.push(`${header}${value}`);
+    bodyUsed += header.length + value.length;
+  }
+  const outlineText = outline ? `${outline}\n\n` : "";
+  const suffix = `\n\n[已截断：${title ?? "在线文档"} 原长 ${text.length} 字符，按问题相关性选中 ${selected.length}/${parsed.chunks.length} 段]`;
+  return `${outlineText}${body.join("\n\n")}${suffix}`;
+}
+
 function metaPathFor(textPath: string): string {
   return textPath.replace(/\.txt$/i, ".meta.json");
 }

@@ -217,7 +217,7 @@ docs/REQUIREMENTS.md    需求文档 v0.2
 P0（必须先做）：
 
 - **真实 E2E 固定门禁**：已有只读 `e2e:smoke`（真实飞书+OpenCode）；"审批→执行→测试→diff"完整闭环尚未在真实环境固定回归。
-- **旧数据清理**：启动时可对账失效 session 映射并清理 child session；主/filter 长期空闲 session 仍靠手动脚本；旧任务数据迁移未接入；原始消息 retention 当前配置关闭。
+- **旧数据清理**：启动时可对账失效 session 映射并清理 child session；长期空闲 filter session 自动归档回收；主/coordinator/worker 长期空闲 session 仍靠手动脚本；旧任务数据迁移未接入；原始消息 retention 当前配置关闭。
 - **任务分析 late-result / 原 session 续跑增强**：已实现超时收留晚到结果 + 干净 abort；分析中补充触发重跑已复用原进度卡，进一步"只追加 session 消息不重跑"未做。
 - **重启恢复**：待审批卡片与进度/状态卡可恢复并原地更新；正在执行的会话不会自动续跑。
 

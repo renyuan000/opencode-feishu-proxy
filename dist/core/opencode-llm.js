@@ -47,6 +47,12 @@ export class OpenCodeLlmClient {
                     (!record.directory || record.directory === this.options.directory)) {
                     sessionId = record.sessionId;
                     this.persistentSessions.set(persistentKey, sessionId);
+                    this.options.sessionStore?.set(registryKey, record.sessionId, record.directory, {
+                        kind: "filter",
+                        ...(sessionChatId ? { chatId: sessionChatId } : {}),
+                        modelKey: modelToken,
+                        ...(record.createdAt ? { createdAt: record.createdAt } : {}),
+                    });
                     this.logger.info("reusing persistent filter session", {
                         sessionId,
                         registryKey,

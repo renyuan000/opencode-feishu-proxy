@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { DocumentStore } from "../src/core/document-store.js";
+import { DocumentStore, selectDocumentExcerpt } from "../src/core/document-store.js";
 
 test("stores extracted documents per chat outside chat context", async () => {
   const dir = await mkdtemp(join(tmpdir(), "atme-documents-"));
@@ -49,6 +49,28 @@ test("stores document outline, chunks and extraction quality", async () => {
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("selects relevant chunks for large documents and outlines", () => {
+  const text = [
+    "# 总览",
+    "背景介绍。",
+    "# 接口设计",
+    "接口采用异步回调。".repeat(300),
+    "# 部署",
+    "部署使用 systemd unit，配置在 /etc/atme/proxy.conf。",
+    "# 费用",
+    "费用按月结算。",
+  ].join("\n");
+  const excerpt = selectDocumentExcerpt("手册", text, "systemd 部署配置在哪里", 1500);
+  assert.match(excerpt, /systemd unit/);
+  assert.match(excerpt, /按问题相关性选中/);
+  assert.match(excerpt, /部署/);
+  assert.ok(excerpt.length < text.length);
+  const outline = selectDocumentExcerpt("手册", text, "接口设计和部署", 3000);
+  assert.match(outline, /总览/);
+  assert.match(outline, /接口设计/);
+  assert.match(outline, /部署/);
 });
 
 test("inspects a preview without persisting it", async () => {

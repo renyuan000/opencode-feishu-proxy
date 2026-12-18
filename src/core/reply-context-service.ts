@@ -9,6 +9,7 @@ import type { ReplyStyleOptions } from "./reply-style.js";
 import type { PromptAttachment } from "./opencode.js";
 import { selectMediaCluster, type MediaClusterCandidate } from "./media-cluster.js";
 import { extractDocumentText } from "./document.js";
+import { selectDocumentExcerpt } from "./document-store.js";
 import { decideImageAttachment, stripEmbeddedOcr } from "./image-policy.js";
 import { ocrImage } from "./ocr.js";
 import { sha256, toErrorMessage, truncate, truncateMiddle } from "./util.js";
@@ -650,8 +651,13 @@ export class ReplyContextService {
             status: "fetched",
             cached: Boolean(cached),
           });
-          const relevant = this.options.documentRelevance?.(message.chat.id, doc);
-          if (relevant === undefined && !cached) {
+          const ownerDirect =
+            message.chat.kind === "direct" &&
+            message.sender.id === this.options.ownerOpenId();
+          const relevant = ownerDirect
+            ? true
+            : this.options.documentRelevance?.(message.chat.id, doc);
+          if (!ownerDirect && relevant === undefined && !cached) {
             await this.options.notifyOwner?.(
               `在线文档无法判断是否与本群职责相关，请确认是否纳入：\n${doc.title ? `${doc.title}\n` : ""}${url}`,
             );
@@ -665,7 +671,7 @@ export class ReplyContextService {
             });
           }
           docs.push(
-            `${doc.title ? `${doc.title}\n` : ""}${url}\n${clip(doc.text, 12_000, doc.title ?? "在线文档")}`,
+            `${doc.title ? `${doc.title}\n` : ""}${url}\n${selectDocumentExcerpt(doc.title, doc.text, text, 12_000)}`,
           );
         }
       } catch (error) {

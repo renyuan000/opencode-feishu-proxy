@@ -80,6 +80,57 @@ test("child session sweep runs even when subagents are disabled", async () => {
   }
 });
 
+test("idle filter sessions are retired while busy or recent ones are kept", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-filter-sweep-"));
+  try {
+    const store = new SessionStore(join(dir, "sessions.json"), logger);
+    await store.load();
+    store.set("filter:old", "ses_old", "/repo", { kind: "filter", chatId: "chat" });
+    store.set("filter:busy", "ses_busy", "/repo", { kind: "filter", chatId: "chat" });
+    store.set("filter:new", "ses_new", "/repo", { kind: "filter", chatId: "chat" });
+    const old = Date.now() - 40 * 86400_000;
+    const map: Map<string, any> = (store as any).sessions;
+    map.get("filter:old").updatedAt = old;
+    map.get("filter:busy").updatedAt = old;
+    await store.flush();
+    const archived: string[] = [];
+    const bridge = {
+      sessionStatus: async (sessionId: string) =>
+        sessionId === "ses_busy" ? "busy" : "idle",
+      archiveSession: async (sessionId: string) => {
+        archived.push(sessionId);
+      },
+      deleteSession: async () => {},
+    } as unknown as OpenCodeBridge;
+    const manager = new SessionManager({
+      bridge,
+      sessions: store,
+      config: {
+        subagents: {
+          enabled: false,
+          analyst: "a",
+          executor: "e",
+          reviewer: "r",
+          maxChildrenPerTask: 3,
+          maxChildrenGlobal: 8,
+          archiveAfterDays: 7,
+          deleteAfterDays: 30,
+        },
+        opencode: {},
+      } as never,
+      logger,
+      readOnlyPermission: [],
+    });
+    await manager.sweepSessions();
+    assert.ok(archived.includes("ses_old"));
+    assert.equal(store.get("filter:old"), undefined);
+    assert.equal(store.get("filter:busy")?.sessionId, "ses_busy");
+    assert.equal(store.get("filter:new")?.sessionId, "ses_new");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("worker prompt timeout aborts and resets the persistent session mapping", async () => {
   const dir = await mkdtemp(join(tmpdir(), "atme-session-reset-"));
   try {

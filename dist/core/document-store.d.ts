@@ -68,6 +68,7 @@ export interface DocumentSelectCandidate {
         preview: string;
     }>;
 }
+export declare function selectDocumentExcerpt(title: string | undefined, text: string, query: string, maxChars: number): string;
 export declare class DocumentStore {
     private readonly dirFor;
     private readonly logger;

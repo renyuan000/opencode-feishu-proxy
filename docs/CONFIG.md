@@ -151,6 +151,7 @@ ATME_OPENCODE_URL=http://127.0.0.1:19876
 - 飞书卡片通过 `HybridFeishuAdapter` 走 `updateMessage` 原地更新；更新失败且无法复用旧卡时才发送新卡。
 - 自动代答/自动回复在生成阶段会先发一张「机器人正在回复」进度卡（默认生成超过约 1.5 秒才出现，`reply.autoReplyNotify.progressMs` 可调），生成完成/发送后在**同一张卡片**原地更新为「机器人已自动回复」，带置信度、「撤回」「接受」；生成失败或转为审批会原地标记未发送。
 - 轮询/实时群消息分析时，与已有 `@我`/`@机器人` 任务属于同一对话段落（同一发送人、时间相近、中间无他人插入）的无 @ 消息不会再单独进入主分类或创建重复候选任务，只作为该任务的补充/参考上下文。
+- 在线文档超长时按问题关键词相关性选择章节（保留目录，优先含关键词的 chunk），不再只截取前部；owner 私聊中直接读取在线文档，不再弹“无法判断是否与本群职责相关”的确认通知。
 - 同一任务只保留一张卡片：候选卡、分析/执行进度卡、任务状态卡与开发审批卡会原地复用同一 `messageId`，不再重复发新卡；分析中收到相关补充会原地更新进度卡，并在同一分析会话上下文里续跑。
 - `context.taskMergeWindowSeconds` / `context.taskMergeMaxMessages`（默认 300 秒 / 8 条）：同一发送人在 `@我`/`@机器人` 前后连续、中间无他人打断的消息会合并进同一任务上下文；任务分析中后续相同发送人的关联消息会追加为补充并更新卡片，不再新建重复候选任务。
 - 代答审批卡支持卡片内直接编辑：输入框修改后可点「保存草稿」，无需重新生成；已处理的卡片带「关闭」按钮可直接消失；过期/失效卡片点击「代答/忽略/我自己回」会自动撤回，若撤回失败则原地更新为无按钮的已关闭卡片；仅授权人员可触发关闭。
@@ -167,7 +168,7 @@ ATME_OPENCODE_URL=http://127.0.0.1:19876
   - 审计写入 `opencode_session_recovered`。
 - **执行预算**：`budget.maxExecutionsPerDay` 真正生效，按自然日计数持久化在 `stateDir/execution-budget.json`；超限时任务标记失败并说明，不会创建工作区或执行；`budget.maxTokensPerRun` 当前用于批量筛选单轮 token 上限。
 - **Worktree 清理**：`policy.worktreeTtlDays`（默认 30）配合每分钟 sweep，清理终态/归档且超过 TTL 的 worktree；仅当 worktree 无未提交改动且分支已合入主分支才移除，dirty/未合并/待交付（hold/push）一律保留。
-- **Session 对账**：启动时用 `session.get` 对账持久 session 映射，OpenCode 已不存在的映射自动删除；child session 清理不再受 `subagents.enabled` 限制（按 `archiveAfterDays`/`deleteAfterDays` 归档/删除）。
+- **Session 对账**：启动时用 `session.get` 对账持久 session 映射，OpenCode 已不存在的映射自动删除；child session 清理不再受 `subagents.enabled` 限制（按 `archiveAfterDays`/`deleteAfterDays` 归档/删除）；长期空闲的 filter session 超过 `archiveAfterDays` 自动归档并移除映射（busy/retry 或近期活跃的保留）。
 - **日志轮转**：内置按大小轮转（默认 20MB × 5 份）。
 - 模型质量告警：同一模型 10 分钟内失败达到阈值（默认 2 次），且距上次告警超过 15 分钟时，会私聊发送「模型质量告警」卡片，列出当前尝试模型、失败次数、筛选链/分析/扫描/回复模型配置和切换建议；卡片按钮点击后才会修改 `config.json` 对应模型字段（全部/分析+回复/仅筛选），保留其它字段与文件权限，无实际变化时不写盘也不重启；有变化时原地更新同一张卡片并自动重启 `atme-proxy`（仅 systemd 或设置 `ATME_SELF_RESTART=1` 时自动重启，插件/前台模式提示手动重启）；重启完成后原卡片自动更新为“模型切换已生效”并提供「关闭」按钮，更新失败重试最多 3 次并保留 pending（状态持久化在 `model-switch-pending.json`/`model-alert-card.json`）；`/模型` 可随时查看各模型成功率、超时次数与推荐切换。
 - 飞书 PATCH 有 14 天限制；旧卡更新失败应标记/降级为新卡，不要假设可永久更新。
