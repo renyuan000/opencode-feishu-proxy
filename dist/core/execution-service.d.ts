@@ -101,6 +101,10 @@ export declare class ExecutionService {
         ok: boolean;
         text: string;
     }>;
+    createPullRequest(task: TaskRecord, actor: ActorRef): Promise<{
+        ok: boolean;
+        text: string;
+    }>;
     private startRun;
     private attachRun;
     private finishRun;

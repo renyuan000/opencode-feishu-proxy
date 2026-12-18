@@ -71,6 +71,9 @@ export class ExecutionService {
             ...(canTag
                 ? [{ label: "打 tag", action: "deliver_tag", taskId }]
                 : []),
+            ...(canPush
+                ? [{ label: "推送并创建 PR", action: "deliver_pr", taskId, type: "primary" }]
+                : []),
             { label: "暂不处理", action: "deliver_hold", taskId },
         ];
     }
@@ -286,6 +289,93 @@ export class ExecutionService {
         }
         await this.notifyTaskAction({
             title: "交付完成",
+            task,
+            detail: lines.join("\n"),
+            footer: "任务已完成；可以归档，不会删除审计和分析。",
+            actions: [{ label: "归档", action: "task_archive", taskId: task.id }],
+        });
+        return { ok: true, text: lines.join("\n") };
+    }
+    async createPullRequest(task, actor) {
+        if (task.state !== "awaiting_merge") {
+            return { ok: false, text: "该任务不在待交付状态，可能已处理" };
+        }
+        const execution = await this.readExecution(task);
+        if (!execution)
+            return { ok: false, text: "找不到执行记录，无法交付" };
+        const deliveries = execution.deliveries ?? [];
+        const applicable = deliveries.filter((target) => target.allowPush);
+        if (applicable.length === 0) {
+            return { ok: false, text: "该仓库未开启推送权限，无法创建 PR" };
+        }
+        if (!this.options.executor.createPullRequest) {
+            return { ok: false, text: "当前执行器不支持创建 PR" };
+        }
+        const lines = [];
+        const urls = [];
+        try {
+            for (const target of applicable) {
+                const worktree = {
+                    path: target.worktree,
+                    branch: target.branch,
+                    baseCommit: target.baseCommit,
+                };
+                const commit = await this.options.executor.commitAll(worktree, `task ${task.id}: ${truncate(task.title, 60)}`);
+                const pushed = await this.options.executor.push(worktree);
+                const pr = await this.options.executor.createPullRequest(worktree, {
+                    title: `task ${task.id}: ${truncate(task.title, 80)}`,
+                    body: [
+                        `任务：${task.title}`,
+                        `任务ID：${task.id}`,
+                        `提交：${commit.slice(0, 8)}`,
+                        execution.diffStat ? `\n${execution.diffStat}` : "",
+                    ]
+                        .filter(Boolean)
+                        .join("\n"),
+                    ...(target.defaultBranch && target.defaultBranch !== "HEAD"
+                        ? { base: target.defaultBranch }
+                        : {}),
+                });
+                urls.push(pr.url);
+                lines.push(`${target.repoId}: 已推送 ${pushed.branch} 并创建 PR ${pr.url}`);
+            }
+        }
+        catch (error) {
+            const message = toErrorMessage(error);
+            await this.options.audit.append({
+                actor,
+                action: "delivery_failed",
+                taskId: task.id,
+                details: { kind: "push", error: message },
+            });
+            await this.notifyTaskAction({
+                title: "创建 PR 失败",
+                task,
+                detail: `${lines.length ? `${lines.join("\n")}\n` : ""}${message}`,
+                footer: "任务仍处于待交付；修复后可重试，或选择「暂不处理」。",
+                actions: this.deliveryActions(task.id, deliveries),
+            });
+            return { ok: false, text: `创建 PR 失败：${message}` };
+        }
+        task.state = "done";
+        task.updatedAt = Date.now();
+        await this.options.tasks.save(task);
+        execution.prUrl = urls[0];
+        execution.delivery = {
+            kind: "push",
+            actorId: actor.id,
+            at: Date.now(),
+            detail: lines.join("\n"),
+        };
+        await this.writeExecution(task, execution);
+        await this.options.audit.append({
+            actor,
+            action: "delivery_pr_created",
+            taskId: task.id,
+            details: { urls, branches: applicable.map((target) => target.branch) },
+        });
+        await this.notifyTaskAction({
+            title: "PR 已创建",
             task,
             detail: lines.join("\n"),
             footer: "任务已完成；可以归档，不会删除审计和分析。",

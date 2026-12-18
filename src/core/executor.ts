@@ -185,6 +185,38 @@ export class GitExecutor {
     return { branch: worktree.branch, commit };
   }
 
+  async createPullRequest(
+    worktree: Worktree,
+    input: { title: string; body: string; base?: string },
+  ): Promise<{ url: string }> {
+    const base = input.base && input.base !== "HEAD" ? input.base : undefined;
+    const result = await execFileAsync(
+      "gh",
+      [
+        "pr",
+        "create",
+        "--head",
+        worktree.branch,
+        ...(base ? ["--base", base] : []),
+        "--title",
+        input.title,
+        "--body",
+        input.body,
+      ],
+      {
+        cwd: worktree.path,
+        timeout: this.options.timeoutMs,
+        maxBuffer: 1024 * 1024,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      },
+    );
+    const url = (result.stdout ?? "").trim().split(/\s+/).pop() ?? "";
+    if (!/^https?:\/\//.test(url)) {
+      throw new Error(`gh pr create 未返回 PR 链接：${truncate(result.stdout ?? "", 200)}`);
+    }
+    return { url };
+  }
+
   async tag(worktree: Worktree, name: string): Promise<string> {
     const tagName = name.trim();
     if (!/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(tagName)) {

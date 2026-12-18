@@ -5861,6 +5861,7 @@ export class ProxyRuntime {
             }
         }
         else if (action.action === "deliver_push" ||
+            action.action === "deliver_pr" ||
             action.action === "deliver_merge" ||
             action.action === "deliver_tag" ||
             action.action === "deliver_hold") {
@@ -6136,19 +6137,24 @@ export class ProxyRuntime {
         const task = await this.tasks.get(action.taskId);
         if (!task)
             return { ok: true, toast: "任务已清理，已关闭卡片", deleteMessage: true };
-        const kind = action.action === "deliver_push"
+        const pr = action.action === "deliver_pr";
+        const kind = pr
             ? "push"
-            : action.action === "deliver_merge"
-                ? "merge"
-                : action.action === "deliver_tag"
-                    ? "tag"
-                    : "hold";
+            : action.action === "deliver_push"
+                ? "push"
+                : action.action === "deliver_merge"
+                    ? "merge"
+                    : action.action === "deliver_tag"
+                        ? "tag"
+                        : "hold";
         if (this.deliveryInflight.has(task.id)) {
             return { ok: true, toast: "正在处理，请稍候" };
         }
         this.deliveryInflight.add(task.id);
         try {
-            const result = await this.executionService.deliverTask(task, kind, action.actor);
+            const result = pr
+                ? await this.executionService.createPullRequest(task, action.actor)
+                : await this.executionService.deliverTask(task, kind, action.actor);
             return {
                 ok: result.ok,
                 toast: result.text,

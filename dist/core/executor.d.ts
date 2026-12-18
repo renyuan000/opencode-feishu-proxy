@@ -36,6 +36,13 @@ export declare class GitExecutor {
         branch: string;
         commit: string;
     }>;
+    createPullRequest(worktree: Worktree, input: {
+        title: string;
+        body: string;
+        base?: string;
+    }): Promise<{
+        url: string;
+    }>;
     tag(worktree: Worktree, name: string): Promise<string>;
     pushTag(worktree: Worktree, name: string): Promise<boolean>;
     cleanupClean(worktree: Worktree, repoPath: string, defaultBranch: string): Promise<"removed" | "dirty" | "unmerged" | "missing" | "failed">;

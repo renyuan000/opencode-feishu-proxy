@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -221,7 +221,7 @@ test("delivery gate enters awaiting_merge with owner actions", async () => {
     assert.equal(view.title, "交付待确认 · 群");
     assert.deepEqual(
       view.actions?.map((item) => item.action),
-      ["deliver_push", "deliver_merge", "deliver_tag", "deliver_hold", "task_delete_request"],
+      ["deliver_push", "deliver_merge", "deliver_tag", "deliver_pr", "deliver_hold", "task_delete_request"],
     );
     assert.match(view.sections[0]?.detail ?? "", /不点不会自动提交/);
   } finally {
@@ -378,6 +378,61 @@ test("deliverTask rejects tasks that are not awaiting delivery", async () => {
     const result = await service.deliverTask(task, "push", { platform: "feishu", id: "owner" });
     assert.equal(result.ok, false);
     assert.match(result.text, /不在待交付状态/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("createPullRequest commits, pushes and records PR url", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-delivery-pr-"));
+  try {
+    const notifications: NotificationView[] = [];
+    const audits: Array<Record<string, unknown>> = [];
+    const calls: string[] = [];
+    const { service, saved } = makeService({
+      stateDir: dir,
+      notifications,
+      audits,
+      approvals: [],
+      executor: {
+        commitAll: async () => {
+          calls.push("commit");
+          return "1234567890abcdef1234567890abcdef12345678";
+        },
+        push: async () => {
+          calls.push("push");
+          return { branch: "atme/t1", remoteUrl: "git@example:repo.git" };
+        },
+        createPullRequest: async (_worktree: unknown, input: { title: string; base?: string }) => {
+          calls.push(`pr:${input.base ?? ""}`);
+          return { url: "https://example/pr/1" };
+        },
+      },
+    });
+    const task = taskFor("t1", "awaiting_merge");
+    saved.set(task.id, task);
+    const execution: ExecutionRecord = {
+      taskId: "t1",
+      approvalPlanHash: "h",
+      repoId: "repo",
+      worktree: "/tmp/wt",
+      branch: "atme/t1",
+      baseCommit: "abc",
+      status: "succeeded",
+      commands: [],
+      deliveries: [deliveryTarget()],
+      startedAt: Date.now(),
+    };
+    await mkdir(join(dir, "executions"), { recursive: true });
+    await writeFile(join(dir, "executions", "t1.json"), JSON.stringify(execution));
+    const result = await service.createPullRequest(task, { platform: "feishu", id: "owner" });
+    assert.equal(result.ok, true);
+    assert.deepEqual(calls, ["commit", "push", "pr:main"]);
+    assert.match(result.text, /https:\/\/example\/pr\/1/);
+    assert.equal(saved.get("t1")?.state, "done");
+    assert.equal(audits.at(-1)?.action, "delivery_pr_created");
+    const stored = JSON.parse(await readFile(join(dir, "executions", "t1.json"), "utf8")) as ExecutionRecord;
+    assert.equal(stored.prUrl, "https://example/pr/1");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

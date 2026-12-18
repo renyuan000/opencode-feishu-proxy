@@ -74,6 +74,7 @@ node scripts/session-cleanup.mjs interactive \
 - `execution-budget.json`：按天记录 `maxExecutionsPerDay` 已用次数，跨天自动归零。
 - `token-budget.json`：按天记录各链路 token 用量，达到 `budget.maxTokensPerDay` 后拒绝新模型调用并告警一次。
 - `owner-digest.json`：持久化不确定关注项与未送达的群摘要卡片，每分钟 sweep 重试发送（24h 过期）。
+- PR 交付依赖本机 `gh` CLI 已登录并具备仓库权限；未安装/未登录时按钮会返回明确错误且任务保持在待交付状态。
 - `policy.worktreeTtlDays`（默认 30）：每分钟 sweep 清理终态/归档任务中 clean 且已合并的 worktree；dirty、未合并、待交付分支保留。
 - 启动时对账 session 映射（`session.get` 不存在则删除）；child session 按 `archiveAfterDays`/`deleteAfterDays` 归档/删除。
 
