@@ -27,6 +27,7 @@ export declare class PermissionBridge {
     private consume;
     pendingCount(): number;
     private handleCompaction;
+    private handleReplied;
     private handleRequest;
     requestView(requestId: string): PermissionView | undefined;
     reply(arg: string, reply: "once" | "always" | "reject"): Promise<string>;

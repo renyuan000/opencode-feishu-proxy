@@ -102,3 +102,83 @@ test("permission request times out and is auto-rejected with owner notice", asyn
   assert.match(notices.join("\n"), /权限请求超时，已自动拒绝/);
   permissionBridge.stop();
 });
+
+test("permission bridge reads SSE properties payload and v2 action/resources fields", async () => {
+  const cards: PermissionView[] = [];
+  const replies: Array<{ requestID: string; reply: string }> = [];
+  let releaseStream: (() => void) | undefined;
+  const streamReady = new Promise<void>((resolve) => {
+    releaseStream = resolve;
+  });
+  const bridge = {
+    getClient: () => ({
+      permission: {
+        list: async () => ({ data: [] }),
+        reply: async (input: { requestID: string; reply: string }) => {
+          replies.push(input);
+          return { data: true };
+        },
+      },
+      event: {
+        subscribe: async () => ({
+          stream: (async function* () {
+            await streamReady;
+            yield {
+              id: "evt_1",
+              type: "permission.asked",
+              properties: {
+                id: "per_legacy",
+                sessionID: "ses_legacy",
+                permission: "external_directory",
+                patterns: ["/home/renyuan/opencode-atme-proxy.git/*"],
+                metadata: { path: "/home/renyuan/opencode-atme-proxy.git" },
+              },
+            };
+            yield {
+              id: "evt_2",
+              type: "permission.v2.asked",
+              properties: {
+                id: "per_v2",
+                sessionID: "ses_v2",
+                action: "bash",
+                resources: ["git status"],
+              },
+            };
+            yield {
+              id: "evt_3",
+              type: "permission.replied",
+              properties: { sessionID: "ses_legacy", requestID: "per_legacy", reply: "reject" },
+            };
+            await new Promise(() => {});
+          })(),
+        }),
+      },
+    }),
+  } as unknown as OpenCodeBridge;
+  const permissionBridge = new PermissionBridge({
+    bridge,
+    sendToOwner: async () => true,
+    sendPermissionCard: async (view) => {
+      cards.push(view);
+      return true;
+    },
+    logger: { info() {}, warn() {}, debug() {}, error() {}, child() { return this; } } as never,
+  });
+  await permissionBridge.start();
+  releaseStream?.();
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(cards.length, 2);
+  assert.equal(cards[0]?.requestId, "per_legacy");
+  assert.equal(cards[0]?.permission, "external_directory");
+  assert.deepEqual(cards[0]?.patterns, ["/home/renyuan/opencode-atme-proxy.git/*"]);
+  assert.equal(cards[1]?.requestId, "per_v2");
+  assert.equal(cards[1]?.permission, "bash");
+  assert.deepEqual(cards[1]?.patterns, ["git status"]);
+  // External permission.replied clears the pending request.
+  assert.equal(permissionBridge.pendingCount(), 1);
+  const reply = await permissionBridge.reply("per_v2", "once");
+  assert.match(reply, /已允许/);
+  assert.deepEqual(replies, [{ requestID: "per_v2", reply: "once" }]);
+  assert.equal(permissionBridge.pendingCount(), 0);
+  permissionBridge.stop();
+});

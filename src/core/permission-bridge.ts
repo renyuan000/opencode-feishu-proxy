@@ -139,16 +139,33 @@ export class PermissionBridge {
       const client = this.options.bridge.getClient() as unknown as {
         permission?: { list(input?: Record<string, unknown>): Promise<any> };
       };
-      const result = await client.permission?.list();
-      const items = Array.isArray(result?.data) ? result.data : Array.isArray(result) ? result : [];
-      for (const item of items) {
+      const collect = (result: any): any[] =>
+        Array.isArray(result?.data) ? result.data : Array.isArray(result) ? result : [];
+      const legacy = await client.permission?.list().catch(() => undefined);
+      for (const item of collect(legacy)) {
         await this.handleRequest({
           type: "permission.asked",
           data: {
             id: item.id ?? item.requestID,
-            permission: item.permission,
-            patterns: item.patterns,
-            sessionID: item.sessionID,
+            permission: item.permission ?? item.action,
+            patterns: item.patterns ?? item.resources,
+            sessionID: item.sessionID ?? item.sessionId,
+            metadata: item.metadata,
+          },
+        });
+      }
+      const v2Client = this.options.bridge.getClient() as unknown as {
+        v2?: { permission?: { request?: { list?: (input?: Record<string, unknown>) => Promise<any> } } };
+      };
+      const v2 = await v2Client.v2?.permission?.request?.list?.().catch(() => undefined);
+      for (const item of collect(v2)) {
+        await this.handleRequest({
+          type: "permission.v2.asked",
+          data: {
+            id: item.id ?? item.requestID,
+            action: item.action ?? item.permission,
+            resources: item.resources ?? item.patterns,
+            sessionID: item.sessionID ?? item.sessionId,
             metadata: item.metadata,
           },
         });
@@ -189,6 +206,7 @@ export class PermissionBridge {
     for await (const event of events.stream) {
       if (this.abort?.signal.aborted) break;
       if (await this.handleCompaction(event)) continue;
+      if (this.handleReplied(event)) continue;
       await this.handleRequest(event);
     }
   }
@@ -207,14 +225,37 @@ export class PermissionBridge {
     return true;
   }
 
+  private handleReplied(event: any): boolean {
+    if (
+      event?.type !== "permission.replied" &&
+      event?.type !== "permission.v2.replied" &&
+      event?.type !== "permission.v2.answered"
+    ) {
+      return false;
+    }
+    const data = event.data ?? event.properties ?? {};
+    const requestId = String(data.requestID ?? data.requestId ?? data.permissionID ?? data.id ?? "");
+    if (requestId) {
+      this.pending.delete(requestId);
+      this.clearTimer(requestId);
+      this.options.logger.info("permission resolved externally", { requestID: requestId });
+    }
+    return true;
+  }
+
   private async handleRequest(event: any): Promise<void> {
     if (event?.type !== "permission.asked" && event?.type !== "permission.v2.asked") return;
-    const data = event.data ?? {};
+    const data = event.data ?? event.properties ?? {};
+    const patterns = Array.isArray(data.patterns)
+      ? data.patterns.map(String)
+      : Array.isArray(data.resources)
+        ? data.resources.map(String)
+        : [];
     const request: PermissionRequest = {
       requestID: String(data.id ?? data.requestID ?? ""),
-      permission: String(data.permission ?? "unknown"),
-      patterns: Array.isArray(data.patterns) ? data.patterns.map(String) : [],
-      sessionID: String(data.sessionID ?? ""),
+      permission: String(data.permission ?? data.action ?? "unknown"),
+      patterns,
+      sessionID: String(data.sessionID ?? data.sessionId ?? ""),
       ...(data.metadata && typeof data.metadata === "object"
         ? { metadata: data.metadata as Record<string, unknown> }
         : {}),
