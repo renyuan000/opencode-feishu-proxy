@@ -30,6 +30,7 @@ export interface OwnerCommandServiceOptions {
   setGroupResponsibility(arg: string): Promise<string>;
   manageWorkspace(arg: string): Promise<string>;
   diagnoseProject(arg: string): Promise<string>;
+  modelReport(): Promise<string>;
   listTasks(arg: string): Promise<string>;
   reanalyzeTasks(arg: string): Promise<string>;
   archiveTasks(arg: string): Promise<string>;
@@ -75,6 +76,7 @@ export class OwnerCommandService {
         "/工作空间 <群名|chatId> 测试|检查 <名称> <命令>",
         "/工作空间 <群名|chatId> 自动 自动发现 worktrees 项目",
         "/诊断 <群名|chatId> 检查项目路径、fs-root 白名单和配置建议",
+        "/模型                  查看筛选/分析/回复模型链、健康统计与切换建议",
         "/任务 [群名] [状态] [数量] 查看任务，默认不含归档",
         "/任务整理 [群名] [candidate|needs_info|归档] [天数] 查看待整理或归档任务",
         "/任务分析 [群名|taskId] [状态] [数量] 后台重新分析",
@@ -151,6 +153,9 @@ export class OwnerCommandService {
     if (command.command === "diagnose") {
       if (!command.arg) return "用法：/诊断 <群名|chatId>";
       return this.options.diagnoseProject(command.arg);
+    }
+    if (command.command === "model") {
+      return this.options.modelReport();
     }
     if (command.command === "direction") {
       return this.options.setOwnerFocus(command.arg, "direction");

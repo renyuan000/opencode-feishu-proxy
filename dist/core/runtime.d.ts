@@ -18,6 +18,8 @@ export declare class ProxyRuntime {
     private readonly config;
     private readonly stateDir;
     private readonly modelHealth;
+    private readonly modelHealthNotifiedAt;
+    private readonly modelFailureTimes;
     private readonly dedup;
     private readonly historyMentions;
     private readonly outbound;
@@ -274,6 +276,15 @@ export declare class ProxyRuntime {
     private readonly llmErrorNotifiedAt;
     private loadLlmErrorNotified;
     private persistLlmErrorNotified;
+    private loadModelHealthNotified;
+    private persistModelHealthNotified;
+    private modelKey;
+    private modelChainModels;
+    private formatModelHealthLine;
+    private recommendModel;
+    private observeModelAttempt;
+    private notifyModelDegraded;
+    modelReport(): Promise<string>;
     private notifyCriticalLlmError;
     stats(): ReturnType<ConcurrentDispatcher["snapshot"]>;
 }

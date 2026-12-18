@@ -190,6 +190,8 @@ export class ProxyRuntime {
     config;
     stateDir;
     modelHealth;
+    modelHealthNotifiedAt = new Map();
+    modelFailureTimes = new Map();
     dedup;
     historyMentions;
     outbound;
@@ -518,6 +520,7 @@ export class ProxyRuntime {
             setGroupResponsibility: (arg) => this.ownerGroupAdmin.setGroupResponsibility(arg),
             manageWorkspace: (arg) => this.workspaceAdmin.manageWorkspace(arg),
             diagnoseProject: (arg) => this.workspaceAdmin.diagnoseProject(arg),
+            modelReport: () => this.modelReport(),
             listTasks: (arg) => this.ownerTaskAdmin.listTasks(arg),
             reanalyzeTasks: (arg) => this.ownerTaskAdmin.reanalyzeTasks(arg),
             archiveTasks: (arg) => this.ownerTaskAdmin.archiveTasks(arg),
@@ -555,11 +558,12 @@ export class ProxyRuntime {
             exclude: this.config.filter.profile.excludeKeywords,
         };
         const reportLlmError = (error, context) => this.notifyCriticalLlmError(error, context);
+        const recordAttempt = (input) => this.observeModelAttempt(input);
         const filterLlm = options.llm ??
-            createFilterClient(options, this.logger, this.sessions, reportLlmError, undefined, this.modelHealth);
+            createFilterClient(options, this.logger, this.sessions, reportLlmError, undefined, recordAttempt);
         const scanLlm = options.llm ??
-            createFilterClient(options, this.logger, this.sessions, reportLlmError, this.config.opencode.scanModel, this.modelHealth);
-        const coreLlm = options.llm ?? createCoreClient(options, this.logger, reportLlmError, this.modelHealth);
+            createFilterClient(options, this.logger, this.sessions, reportLlmError, this.config.opencode.scanModel, recordAttempt);
+        const coreLlm = options.llm ?? createCoreClient(options, this.logger, reportLlmError, recordAttempt);
         this.llm = filterLlm;
         this.coreLlm = coreLlm;
         this.rollingService = new RollingContextService({
@@ -2359,6 +2363,7 @@ export class ProxyRuntime {
         await this.loadPendingDeleteViews();
         await this.notificationService.loadViews();
         await this.loadLlmErrorNotified();
+        await this.loadModelHealthNotified();
         await this.projectStore.load();
         await this.chatContext.load();
         await this.memory.load();
@@ -6190,6 +6195,210 @@ export class ProxyRuntime {
             });
         });
     }
+    async loadModelHealthNotified() {
+        const data = await readJsonFile(join(this.stateDir, "model-health-notified.json"), { version: 1, notified: {} }).catch(() => ({ version: 1, notified: {} }));
+        const cutoff = Date.now() - 24 * 3600_000;
+        for (const [key, at] of Object.entries(data.notified ?? {})) {
+            if (typeof at === "number" && Number.isFinite(at) && at >= cutoff) {
+                this.modelHealthNotifiedAt.set(key, at);
+            }
+        }
+    }
+    persistModelHealthNotified() {
+        void writeJsonAtomic(join(this.stateDir, "model-health-notified.json"), {
+            version: 1,
+            notified: Object.fromEntries(this.modelHealthNotifiedAt),
+        }).catch((error) => {
+            this.logger.warn("failed to persist model health notify state", {
+                error: toErrorMessage(error),
+            });
+        });
+    }
+    modelKey(model) {
+        return model?.providerID && model.modelID ? `${model.providerID}/${model.modelID}` : undefined;
+    }
+    modelChainModels() {
+        const config = this.config;
+        const list = [];
+        const add = (model) => {
+            if (!model?.providerID || !model.modelID || model.enabled === false)
+                return;
+            const key = `${model.providerID}/${model.modelID}`;
+            if (!list.includes(key))
+                list.push(key);
+        };
+        if (config.filter.mode === "opencode") {
+            add(config.opencode.filterModel ?? config.analysis.model);
+            for (const item of config.opencode.filterFallbackModels ?? [])
+                add(item);
+        }
+        add(config.analysis.model);
+        add(config.opencode.scanModel);
+        add(config.opencode.filterModel);
+        add(config.opencode.replyModel);
+        return list;
+    }
+    formatModelHealthLine(model) {
+        const record = this.modelHealth.snapshot().find((item) => item.model === model);
+        if (!record)
+            return `- ${model}：暂无调用记录`;
+        const rate = record.attempts > 0 ? Math.round((record.successes / record.attempts) * 100) : 0;
+        const timeoutRate = record.attempts > 0 ? Math.round((record.timeouts / record.attempts) * 100) : 0;
+        return `- ${model}：成功 ${record.successes}/${record.attempts}（${rate}%），超时 ${record.timeouts} 次（${timeoutRate}%），连续失败 ${record.consecutiveFailures} 次，最近 ${record.lastDurationMs}ms`;
+    }
+    recommendModel(excludeModel) {
+        const chain = this.modelChainModels();
+        const snapshot = this.modelHealth.snapshot();
+        const candidates = chain
+            .filter((model) => model !== excludeModel)
+            .map((model) => {
+            const record = snapshot.find((item) => item.model === model);
+            const attempts = record?.attempts ?? 0;
+            const successRate = attempts > 0 ? (record?.successes ?? 0) / attempts : 0;
+            return { model, attempts, successRate, lastDurationMs: record?.lastDurationMs ?? Number.MAX_SAFE_INTEGER };
+        });
+        const healthy = candidates
+            .filter((item) => item.attempts >= 3 && item.successRate >= 0.5)
+            .sort((a, b) => b.successRate - a.successRate || a.lastDurationMs - b.lastDurationMs);
+        if (healthy[0]) {
+            return { model: healthy[0].model, reason: "近期成功率最高" };
+        }
+        const analysisModel = this.modelKey(this.config.analysis.model);
+        if (analysisModel && analysisModel !== excludeModel) {
+            return { model: analysisModel, reason: "当前分析模型，通常更稳定" };
+        }
+        const next = candidates[0]?.model ?? chain[0] ?? "opencode/deepseek-v4.1-flash-free";
+        return { model: next, reason: "当前模型链中的下一个可用模型" };
+    }
+    observeModelAttempt(attempt) {
+        this.modelHealth.record(attempt);
+        if (attempt.ok)
+            return;
+        const now = Date.now();
+        const recent = (this.modelFailureTimes.get(attempt.model) ?? []).filter((at) => now - at < 10 * 60_000);
+        recent.push(now);
+        this.modelFailureTimes.set(attempt.model, recent);
+        const threshold = Math.max(2, this.config.filter.primaryBlockAfter ?? 2);
+        if (recent.length < threshold)
+            return;
+        const lastNotify = this.modelHealthNotifiedAt.get(attempt.model) ?? 0;
+        if (now - lastNotify < 15 * 60_000)
+            return;
+        this.modelHealthNotifiedAt.set(attempt.model, now);
+        this.persistModelHealthNotified();
+        void this.notifyModelDegraded(attempt, recent.length).catch((error) => {
+            this.logger.warn("failed to notify owner about model quality", {
+                model: attempt.model,
+                error: toErrorMessage(error),
+            });
+        });
+    }
+    async notifyModelDegraded(attempt, recentFailures) {
+        if (!this.notificationService)
+            return;
+        const recommendation = this.recommendModel(attempt.model);
+        const chain = this.modelChainModels();
+        const filterPrimary = this.modelKey(this.config.opencode.filterModel ?? this.config.analysis.model) ??
+            "opencode 默认";
+        const fallbackModels = (this.config.opencode.filterFallbackModels ?? [])
+            .filter((item) => item.enabled !== false)
+            .map((item) => this.modelKey(item))
+            .filter((item) => Boolean(item));
+        const filterChain = this.config.filter.mode === "opencode"
+            ? [filterPrimary, ...fallbackModels].filter((item, index, all) => all.indexOf(item) === index).join(" → ")
+            : `external: ${this.config.filter.baseUrl ?? "未配置"} / ${this.config.filter.model ?? "未配置"}`;
+        const health = this.modelHealth.snapshot().find((item) => item.model === attempt.model);
+        await this.sendOwnerNotification({
+            title: `模型质量告警 · ${attempt.model}`,
+            headerMeta: { right: attempt.kind ?? "failure" },
+            sections: [
+                {
+                    title: `当前模型近期失败 ${recentFailures} 次`,
+                    detail: [
+                        `当前尝试模型：${attempt.model}`,
+                        `失败类型：${attempt.kind ?? "model_error"}，最近耗时：${attempt.durationMs}ms`,
+                        ...(health
+                            ? [`累计成功：${health.successes}/${health.attempts}，超时：${health.timeouts} 次，连续失败：${health.consecutiveFailures} 次`]
+                            : []),
+                    ].join("\n"),
+                },
+                {
+                    title: "当前模型配置",
+                    detail: [
+                        `筛选主模型：${filterPrimary}`,
+                        `筛选降级链：${filterChain}`,
+                        `分析模型：${this.modelKey(this.config.analysis.model) ?? "OpenCode 默认"}`,
+                        `扫描模型：${this.modelKey(this.config.opencode.scanModel) ?? "OpenCode 默认"}`,
+                        `回复模型：${this.modelKey(this.config.opencode.replyModel) ?? this.modelKey(this.config.analysis.model) ?? "OpenCode 默认"}`,
+                        `当前链：#${chain.join(" / ")}`,
+                    ].join("\n"),
+                },
+                {
+                    title: "切换建议",
+                    detail: [
+                        `建议切换到 ${recommendation.model}（${recommendation.reason}）。`,
+                        "修改 config.json 的 opencode.filterModel / filterFallbackModels 后重启 atme-proxy 生效。",
+                        "发送 /模型 可查看各模型健康和当前配置。",
+                    ].join("\n"),
+                },
+            ],
+            footer: "同一模型 10 分钟内多次失败才提醒，15 分钟内最多一次；不会自动修改配置。",
+            actions: [{ label: "忽略", action: "model_error_dismiss", taskId: "__notice__" }],
+        });
+    }
+    async modelReport() {
+        const config = this.config;
+        const filterPrimary = this.modelKey(config.opencode.filterModel ?? config.analysis.model) ?? "OpenCode 默认";
+        const fallbackModels = (config.opencode.filterFallbackModels ?? [])
+            .filter((item) => item.enabled !== false)
+            .map((item) => this.modelKey(item))
+            .filter((item) => Boolean(item));
+        const chain = config.filter.mode === "opencode"
+            ? [filterPrimary, ...fallbackModels].filter((item, index, all) => all.indexOf(item) === index).join(" → ")
+            : `external: ${config.filter.baseUrl ?? "未配置"} / ${config.filter.model ?? "未配置"}`;
+        const lines = [
+            "当前模型配置：",
+            `筛选主模型：${filterPrimary}`,
+            `筛选模型链：${chain}`,
+            `扫描模型：${this.modelKey(config.opencode.scanModel) ?? "OpenCode 默认"}`,
+            `分析模型：${this.modelKey(config.analysis.model) ?? "OpenCode 默认"}`,
+            `回复模型：${this.modelKey(config.opencode.replyModel) ?? this.modelKey(config.analysis.model) ?? "OpenCode 默认"}`,
+            "",
+            "模型健康（累计）：",
+            ...this.modelChainModels().map((model) => this.formatModelHealthLine(model)),
+            "",
+            "最近 10 分钟失败：",
+            ...(() => {
+                const now = Date.now();
+                const recent = [...this.modelFailureTimes.entries()]
+                    .map(([model, times]) => [model, times.filter((at) => now - at < 10 * 60_000).length])
+                    .filter(([, count]) => count > 0);
+                return recent.length > 0
+                    ? recent.map(([model, count]) => `- ${model}：${count} 次`)
+                    : ["- 无"];
+            })(),
+            "",
+            "建议：",
+        ];
+        const primaryHealth = this.modelHealth.snapshot().find((item) => item.model === filterPrimary);
+        const primaryRecentFailures = this.modelFailureTimes.get(filterPrimary) ?? [];
+        const primaryAttempts = primaryHealth?.attempts ?? 0;
+        const primarySuccessRate = primaryAttempts > 0 ? (primaryHealth?.successes ?? 0) / primaryAttempts : 1;
+        const primaryTimeoutRate = primaryAttempts > 0 ? (primaryHealth?.timeouts ?? 0) / primaryAttempts : 0;
+        const primaryUnstable = (primaryHealth?.consecutiveFailures ?? 0) >= 2 ||
+            primaryRecentFailures.some((at) => Date.now() - at < 10 * 60_000) ||
+            (primaryAttempts >= 10 && (primarySuccessRate < 0.7 || primaryTimeoutRate > 0.2));
+        const recommendation = this.recommendModel(this.config.filter.mode === "opencode" ? filterPrimary : undefined);
+        if (this.config.filter.mode === "opencode") {
+            lines.push(primaryUnstable
+                ? `- 筛选主模型 ${filterPrimary} 近期不稳定（成功率 ${Math.round(primarySuccessRate * 100)}%，超时率 ${Math.round(primaryTimeoutRate * 100)}%）；建议切换到 ${recommendation.model}（${recommendation.reason}）。`
+                : `- 筛选主模型 ${filterPrimary} 健康正常（成功率 ${Math.round(primarySuccessRate * 100)}%，超时率 ${Math.round(primaryTimeoutRate * 100)}%）；如需切换可考虑 ${recommendation.model}（${recommendation.reason}）。`, "- 修改 config.json 的 opencode.filterModel / filterFallbackModels 后重启 atme-proxy 生效。");
+        }
+        else {
+            lines.push("- 当前筛选模式为 external，无需切换 OpenCode filterModel。");
+        }
+        return lines.join("\n");
+    }
     notifyCriticalLlmError(error, context) {
         const info = classifyLlmCriticalError(error, context);
         if (!info)
@@ -6263,7 +6472,7 @@ function requireStateDir(config) {
         throw new Error("app.stateDir is required");
     return stateDir.startsWith("~") ? join(process.env.HOME ?? "", stateDir.slice(2)) : stateDir;
 }
-function createCoreClient(options, logger, onCriticalError, modelHealth) {
+function createCoreClient(options, logger, onCriticalError, onAttempt) {
     if (options.llm)
         return options.llm;
     const { config } = options.loaded;
@@ -6276,11 +6485,11 @@ function createCoreClient(options, logger, onCriticalError, modelHealth) {
         ...(config.analysis.model ? { model: config.analysis.model } : {}),
         timeoutMs: Math.min(config.analysis.timeoutMs ?? 180_000, 60_000),
         ...(onCriticalError ? { onCriticalError } : {}),
-        ...(modelHealth ? { onAttempt: (input) => modelHealth.record(input) } : {}),
+        ...(onAttempt ? { onAttempt } : {}),
         logger: logger.child("core-llm"),
     });
 }
-function createFilterClient(options, logger, sessions, onCriticalError, primaryOverride, modelHealth) {
+function createFilterClient(options, logger, sessions, onCriticalError, primaryOverride, onAttempt) {
     if (options.llm)
         return options.llm;
     const { config, secrets } = options.loaded;
@@ -6298,7 +6507,7 @@ function createFilterClient(options, logger, sessions, onCriticalError, primaryO
             discardOnTimeout,
             ...(persistent ? { sessionStore: sessions } : {}),
             ...(onCriticalError ? { onCriticalError } : {}),
-            ...(modelHealth ? { onAttempt: (input) => modelHealth.record(input) } : {}),
+            ...(onAttempt ? { onAttempt } : {}),
             timeoutMs,
             logger: logger.child(scope),
         });

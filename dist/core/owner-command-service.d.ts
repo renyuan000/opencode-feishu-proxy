@@ -25,6 +25,7 @@ export interface OwnerCommandServiceOptions {
     setGroupResponsibility(arg: string): Promise<string>;
     manageWorkspace(arg: string): Promise<string>;
     diagnoseProject(arg: string): Promise<string>;
+    modelReport(): Promise<string>;
     listTasks(arg: string): Promise<string>;
     reanalyzeTasks(arg: string): Promise<string>;
     archiveTasks(arg: string): Promise<string>;

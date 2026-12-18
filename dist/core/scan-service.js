@@ -691,7 +691,7 @@ export class ScanService {
                     title: `筛选失败 · ${group}`,
                     headerMeta: { right: `${failed.length} 条` },
                     sections,
-                    footer: "批次 1 小时内可操作；不会静默丢弃。",
+                    footer: "批次 1 小时内可操作；不会静默丢弃。发送 /模型 查看当前模型链、健康统计与切换建议。",
                     actions: [
                         { label: "重试本轮", action: "filter_retry", taskId: batchId, type: "primary" },
                         { label: "跳过本轮", action: "filter_skip", taskId: batchId },
