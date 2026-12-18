@@ -239,6 +239,7 @@ export declare class ProxyRuntime {
     private flushMentionDecisions;
     private sendMentionDecision;
     private onMentionDecisionAction;
+    private onReplyEditSave;
     private onAttentionAction;
     private onFilterFailureAction;
     private onDeliveryAction;
@@ -265,6 +266,8 @@ export declare class ProxyRuntime {
     private markProcessed;
     private sanitize;
     private readonly llmErrorNotifiedAt;
+    private loadLlmErrorNotified;
+    private persistLlmErrorNotified;
     private notifyCriticalLlmError;
     stats(): ReturnType<ConcurrentDispatcher["snapshot"]>;
 }

@@ -141,6 +141,8 @@ ATME_OPENCODE_URL=http://127.0.0.1:19876
 - `filter.primaryCooldownMs` 默认 5 分钟；`filter.primaryBlockAfter` 默认 2，避免一次抖动就进入长时间冷却。
 - `cards.deleteAfterAction` 默认 `["candidate","attention","filter","reminder"]`：这些卡片操作成功后回调返回并撤回原卡；审批卡、回复管理卡、删除确认卡按语义保留/替换；代答忽略、自动代答接受/撤回和 `reply_done` 会删卡。
 - 飞书卡片通过 `HybridFeishuAdapter` 走 `updateMessage` 原地更新；更新失败且无法复用旧卡时才发送新卡。
+- 代答审批卡支持卡片内直接编辑：输入框修改后可点「保存草稿」，无需重新生成；已处理的卡片带「关闭」按钮可直接消失。
+- 纯确认/致谢类 @我 消息（如“好的/收到/哦哦，我懂你意思了”）会被识别为致谢并跳过，不创建代答任务；草稿为空时也不发送空审批卡，改为私聊一句知会。
 - `reply.fastReply`：默认在当前配置缺失时按 `enabled=true, maxChars=160, minConfidence=0.85` 兜底；只有 actionability=question、置信度达标、文本短且不含承诺/排期词时自动回复，否则走审批。若要显式配置对象，请写明 `enabled: true`。
 - 飞书 PATCH 有 14 天限制；旧卡更新失败应标记/降级为新卡，不要假设可永久更新。
 

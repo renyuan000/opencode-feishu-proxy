@@ -289,6 +289,32 @@ test("recent nudge timestamp suppresses duplicate pending reminder", async () =>
   }
 });
 
+test("fresh awaiting approval task is not nudged immediately on startup", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-recovery-"));
+  try {
+    await ensureTestGroup(dir, "chat");
+    const store = taskStore(dir);
+    await store.load();
+    await store.save({
+      ...task("awaiting_approval", Date.now()),
+      id: "task_fresh",
+      dedupKey: "dedup_fresh",
+    });
+    await store.close();
+    const cfg = config(dir);
+    cfg.config.recovery.nudgeHours = 24;
+    const adapter = new Adapter();
+    const runtime = new ProxyRuntime({ platform: adapter, bridge: new Bridge(), loaded: cfg });
+    await runtime.start();
+    await runtime.recoverOnStartup();
+    await new Promise((r) => setTimeout(r, 150));
+    assert.ok(!adapter.sent.some((text) => text.includes("未完成任务提醒")));
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("resume pauses stale executing tasks instead of replaying", async () => {
   const dir = await mkdtemp(join(tmpdir(), "atme-recovery-"));
   try {

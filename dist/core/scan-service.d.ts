@@ -56,11 +56,14 @@ export declare class ScanService {
     private readonly failedFilterBatches;
     private readonly attentionBatches;
     private readonly filterFailureNotifiedAt;
+    private filterFailureCooldownLoaded;
     private failedBatchesLoaded;
     private attentionBatchesLoaded;
     private readonly ownerDigest;
     constructor(options: ScanServiceOptions);
     private groupLabel;
+    private loadFilterFailureCooldown;
+    private flushFilterFailureCooldown;
     private loadAttentionBatches;
     private flushAttentionBatches;
     private loadFailedBatches;

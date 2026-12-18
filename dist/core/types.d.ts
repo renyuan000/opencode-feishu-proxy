@@ -287,6 +287,7 @@ export interface PlatformAction {
     chatId?: string;
     messageId?: string;
     replyId?: string;
+    formValue?: Record<string, string>;
     actor: ActorRef;
     raw?: unknown;
 }

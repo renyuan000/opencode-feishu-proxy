@@ -7,7 +7,7 @@ import type { PlatformAdapter } from "./ports.js";
 import type { TokenBucket } from "./rate-limit.js";
 import type { IncomingMessage, NotificationView } from "./types.js";
 import type { SentReplyStore } from "./sent-reply-store.js";
-import { sha256, stableUuid, toErrorMessage } from "./util.js";
+import { readJsonFile, sha256, stableUuid, toErrorMessage, writeJsonAtomic } from "./util.js";
 
 export interface NotificationServiceOptions {
   config: AppConfig;
@@ -19,6 +19,7 @@ export interface NotificationServiceOptions {
   outbound: { has(key: string, chatId?: string): boolean; add(key: string, chatId?: string): void; flush(): Promise<void>; delete(key: string, chatId?: string): void };
   sentReplies: SentReplyStore;
   chatNames: Map<string, { name: string; at: number }>;
+  viewsFile?: string;
   ownerOpenId(): string | undefined;
   archiveOutbound?(
     message: IncomingMessage,
@@ -31,10 +32,44 @@ export interface NotificationServiceOptions {
   ): void;
 }
 
+interface StoredViewEntry {
+  view: NotificationView;
+  savedAt: number;
+}
+
+interface ViewedFile {
+  version: 1;
+  views: Record<string, StoredViewEntry>;
+}
+
+const VIEW_TTL_MS = 14 * 24 * 3600_000;
+const MAX_VIEWS = 300;
+
 export class NotificationService {
   private readonly views = new Map<string, NotificationView>();
+  private persistChain: Promise<void> = Promise.resolve();
 
   constructor(private readonly options: NotificationServiceOptions) {}
+
+  async loadViews(): Promise<void> {
+    if (!this.options.viewsFile) return;
+    try {
+      const data = await readJsonFile<ViewedFile>(this.options.viewsFile, {
+        version: 1,
+        views: {},
+      });
+      const cutoff = Date.now() - VIEW_TTL_MS;
+      const entries = Object.entries(data.views ?? {})
+        .filter(([, entry]) => entry?.view && Number(entry.savedAt ?? 0) >= cutoff)
+        .sort((a, b) => Number(a[1].savedAt ?? 0) - Number(b[1].savedAt ?? 0))
+        .slice(-MAX_VIEWS);
+      for (const [messageId, entry] of entries) this.views.set(messageId, entry.view);
+    } catch (error) {
+      this.options.logger.warn("failed to load notification views", {
+        error: toErrorMessage(error),
+      });
+    }
+  }
 
   getNotificationView(messageId: string): NotificationView | undefined {
     return this.views.get(messageId);
@@ -42,11 +77,32 @@ export class NotificationService {
 
   setNotificationView(messageId: string, view: NotificationView): void {
     this.views.set(messageId, view);
-    while (this.views.size > 100) {
+    while (this.views.size > MAX_VIEWS) {
       const oldest = this.views.keys().next().value as string | undefined;
       if (!oldest) break;
       this.views.delete(oldest);
     }
+    this.persistViews();
+  }
+
+  private persistViews(): void {
+    const file = this.options.viewsFile;
+    if (!file) return;
+    const views: Record<string, StoredViewEntry> = {};
+    const now = Date.now();
+    for (const [messageId, view] of this.views) {
+      views[messageId] = { view, savedAt: now };
+    }
+    this.persistChain = this.persistChain
+      .catch(() => undefined)
+      .then(async () => {
+        await writeJsonAtomic(file, { version: 1, views } satisfies ViewedFile);
+      })
+      .catch((error) => {
+        this.options.logger.warn("failed to persist notification views", {
+          error: toErrorMessage(error),
+        });
+      });
   }
 
   async sendToOwner(text: string, sourceMessageId?: string): Promise<boolean> {

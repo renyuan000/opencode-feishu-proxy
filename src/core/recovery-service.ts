@@ -362,9 +362,10 @@ export class RecoveryService {
         continue;
       }
       const nudgeMs = recovery.nudgeHours * 3600_000;
+      const nudgeBaseline = task.lastNudgeAt ?? task.updatedAt ?? task.createdAt;
       if (
         (task.state === "awaiting_approval" || task.state === "needs_info") &&
-        (nudgeMs === 0 || now - (task.lastNudgeAt ?? 0) > nudgeMs)
+        (nudgeMs === 0 || now - nudgeBaseline > nudgeMs)
       ) {
         task.lastNudgeAt = now;
         task.updatedAt = now;

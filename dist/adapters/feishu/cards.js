@@ -179,6 +179,16 @@ export function renderApprovalCard(view) {
                         type: "default",
                         value: { a: "reply_manage", t: "__manage__" },
                     },
+                    ...(resolved
+                        ? [
+                            {
+                                tag: "button",
+                                text: { tag: "plain_text", content: "关闭" },
+                                type: "default",
+                                value: { a: "card_dismiss", t: view.taskId },
+                            },
+                        ]
+                        : []),
                 ];
         return {
             kind: "card",
@@ -224,6 +234,31 @@ export function renderApprovalCard(view) {
                         },
                     },
                     ...(actions.length > 0 ? [{ tag: "action", actions }] : []),
+                    ...(!analyzing && !resolved
+                        ? [
+                            {
+                                tag: "form",
+                                name: "reply_edit_form",
+                                elements: [
+                                    {
+                                        tag: "input",
+                                        name: "draft",
+                                        placeholder: { tag: "plain_text", content: "可直接修改代答内容" },
+                                        default_value: view.draft ?? "",
+                                        max_length: 1000,
+                                    },
+                                    {
+                                        tag: "button",
+                                        name: "save_draft",
+                                        text: { tag: "plain_text", content: "保存草稿" },
+                                        type: "default",
+                                        action_type: "form_submit",
+                                        value: { a: "reply_edit_save", t: view.taskId, h: view.planHash },
+                                    },
+                                ],
+                            },
+                        ]
+                        : []),
                 ],
             },
         };
@@ -289,6 +324,16 @@ export function renderApprovalCard(view) {
                             type: "default",
                             value: { a: "reply_manage", t: "__manage__" },
                         },
+                        ...(resolved
+                            ? [
+                                {
+                                    tag: "button",
+                                    text: { tag: "plain_text", content: "关闭" },
+                                    type: "default",
+                                    value: { a: "card_dismiss", t: view.taskId },
+                                },
+                            ]
+                            : []),
                     ],
                 },
             ],
@@ -409,6 +454,17 @@ export function renderReplyManagementCard(view) {
             }
         }
     }
+    elements.push({
+        tag: "action",
+        actions: [
+            {
+                tag: "button",
+                text: { tag: "plain_text", content: "关闭" },
+                type: "default",
+                value: { a: "card_dismiss", t: "__notice__" },
+            },
+        ],
+    });
     return {
         kind: "card",
         card: {
@@ -503,7 +559,17 @@ export function renderPermissionCard(view) {
                     },
                 },
                 ...(resolved
-                    ? []
+                    ? [{
+                            tag: "action",
+                            actions: [
+                                {
+                                    tag: "button",
+                                    text: { tag: "plain_text", content: "关闭" },
+                                    type: "default",
+                                    value: { a: "card_dismiss", t: view.requestId },
+                                },
+                            ],
+                        }]
                     : [{
                             tag: "action",
                             actions: [
@@ -544,12 +610,19 @@ export function parseCardAction(raw) {
     if (!taskId || !action)
         return undefined;
     const eventId = raw?.event_id ?? raw?.header?.event_id;
+    const rawFormValue = event?.action?.form_value ?? raw?.action?.form_value;
+    const formValue = rawFormValue && typeof rawFormValue === "object"
+        ? Object.fromEntries(Object.entries(rawFormValue)
+            .filter(([, item]) => typeof item === "string")
+            .map(([key, item]) => [key, item]))
+        : undefined;
     return {
         platform: "feishu",
         actionId: typeof eventId === "string" ? eventId : `${taskId}:${action}`,
         taskId,
         ...(typeof value.h === "string" ? { planHash: value.h } : {}),
         ...(typeof value.r === "string" ? { replyId: value.r } : {}),
+        ...(formValue && Object.keys(formValue).length > 0 ? { formValue } : {}),
         action,
         ...(chatId ? { chatId } : {}),
         ...(messageId ? { messageId } : {}),

@@ -461,6 +461,39 @@ export class ReplyService {
       this.options.logger.warn("reversed material request draft replaced", { taskId: task.id });
       draft = "我确认下，稍后发你。";
     }
+    if (!draft.trim()) {
+      this.options.logger.warn("reply draft empty; skipping approval card", {
+        taskId: task.id,
+        messageId: message.messageId,
+      });
+      if (progressMessageId && this.options.platform.recallMessage) {
+        await this.options.platform
+          .recallMessage(`user:${ownerId}`, progressMessageId)
+          .catch(() => undefined);
+      }
+      task.state = "done";
+      task.updatedAt = Date.now();
+      await this.options.tasks.save(task);
+      await this.options.audit.append({
+        actor: { system: true },
+        action: "reply_draft_empty_skipped",
+        taskId: task.id,
+        details: { messageId: message.messageId },
+      });
+      const sourceLinkForNotice =
+        message.messageLink ??
+        `https://applink.feishu.cn/client/chat/open?openChatId=${encodeURIComponent(message.chat.id)}`;
+      await this.options.notifyOwner?.(
+        [
+          `消息未自动代答 · ${chatLabel}`,
+          `发送人：${senderLabel}`,
+          `内容：${truncate(message.text.replace(/\s+/g, " "), 160)}`,
+          "这条消息没有生成可用的代答草稿，未发送到群里；需要时请自行回复。",
+          `原消息：${sourceLinkForNotice}`,
+        ].join("\n"),
+      );
+      return;
+    }
     const planHash = sha256(`${task.id}:${message.messageId}:${style}:${draft}`).slice(0, 16);
     const fetched = !message.messageLink && this.options.platform.fetchMessage
       ? await this.options.platform.fetchMessage(message.messageId).catch(() => undefined)

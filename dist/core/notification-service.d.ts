@@ -24,6 +24,7 @@ export interface NotificationServiceOptions {
         name: string;
         at: number;
     }>;
+    viewsFile?: string;
     ownerOpenId(): string | undefined;
     archiveOutbound?(message: IncomingMessage, input: {
         text: string;
@@ -35,9 +36,12 @@ export interface NotificationServiceOptions {
 export declare class NotificationService {
     private readonly options;
     private readonly views;
+    private persistChain;
     constructor(options: NotificationServiceOptions);
+    loadViews(): Promise<void>;
     getNotificationView(messageId: string): NotificationView | undefined;
     setNotificationView(messageId: string, view: NotificationView): void;
+    private persistViews;
     sendToOwner(text: string, sourceMessageId?: string): Promise<boolean>;
     sendOwnerReply(message: IncomingMessage, text: string, replyToMessageId?: string): Promise<boolean>;
     sendOwnerReplyResult(message: IncomingMessage, text: string, replyToMessageId?: string): Promise<{

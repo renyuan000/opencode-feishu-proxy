@@ -1,4 +1,4 @@
-import { detectReplyDepth, detectReplyStyle } from "./reply-style.js";
+import { detectReplyDepth, detectReplyStyle, isAcknowledgementOnly } from "./reply-style.js";
 import { toErrorMessage, truncate } from "./util.js";
 import { isFastReplyEligible } from "./fast-reply.js";
 import { checkDirectReplySafety } from "./direct-reply-guard.js";
@@ -12,6 +12,21 @@ export class MeMentionFlow {
     }
     async handle(message, signal) {
         let { enriched, burst } = await this.options.prepare(message, signal);
+        const hasAttachmentsEarly = (enriched.attachments?.length ?? 0) > 0;
+        if (!hasAttachmentsEarly && isAcknowledgementOnly(enriched.text)) {
+            this.options.logger.info("mention skipped as acknowledgement", {
+                messageId: message.messageId,
+            });
+            await this.options.markProcessed(message);
+            for (const followup of burst)
+                await this.options.markProcessed(followup);
+            await this.options.audit.append({
+                actor: { system: true },
+                action: "mention_skipped",
+                details: { messageId: message.messageId, reason: "acknowledgement" },
+            });
+            return;
+        }
         let classification = await this.options.intentService.classifyOne(enriched, signal);
         const late = (await this.options.collectFollowups?.(enriched, new Set(enriched.messageIds ?? [message.messageId]))) ?? [];
         if (late.length > 0) {

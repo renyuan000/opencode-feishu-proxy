@@ -1,21 +1,67 @@
-import { sha256, stableUuid, toErrorMessage } from "./util.js";
+import { readJsonFile, sha256, stableUuid, toErrorMessage, writeJsonAtomic } from "./util.js";
+const VIEW_TTL_MS = 14 * 24 * 3600_000;
+const MAX_VIEWS = 300;
 export class NotificationService {
     options;
     views = new Map();
+    persistChain = Promise.resolve();
     constructor(options) {
         this.options = options;
+    }
+    async loadViews() {
+        if (!this.options.viewsFile)
+            return;
+        try {
+            const data = await readJsonFile(this.options.viewsFile, {
+                version: 1,
+                views: {},
+            });
+            const cutoff = Date.now() - VIEW_TTL_MS;
+            const entries = Object.entries(data.views ?? {})
+                .filter(([, entry]) => entry?.view && Number(entry.savedAt ?? 0) >= cutoff)
+                .sort((a, b) => Number(a[1].savedAt ?? 0) - Number(b[1].savedAt ?? 0))
+                .slice(-MAX_VIEWS);
+            for (const [messageId, entry] of entries)
+                this.views.set(messageId, entry.view);
+        }
+        catch (error) {
+            this.options.logger.warn("failed to load notification views", {
+                error: toErrorMessage(error),
+            });
+        }
     }
     getNotificationView(messageId) {
         return this.views.get(messageId);
     }
     setNotificationView(messageId, view) {
         this.views.set(messageId, view);
-        while (this.views.size > 100) {
+        while (this.views.size > MAX_VIEWS) {
             const oldest = this.views.keys().next().value;
             if (!oldest)
                 break;
             this.views.delete(oldest);
         }
+        this.persistViews();
+    }
+    persistViews() {
+        const file = this.options.viewsFile;
+        if (!file)
+            return;
+        const views = {};
+        const now = Date.now();
+        for (const [messageId, view] of this.views) {
+            views[messageId] = { view, savedAt: now };
+        }
+        this.persistChain = this.persistChain
+            .catch(() => undefined)
+            .then(async () => {
+            await writeJsonAtomic(file, { version: 1, views });
+        })
+            .catch((error) => {
+            this.options.logger.warn("failed to persist notification views", {
+                error: toErrorMessage(error),
+            });
+        });
     }
     async sendToOwner(text, sourceMessageId) {
         const openId = this.options.ownerOpenId();

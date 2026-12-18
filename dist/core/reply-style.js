@@ -6,6 +6,18 @@ export function detectReplyStyle(input, options) {
     return options.defaultStyle;
 }
 const ACK_END = /(可以|好的|好|行|收到|没问题|够了|够用|ok|okay|嗯|对|同意)[。！!，,\s]*$/i;
+const ACK_ONLY = /^(?:哦+|噢+|嗯+|恩+|哈+|好+|好的|好吧|好嘞|行|可以|没问题|收到|了解|明白了?|懂了|我懂你意思了?|我懂了|知道了|谢谢|感谢|多谢|辛苦|辛苦了|ok|okay|yes|对|是的|好的谢谢|谢谢老板|多谢)+$/i;
+export function isAcknowledgementOnly(input) {
+    const raw = typeof input === "string" ? input : input.text;
+    const text = raw
+        .replace(/@[^\s@]+/g, " ")
+        .replace(/[\s,，。.!！?？~～、;；:：'"“”‘’()（）\[\]【】]/g, "");
+    if (!text || text.length > 24)
+        return false;
+    if (/[吗呢么哪谁几多少怎么如何为啥]/.test(text))
+        return false;
+    return ACK_ONLY.test(text);
+}
 export function detectReplyDepth(input, options) {
     const text = (typeof input === "string" ? input : input.text).trim();
     if (!text)

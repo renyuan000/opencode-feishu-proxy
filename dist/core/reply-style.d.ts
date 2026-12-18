@@ -9,6 +9,9 @@ export interface ReplyStyleOptions {
 export declare function detectReplyStyle(input: string | {
     text: string;
 }, options: ReplyStyleOptions): ReplyStyle;
+export declare function isAcknowledgementOnly(input: string | {
+    text: string;
+}): boolean;
 export declare function detectReplyDepth(input: string | {
     text: string;
 }, options: ReplyStyleOptions): ReplyDepth;

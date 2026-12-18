@@ -875,6 +875,7 @@ export class ProxyRuntime {
             outbound: this.outbound,
             sentReplies: this.sentReplies,
             chatNames: this.chatNames,
+            viewsFile: join(this.stateDir, "notification-views.json"),
             ownerOpenId: () => this.ownerOpenId(),
             archiveOutbound: (message, input) => {
                 this.messageArchives.forChat(message.chat.id).appendOutbound({
@@ -2071,6 +2072,8 @@ export class ProxyRuntime {
         await this.tasks.load();
         await this.pending.load();
         await this.loadPendingDeleteViews();
+        await this.notificationService.loadViews();
+        await this.loadLlmErrorNotified();
         await this.projectStore.load();
         await this.chatContext.load();
         await this.memory.load();
@@ -4717,6 +4720,14 @@ export class ProxyRuntime {
                 result = { ok: recalled.ok, toast: recalled.text };
             }
         }
+        else if (action.action === "reply_edit_save") {
+            result = await this.onReplyEditSave(action);
+        }
+        else if (action.action === "card_dismiss") {
+            result = (await this.approvalService.isAuthorizedActor(action.actor))
+                ? { ok: true, toast: "已关闭", deleteMessage: true }
+                : { ok: false, toast: "无权操作" };
+        }
         else if (action.action === "auto_reply_accept") {
             result = (await this.approvalService.isAuthorizedActor(action.actor))
                 ? { ok: true, toast: "已确认保留", deleteMessage: true }
@@ -4909,6 +4920,36 @@ export class ProxyRuntime {
                 card = rendered.card;
         }
         return { ok: true, toast: result, ...(card ? { card } : {}) };
+    }
+    async onReplyEditSave(action) {
+        if (!(await this.approvalService.isAuthorizedActor(action.actor))) {
+            return { ok: false, toast: "无权操作" };
+        }
+        const pending = this.pending.get(`${action.taskId}:reply`);
+        if (!pending || pending.mode !== "reply") {
+            return { ok: false, toast: "草稿不存在或已处理" };
+        }
+        const draft = (action.formValue?.draft ?? "").trim();
+        if (!draft)
+            return { ok: false, toast: "代答内容不能为空" };
+        const style = pending.style ?? this.replyOptions.defaultStyle;
+        const planHash = sha256(`${pending.taskId}:${pending.sourceMessageId ?? ""}:${style}:${draft}`).slice(0, 16);
+        const view = pending.view ? { ...pending.view, draft, planHash } : pending.view;
+        const updated = { ...pending, draft, planHash, ...(view ? { view } : {}) };
+        this.pending.set(`${action.taskId}:reply`, updated);
+        await this.pending.flush();
+        const rendered = view ? this.options.platform.renderApproval(view) : undefined;
+        await this.audit.append({
+            actor: action.actor,
+            action: "reply_draft_edited",
+            taskId: action.taskId,
+            details: { via: "card", planHash },
+        });
+        return {
+            ok: true,
+            toast: "已保存草稿",
+            ...(rendered?.kind === "card" ? { card: rendered.card } : {}),
+        };
     }
     async onAttentionAction(action) {
         if (!(await this.approvalService.isAuthorizedActor(action.actor))) {
@@ -5747,6 +5788,25 @@ export class ProxyRuntime {
         return text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "").trim();
     }
     llmErrorNotifiedAt = new Map();
+    async loadLlmErrorNotified() {
+        const data = await readJsonFile(join(this.stateDir, "llm-error-notified.json"), { version: 1, notified: {} }).catch(() => ({ version: 1, notified: {} }));
+        const cutoff = Date.now() - 24 * 3600_000;
+        for (const [key, at] of Object.entries(data.notified ?? {})) {
+            if (typeof at === "number" && Number.isFinite(at) && at >= cutoff) {
+                this.llmErrorNotifiedAt.set(key, at);
+            }
+        }
+    }
+    persistLlmErrorNotified() {
+        void writeJsonAtomic(join(this.stateDir, "llm-error-notified.json"), {
+            version: 1,
+            notified: Object.fromEntries(this.llmErrorNotifiedAt),
+        }).catch((error) => {
+            this.logger.warn("failed to persist llm error notify state", {
+                error: toErrorMessage(error),
+            });
+        });
+    }
     notifyCriticalLlmError(error, context) {
         const info = classifyLlmCriticalError(error, context);
         if (!info)
@@ -5756,6 +5816,7 @@ export class ProxyRuntime {
         if (now - (this.llmErrorNotifiedAt.get(key) ?? 0) < 30 * 60_000)
             return;
         this.llmErrorNotifiedAt.set(key, now);
+        this.persistLlmErrorNotified();
         void (async () => {
             const sessionRecord = context.sessionId
                 ? this.sessions

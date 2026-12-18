@@ -8,6 +8,7 @@ export class ScanService {
     failedFilterBatches = new Map();
     attentionBatches = new Map();
     filterFailureNotifiedAt = new Map();
+    filterFailureCooldownLoaded = false;
     failedBatchesLoaded = false;
     attentionBatchesLoaded = false;
     ownerDigest;
@@ -39,6 +40,28 @@ export class ScanService {
             // keep fallback
         }
         return cached ?? chatId;
+    }
+    async loadFilterFailureCooldown() {
+        if (this.filterFailureCooldownLoaded)
+            return;
+        this.filterFailureCooldownLoaded = true;
+        if (!this.options.stateDir)
+            return;
+        const data = await readJsonFile(`${this.options.stateDir}/filter-failure-notified.json`, { version: 1, notified: {} }).catch(() => ({ version: 1, notified: {} }));
+        const cutoff = Date.now() - 24 * 3600_000;
+        for (const [key, at] of Object.entries(data.notified ?? {})) {
+            if (typeof at === "number" && Number.isFinite(at) && at >= cutoff) {
+                this.filterFailureNotifiedAt.set(key, at);
+            }
+        }
+    }
+    flushFilterFailureCooldown() {
+        if (!this.options.stateDir)
+            return;
+        void writeJsonAtomic(`${this.options.stateDir}/filter-failure-notified.json`, {
+            version: 1,
+            notified: Object.fromEntries(this.filterFailureNotifiedAt),
+        }).catch(() => undefined);
     }
     async loadAttentionBatches() {
         if (this.attentionBatchesLoaded)
@@ -630,10 +653,13 @@ export class ScanService {
                 "可直接重试或跳过本轮。",
             ].join("\n");
             const filterChatId = enriched[0]?.chat.id ?? "unknown";
+            await this.loadFilterFailureCooldown();
             const lastFailureNotice = this.filterFailureNotifiedAt.get(filterChatId) ?? 0;
             const shouldNotifyFailure = Date.now() - lastFailureNotice >= 10 * 60_000;
-            if (shouldNotifyFailure)
+            if (shouldNotifyFailure) {
                 this.filterFailureNotifiedAt.set(filterChatId, Date.now());
+                this.flushFilterFailureCooldown();
+            }
             if (this.options.sendOwnerNotification && shouldNotifyFailure) {
                 const failedMessages = enriched.filter((message) => failed.includes(message.messageId));
                 const failedLabels = await Promise.all(failedMessages.slice(0, 5).map((message) => this.resolveSenderLabel(message)));
