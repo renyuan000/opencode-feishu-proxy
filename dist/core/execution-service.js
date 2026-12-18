@@ -34,9 +34,11 @@ export class ExecutionService {
                         { label: "删除", action: "task_delete_request", taskId: input.task.id, type: "danger" },
                     ],
                 };
-                const result = this.options.sendOwnerNotificationResult
-                    ? await this.options.sendOwnerNotificationResult(view)
-                    : { ok: await this.options.sendOwnerNotification(view) };
+                const result = this.options.sendTaskStatusCard
+                    ? await this.options.sendTaskStatusCard(input.task.id, view)
+                    : this.options.sendOwnerNotificationResult
+                        ? await this.options.sendOwnerNotificationResult(view)
+                        : { ok: await this.options.sendOwnerNotification(view) };
                 if (result.ok) {
                     if (result.messageId) {
                         await this.options.linkTaskMessage?.(input.task.chatId, result.messageId, input.task.id);

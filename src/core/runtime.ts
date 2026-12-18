@@ -1060,6 +1060,7 @@ export class ProxyRuntime {
       sendOwnerNotification: (view) => this.sendOwnerNotification(view),
       sendOwnerNotificationResult: (view) => this.sendOwnerNotificationResult(view),
       onAnalysisStage: (task, stage, detail) => this.updateAnalysisProgress(task, stage, detail),
+      sendTaskStatusCard: (taskId, view) => this.sendTaskStatusCard(taskId, view),
       linkTaskMessage: (chatId, messageId, taskId) =>
         this.taskLinks.linkMessage(chatId, messageId, taskId),
       publishTaskEvent: ({ chatId, taskId, type, payload }) =>
@@ -1115,6 +1116,7 @@ export class ProxyRuntime {
       sendToOwner: (text) => this.sendToOwner(text),
       sendOwnerNotification: (view) => this.sendOwnerNotification(view),
       sendOwnerNotificationResult: (view) => this.sendOwnerNotificationResult(view),
+      sendTaskStatusCard: (taskId, view) => this.sendTaskStatusCard(taskId, view),
       onExecutionStage: (task, stage, detail) => this.updateExecutionProgress(task, stage, detail),
       linkTaskMessage: (chatId, messageId, taskId) => this.taskLinks.linkMessage(chatId, messageId, taskId),
       startTaskRun: async (input) => this.taskLinks.startRun(input),
@@ -1654,9 +1656,15 @@ export class ProxyRuntime {
 
   private async clearAnalysisProgressCard(taskId: string): Promise<void> {
     const existing = this.analysisProgressCards.get(taskId);
-    if (!existing) return;
     this.analysisProgressCards.delete(taskId);
-    if (!this.options.platform.recallMessage) return;
+    const task = await this.tasks.get(taskId).catch(() => undefined);
+    if (task?.analysisProgressMessageId) {
+      task.analysisProgressMessageId = undefined;
+      task.analysisProgressAt = undefined;
+      task.updatedAt = Date.now();
+      await this.tasks.save(task).catch(() => undefined);
+    }
+    if (!existing || !this.options.platform.recallMessage) return;
     const ownerId = this.ownerOpenId();
     if (!ownerId) return;
     await this.options.platform.recallMessage(`user:${ownerId}`, existing.messageId).catch((error) => {
@@ -1671,7 +1679,12 @@ export class ProxyRuntime {
   private async updateAnalysisProgress(task: TaskRecord, stage: string, detail?: string): Promise<void> {
     const ownerId = this.ownerOpenId();
     if (!ownerId) return;
-    const group = task.chatName ?? "群";
+    const group =
+      task.chatName && task.chatName.trim() && task.chatName !== task.chatId
+        ? task.chatName
+        : (await this.describeTask(task).catch(() => undefined))?.chatLabel ??
+          this.config.platforms.feishu.groups.find((item) => item.chatId === task.chatId)?.name ??
+          "群";
     const view: NotificationView = {
       title: `正在分析 · ${group}`,
       headerMeta: { right: stage },
@@ -1679,12 +1692,20 @@ export class ProxyRuntime {
         {
           title: task.title,
           meta: "分析中",
-          detail: [detail, `阶段：${stage}`].filter(Boolean).join("\n"),
+          ...(detail ? { detail } : {}),
         },
       ],
-      footer: `任务ID：${task.id}`,
     };
-    const existing = this.analysisProgressCards.get(task.id);
+    const persisted = await this.tasks.get(task.id).catch(() => undefined);
+    const persistedId = persisted?.analysisProgressMessageId;
+    const existing =
+      this.analysisProgressCards.get(task.id) ??
+      (persistedId
+        ? {
+            messageId: persistedId,
+            createdAt: persisted?.analysisProgressAt ?? task.analysisStartedAt ?? task.createdAt,
+          }
+        : undefined);
     const outbound = this.options.platform.renderNotification?.(view);
     if (!outbound || outbound.kind !== "card") return;
     const card = await updateCardOrSend({
@@ -1701,11 +1722,22 @@ export class ProxyRuntime {
       logger: this.logger,
       context: { taskId: task.id, phase: `analysis:${stage}` },
     });
-    if (card.messageId && (!existing || card.messageId !== existing.messageId)) {
-      this.analysisProgressCards.set(task.id, {
-        messageId: card.messageId,
-        createdAt: existing?.createdAt ?? Date.now(),
-      });
+    if (card.messageId) {
+      const createdAt = existing?.createdAt ?? Date.now();
+      if (!existing || card.messageId !== existing.messageId) {
+        this.analysisProgressCards.set(task.id, { messageId: card.messageId, createdAt });
+      }
+      if (persistedId !== card.messageId) {
+        const target = persisted ?? task;
+        target.analysisProgressMessageId = card.messageId;
+        target.analysisProgressAt = createdAt;
+        await this.tasks.save(target).catch((error) => {
+          this.logger.warn("failed to persist analysis progress card id", {
+            taskId: task.id,
+            error: toErrorMessage(error),
+          });
+        });
+      }
     }
   }
 
@@ -1987,6 +2019,59 @@ export class ProxyRuntime {
       taskId: input.task.id,
       ...(input.confidence !== undefined ? { confidence: input.confidence } : {}),
     });
+  }
+
+  private async sendTaskStatusCard(
+    taskId: string,
+    view: NotificationView,
+  ): Promise<{ ok: boolean; messageId?: string }> {
+    const task = await this.tasks.get(taskId).catch(() => undefined);
+    const outbound = this.options.platform.renderNotification?.(view);
+    const ownerId = this.ownerOpenId();
+    if (!outbound || outbound.kind !== "card" || !ownerId) {
+      return this.sendOwnerNotificationResult(view);
+    }
+    try {
+      const existingId = task?.statusCardMessageId;
+      const card = await updateCardOrSend({
+        ...(this.options.platform.updateMessage
+          ? { update: (id, message) => this.options.platform.updateMessage!(id, message) }
+          : {}),
+        send: async (message) => {
+          await this.sendLimiter.take();
+          return this.options.platform.send({ kind: "user", userId: ownerId }, message);
+        },
+        ...(existingId ? { messageId: existingId } : {}),
+        createdAt: existingId
+          ? (task?.statusCardAt ?? task?.createdAt ?? Date.now())
+          : Date.now(),
+        outbound,
+        logger: this.logger,
+        context: { taskId, phase: "task-status" },
+        skipThrottle: true,
+      });
+      if (card.messageId) {
+        this.notificationService.setNotificationView(card.messageId, view);
+        const current = await this.tasks.get(taskId).catch(() => undefined);
+        if (current && current.statusCardMessageId !== card.messageId) {
+          current.statusCardMessageId = card.messageId;
+          current.statusCardAt = Date.now();
+          await this.tasks.save(current).catch((error) => {
+            this.logger.warn("failed to persist task status card id", {
+              taskId,
+              error: toErrorMessage(error),
+            });
+          });
+        }
+      }
+      return { ok: true, messageId: card.messageId };
+    } catch (error) {
+      this.logger.warn("failed to send or update task status card", {
+        taskId,
+        error: toErrorMessage(error),
+      });
+      return { ok: false };
+    }
   }
 
   private async sendOwnerNotification(view: NotificationView): Promise<boolean> {
@@ -5448,6 +5533,12 @@ export class ProxyRuntime {
           { label: "删除", action: "task_delete_request", taskId: task.id, type: "danger" as const },
         ],
       };
+      if (action.messageId) {
+        task.statusCardMessageId = action.messageId;
+        task.statusCardAt = task.statusCardAt ?? task.updatedAt;
+        await this.tasks.save(task).catch(() => undefined);
+        this.notificationService.setNotificationView(action.messageId, view);
+      }
       const rendered = this.options.platform.renderNotification?.(view);
       return { ok: true, ...(rendered?.kind === "card" ? { card: rendered.card } : { toast: "已取消删除" }) };
     }

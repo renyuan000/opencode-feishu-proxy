@@ -125,6 +125,10 @@ export interface TaskRecord {
     sourceAt?: number;
     approvalMessageId?: string;
     candidateMessageId?: string;
+    analysisProgressMessageId?: string;
+    analysisProgressAt?: number;
+    statusCardMessageId?: string;
+    statusCardAt?: number;
     supplements?: Array<{
         messageId: string;
         text: string;

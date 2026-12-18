@@ -382,13 +382,11 @@ export class RecoveryService {
         resumed++;
       }
     }
-    const recoverySummary = `启动恢复：续作 ${resumed} 个未完成任务，中断 ${interrupted} 个执行。`;
     if (pendingNotices.length > 0) {
       await this.sendPendingTaskNotices(
         "未完成任务提醒",
         pendingNotices,
         "可直接点「重新分析」或「归档/不再提醒」；归档不会删除任务和审计。",
-        recoverySummary,
       );
     }
     this.options.logger.info("task resume finished", {
@@ -396,19 +394,5 @@ export class RecoveryService {
       interrupted,
       tasks: resumedDetails.map((item) => item.task.id),
     });
-    const nonPendingDetails = resumedDetails.filter((item) => item.action !== "待处理提醒");
-    const needsSeparateSummary =
-      pendingNotices.length === 0
-        ? resumed > 0 || interrupted > 0
-        : nonPendingDetails.length > 0 || interrupted > 0;
-    if (needsSeparateSummary) {
-      await this.options.sendToOwner([
-        recoverySummary,
-        ...nonPendingDetails.slice(0, 8).map(
-          (item) =>
-            `- [${item.action}] ${item.chatLabel} / ${item.task.id}\n  ${item.task.title}`,
-        ),
-      ].join("\n"));
-    }
   }
 }

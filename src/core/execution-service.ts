@@ -65,6 +65,7 @@ export interface ExecutionServiceOptions {
   sendToOwner(text: string): Promise<boolean>;
   sendOwnerNotification?(view: NotificationView): Promise<boolean>;
   sendOwnerNotificationResult?(view: NotificationView): Promise<{ ok: boolean; messageId?: string }>;
+  sendTaskStatusCard?(taskId: string, view: NotificationView): Promise<{ ok: boolean; messageId?: string }>;
   onExecutionStage?(task: TaskRecord, stage: string, detail?: string): Promise<void>;
   linkTaskMessage?(chatId: string, messageId: string, taskId: string): Promise<void>;
   startTaskRun?(input: { taskId: string; chatId: string; role: string; stage: string }): Promise<TaskRun>;
@@ -110,9 +111,11 @@ export class ExecutionService {
             { label: "删除", action: "task_delete_request", taskId: input.task.id, type: "danger" },
           ],
         };
-        const result = this.options.sendOwnerNotificationResult
-          ? await this.options.sendOwnerNotificationResult(view)
-          : { ok: await this.options.sendOwnerNotification!(view) };
+        const result = this.options.sendTaskStatusCard
+          ? await this.options.sendTaskStatusCard(input.task.id, view)
+          : this.options.sendOwnerNotificationResult
+            ? await this.options.sendOwnerNotificationResult(view)
+            : { ok: await this.options.sendOwnerNotification!(view) };
         if (result.ok) {
           if (result.messageId) {
             await this.options.linkTaskMessage?.(input.task.chatId, result.messageId, input.task.id);

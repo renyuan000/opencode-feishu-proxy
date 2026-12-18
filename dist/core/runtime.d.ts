@@ -137,6 +137,7 @@ export declare class ProxyRuntime {
     private handleAutoReplyRecall;
     private autoReplyToGroupQuestion;
     private notifyAutoReply;
+    private sendTaskStatusCard;
     private sendOwnerNotification;
     private sendOwnerNotificationResult;
     private rememberOwnerAnchor;
