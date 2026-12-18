@@ -149,6 +149,17 @@ export class SessionStore {
     if (this.sessions.delete(key)) this.dirty = true;
   }
 
+  touch(sessionId: string): boolean {
+    let touched = false;
+    for (const [key, record] of this.sessions.entries()) {
+      if (record.sessionId !== sessionId) continue;
+      this.sessions.set(key, { ...record, updatedAt: Date.now() });
+      this.dirty = true;
+      touched = true;
+    }
+    return touched;
+  }
+
   markContextDirty(sessionId: string): boolean {
     for (const [key, record] of this.sessions.entries()) {
       if (record.sessionId !== sessionId || !record.contextKey) continue;

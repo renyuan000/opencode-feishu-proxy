@@ -248,3 +248,69 @@ test("disabled subagents still track and clean up child sessions", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("idle persistent sessions are archived while busy or recent ones are kept", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-persistent-sweep-"));
+  try {
+    const store = new SessionStore(join(dir, "sessions.json"), logger);
+    await store.load();
+    const old = Date.now() - 40 * 86400_000;
+    store.set("worker:old", "ses_old", "/repo", { kind: "worker", chatId: "chat", createdAt: old });
+    store.set("coordinator:busy", "ses_busy", "/repo", { kind: "coordinator", chatId: "chat", createdAt: old });
+    store.set("group:new", "ses_new", "/repo", { kind: "group", chatId: "chat" });
+    const map: Map<string, any> = (store as any).sessions;
+    map.get("worker:old").updatedAt = old;
+    map.get("coordinator:busy").updatedAt = old;
+    const archived: string[] = [];
+    const bridge = {
+      sessionStatus: async (sessionId: string) => (sessionId === "ses_busy" ? "busy" : "idle"),
+      archiveSession: async (sessionId: string) => {
+        archived.push(sessionId);
+      },
+      deleteSession: async () => {},
+    } as unknown as OpenCodeBridge;
+    const manager = new SessionManager({
+      bridge,
+      sessions: store,
+      config: {
+        subagents: {
+          enabled: true,
+          analyst: "a",
+          executor: "e",
+          reviewer: "r",
+          maxChildrenPerTask: 3,
+          maxChildrenGlobal: 8,
+          archiveAfterDays: 7,
+          deleteAfterDays: 30,
+        },
+        opencode: {},
+      } as never,
+      logger,
+      readOnlyPermission: [],
+    });
+    await manager.sweepSessions();
+    assert.deepEqual(archived, ["ses_old"]);
+    assert.equal(store.get("worker:old"), undefined);
+    assert.equal(store.get("coordinator:busy")?.sessionId, "ses_busy");
+    assert.equal(store.get("group:new")?.sessionId, "ses_new");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("session store touch refreshes activity timestamp", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-sessions-touch-"));
+  try {
+    const store = new SessionStore(join(dir, "sessions.json"), logger);
+    await store.load();
+    const old = Date.now() - 10 * 86400_000;
+    store.set("worker:foo", "ses_touch", "/repo", { kind: "worker", createdAt: old });
+    const map: Map<string, any> = (store as any).sessions;
+    map.get("worker:foo").updatedAt = old;
+    assert.equal(store.touch("ses_touch"), true);
+    assert.ok((store.get("worker:foo")?.updatedAt ?? 0) > old);
+    assert.equal(store.touch("ses_missing"), false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

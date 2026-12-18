@@ -551,6 +551,14 @@ export class ScopedSessions {
     findByTask(taskId, kind = "child") {
         return [...this.stores.values()].flatMap((store) => store.findByTask(taskId, kind));
     }
+    touch(sessionId) {
+        let touched = false;
+        for (const store of this.stores.values()) {
+            if (store.touch(sessionId))
+                touched = true;
+        }
+        return touched;
+    }
     markContextDirty(sessionId) {
         for (const store of this.stores.values()) {
             if (store.markContextDirty(sessionId))

@@ -30,6 +30,7 @@ export declare class SessionStore {
     set(key: string, sessionId: string, directory: string, meta?: SessionMeta): void;
     list(kind?: SessionKind): Array<[string, SessionRecord]>;
     delete(key: string): void;
+    touch(sessionId: string): boolean;
     markContextDirty(sessionId: string): boolean;
     findByTask(taskId: string, kind?: SessionKind): Array<[string, SessionRecord]>;
     flush(): Promise<void>;

@@ -167,6 +167,7 @@ export declare class ScopedSessions {
     list(kind?: SessionKind): Array<[string, SessionRecord]>;
     delete(key: string): void;
     findByTask(taskId: string, kind?: SessionKind): Array<[string, SessionRecord]>;
+    touch(sessionId: string): boolean;
     markContextDirty(sessionId: string): boolean;
     flush(): Promise<void>;
 }

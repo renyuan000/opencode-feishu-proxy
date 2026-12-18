@@ -313,7 +313,7 @@ Conclusions:
 ### P0 / Harness reliability（仍未完成）
 
 - Real Feishu + real OpenCode 完整 E2E 仍未成为强制 CI 门禁（已有只读 `e2e:smoke` 脚本与手动 `E2E Smoke (read-only)` workflow；"审批→执行→测试→diff"完整链路仍需专用回归）。
-- 旧任务（`needs_info/group_scan`）与旧 OpenCode session 缺少自动清理/迁移；启动时已对账失效 session 映射并清理 child session；`subagents.enabled=false` 时 child session 同样登记并可按 TTL 清理，关闭 `keepSessions` 时执行结束即移除映射；长期空闲 filter session 已自动归档回收；主/coordinator/worker 长期空闲 session 仍靠手动脚本；原始消息 retention 当前配置 `enabled=false`。
+- 旧任务（`needs_info/group_scan`）与旧 OpenCode session 缺少自动清理/迁移；启动时已对账失效 session 映射并清理 child session；`subagents.enabled=false` 时 child session 同样登记并可按 TTL 清理，关闭 `keepSessions` 时执行结束即移除映射；长期空闲 filter session 已自动归档回收；coordinator/group/worker 长期空闲 session 也已按 `archiveAfterDays/deleteAfterDays` 自动归档/清理，复用时刷新活跃时间；原始消息 retention 当前配置 `enabled=false`。
 - 旧筛选失败批次（无 `cardMessageId`）的兼容迁移：基本已 moot（`loadFailedBatches` 超过 1 小时即丢弃，旧批次早已过期）。
 
 ### 已完成（2026-12-18 校准）
