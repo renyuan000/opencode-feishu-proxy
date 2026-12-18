@@ -1,3 +1,5 @@
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import type { AppConfig } from "./config.js";
 import type { AuditLog } from "./audit.js";
 import type { ChatContextStore, ContextMessage } from "./chat-context.js";
@@ -22,7 +24,7 @@ import {
   detectReplyStyle,
   enforceReplyLength,
 } from "./reply-style.js";
-import { formatLocalTime, sha256, stripModelReasoning, toErrorMessage, truncate, truncateMiddle } from "./util.js";
+import { expandHome, formatLocalTime, sha256, stripModelReasoning, toErrorMessage, truncate, truncateMiddle } from "./util.js";
 import type { TaskNotification } from "./task-state-db.js";
 import { inspectUntrusted, securityPromptBlock } from "./security.js";
 import { updateCardOrSend } from "./card-lifecycle.js";
@@ -43,6 +45,7 @@ export interface ReplyServiceOptions {
   model?: { providerID: string; modelID: string };
   readOnlyPermission: SessionPermission[];
   ownerDmPermission?: SessionPermission[];
+  shallowPermission?: SessionPermission[];
   webSearchPermission?: SessionPermission[];
   webFetchPermission?: SessionPermission[];
   ownerOpenId(): string | undefined;
@@ -160,6 +163,7 @@ export class ReplyService {
       ...(options.model ? { model: options.model } : {}),
       readOnlyPermission: options.readOnlyPermission,
       ...(options.ownerDmPermission ? { ownerDmPermission: options.ownerDmPermission } : {}),
+      ...(options.shallowPermission ? { shallowPermission: options.shallowPermission } : {}),
       ...(options.webSearchPermission ? { webSearchPermission: options.webSearchPermission } : {}),
       ...(options.webFetchPermission ? { webFetchPermission: options.webFetchPermission } : {}),
       ownerOpenId: () => options.ownerOpenId(),
@@ -653,7 +657,12 @@ export class ReplyService {
     if (signal.aborted) throw signal.reason;
     const shallow = Boolean(options.shallow);
     const project = await this.options.resolveProject(message.chat.id);
-    const directory = project.worktree;
+    let directory = project.worktree;
+    if (shallow) {
+      const shallowDir = join(expandHome(this.options.config.app.stateDir), "shallow");
+      await mkdir(shallowDir, { recursive: true }).catch(() => undefined);
+      directory = shallowDir;
+    }
     const styleInstruction = buildStyleInstruction(style, this.options.replyOptions, depth);
     const recent = this.options.config.context.enabled
       ? this.options.chatContext.recent(
@@ -840,20 +849,27 @@ export class ReplyService {
     const ownerContext = wantsOwnerOverview
       ? (await this.options.ownerOverview?.(message) ?? "")
       : "";
-    const documentHistory = this.options.config.context.enabled
-      ? this.options.chatContext.recent(`${message.platform}:${message.chat.id}`, 80)
-      : [];
-    const linkedDocuments = await this.replyContext.loadLinkedDocuments(message, [
-      ...quoteBlock,
-      ...documentHistory.map((item) => item.text),
-    ]);
-    const sourceCandidates = this.options.contextService.sourceCandidates(
-      [message.text, ...linkedDocuments, documentText ?? ""].join("\n"),
-      message.chat.id,
-    );
-    const instructionHints = this.options.contextService.instructionBlock(
-      [message.text, ...linkedDocuments, documentText ?? ""].join("\n"),
-    );
+    const documentHistory =
+      !shallow && this.options.config.context.enabled
+        ? this.options.chatContext.recent(`${message.platform}:${message.chat.id}`, 80)
+        : [];
+    const linkedDocuments = shallow
+      ? []
+      : await this.replyContext.loadLinkedDocuments(message, [
+          ...quoteBlock,
+          ...documentHistory.map((item) => item.text),
+        ]);
+    const sourceCandidates = shallow
+      ? { groups: [], projects: [] }
+      : this.options.contextService.sourceCandidates(
+          [message.text, ...linkedDocuments, documentText ?? ""].join("\n"),
+          message.chat.id,
+        );
+    const instructionHints = shallow
+      ? ""
+      : this.options.contextService.instructionBlock(
+          [message.text, ...linkedDocuments, documentText ?? ""].join("\n"),
+        );
     const sourceHint =
       sourceCandidates.groups.length > 0 || sourceCandidates.projects.length > 0
         ? [
@@ -1051,6 +1067,7 @@ export class ReplyService {
       signal,
       images,
       ocrText,
+      { shallow },
     );
     return enforceReplyLength(stripModelReasoning(raw), style, this.options.replyOptions);
   }

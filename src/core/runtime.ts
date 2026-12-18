@@ -78,7 +78,6 @@ import {
   autoReplyNotifyPolicy,
   formatAutoReplyBody,
   groupAutoReplyPolicy,
-  isDeepQuestion,
   isGroupQuestionAutoReplyEligible,
   isSafeAutoReply,
   isUncertainAutoReply,
@@ -896,6 +895,7 @@ export class ProxyRuntime {
       ...(this.config.opencode.replyModel ? { model: this.config.opencode.replyModel } : {}),
       readOnlyPermission: this.readOnlyPermission,
       ownerDmPermission: this.ownerDmPermission,
+      shallowPermission: [...READ_ONLY_PERMISSION],
       webSearchPermission: this.webSearchPermission,
       webFetchPermission: this.webFetchPermission,
       ownerOpenId: () => this.ownerOpenId(),
@@ -1151,6 +1151,7 @@ export class ProxyRuntime {
       policy: autoReplyNotifyPolicy(this.config),
       send: (view) => this.sendOwnerNotificationResult(view),
       updateCard: async (messageId, view) => {
+        this.notificationService.setNotificationView(messageId, view);
         const rendered = this.options.platform.renderNotification?.(view);
         if (!rendered) return;
         if (this.options.platform.updateMessage) {
@@ -1829,6 +1830,7 @@ export class ProxyRuntime {
   private async autoReplyToGroupQuestion(
     message: IncomingMessage,
     classification: Classification,
+    parentSignal?: AbortSignal,
   ): Promise<boolean> {
     const check = isGroupQuestionAutoReplyEligible({
       message,
@@ -1836,7 +1838,7 @@ export class ProxyRuntime {
       config: this.config,
     });
     if (!check.ok) {
-      this.logger.info("group auto reply skipped", {
+      this.logger.debug("group auto reply skipped", {
         messageId: message.messageId,
         reason: check.reason,
       });
@@ -1852,18 +1854,26 @@ export class ProxyRuntime {
       });
       return false;
     }
+    const controller = new AbortController();
+    const onAbort = (): void => controller.abort(parentSignal?.reason);
+    parentSignal?.addEventListener("abort", onAbort, { once: true });
+    const timer = setTimeout(
+      () => controller.abort(new Error("group auto reply timed out")),
+      this.config.concurrency.replyTimeoutMs ?? 120_000,
+    );
+    timer.unref?.();
     try {
       const style = detectReplyStyle(message, this.replyOptions);
       const raw = await this.replyService.draft(
         message,
         style,
-        new AbortController().signal,
+        controller.signal,
         "answer",
         false,
         { shallow: true },
       );
       const reply = this.sanitize(raw);
-      if (!reply || isUncertainAutoReply(reply) || isDeepQuestion(reply)) {
+      if (!reply || isUncertainAutoReply(reply)) {
         this.logger.info("group auto reply skipped by content check", {
           messageId: message.messageId,
         });
@@ -1920,6 +1930,9 @@ export class ProxyRuntime {
         error: toErrorMessage(error),
       });
       return false;
+    } finally {
+      clearTimeout(timer);
+      parentSignal?.removeEventListener("abort", onAbort);
     }
   }
 

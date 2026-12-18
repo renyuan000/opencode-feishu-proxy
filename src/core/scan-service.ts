@@ -49,7 +49,7 @@ export interface ScanServiceOptions {
   sendOwnerNotification?(view: NotificationView): Promise<boolean>;
   sendOwnerNotificationResult?(view: NotificationView): Promise<{ ok: boolean; messageId?: string }>;
   recordFeedback?(chatId: string, message: IncomingMessage, verdict: "related" | "unrelated"): Promise<void>;
-  groupAutoReply?(message: IncomingMessage, classification: Classification): Promise<boolean>;
+  groupAutoReply?(message: IncomingMessage, classification: Classification, signal?: AbortSignal): Promise<boolean>;
   chatLabelFor?(chatId: string): Promise<string | undefined>;
   logPath?: string;
   stateDir?: string;
@@ -618,10 +618,15 @@ export class ScanService {
         );
         if (task) handled = true;
       }
-    } else if (classification.ownerAttention) {
-      handled = await this.sendAttentionNotice(enriched, classification);
     } else {
-      handled = true;
+      if (this.options.groupAutoReply) {
+        await this.options.groupAutoReply(enriched, classification, signal);
+      }
+      if (classification.ownerAttention) {
+        handled = await this.sendAttentionNotice(enriched, classification);
+      } else {
+        handled = true;
+      }
     }
     if (handled) await this.options.markProcessed(message);
   }
@@ -811,7 +816,7 @@ export class ScanService {
         this.options.groupAutoReply &&
         autoReplied < this.groupAutoReplyBudget()
       ) {
-        const replied = await this.options.groupAutoReply(message, item);
+        const replied = await this.options.groupAutoReply(message, item, signal);
         if (replied) autoReplied += 1;
       }
       await this.options.markProcessed(message);

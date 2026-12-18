@@ -31,7 +31,7 @@ import { ScopedTaskLinks } from "./task-links.js";
 import { ScopedTaskEvents } from "./task-events.js";
 import { ReplyService } from "./reply-service.js";
 import { checkDirectReplySafety } from "./direct-reply-guard.js";
-import { autoReplyNotifyPolicy, formatAutoReplyBody, groupAutoReplyPolicy, isDeepQuestion, isGroupQuestionAutoReplyEligible, isSafeAutoReply, isUncertainAutoReply, } from "./auto-reply.js";
+import { autoReplyNotifyPolicy, formatAutoReplyBody, groupAutoReplyPolicy, isGroupQuestionAutoReplyEligible, isSafeAutoReply, isUncertainAutoReply, } from "./auto-reply.js";
 import { AutoReplyNotifier } from "./auto-reply-notifier.js";
 import { TaskService } from "./task-service.js";
 import { IntentService } from "./intent-service.js";
@@ -653,6 +653,7 @@ export class ProxyRuntime {
             ...(this.config.opencode.replyModel ? { model: this.config.opencode.replyModel } : {}),
             readOnlyPermission: this.readOnlyPermission,
             ownerDmPermission: this.ownerDmPermission,
+            shallowPermission: [...READ_ONLY_PERMISSION],
             webSearchPermission: this.webSearchPermission,
             webFetchPermission: this.webFetchPermission,
             ownerOpenId: () => this.ownerOpenId(),
@@ -888,6 +889,7 @@ export class ProxyRuntime {
             policy: autoReplyNotifyPolicy(this.config),
             send: (view) => this.sendOwnerNotificationResult(view),
             updateCard: async (messageId, view) => {
+                this.notificationService.setNotificationView(messageId, view);
                 const rendered = this.options.platform.renderNotification?.(view);
                 if (!rendered)
                     return;
@@ -1504,14 +1506,14 @@ export class ProxyRuntime {
         });
         return { ok: true, text: "已撤回" };
     }
-    async autoReplyToGroupQuestion(message, classification) {
+    async autoReplyToGroupQuestion(message, classification, parentSignal) {
         const check = isGroupQuestionAutoReplyEligible({
             message,
             classification,
             config: this.config,
         });
         if (!check.ok) {
-            this.logger.info("group auto reply skipped", {
+            this.logger.debug("group auto reply skipped", {
                 messageId: message.messageId,
                 reason: check.reason,
             });
@@ -1527,11 +1529,16 @@ export class ProxyRuntime {
             });
             return false;
         }
+        const controller = new AbortController();
+        const onAbort = () => controller.abort(parentSignal?.reason);
+        parentSignal?.addEventListener("abort", onAbort, { once: true });
+        const timer = setTimeout(() => controller.abort(new Error("group auto reply timed out")), this.config.concurrency.replyTimeoutMs ?? 120_000);
+        timer.unref?.();
         try {
             const style = detectReplyStyle(message, this.replyOptions);
-            const raw = await this.replyService.draft(message, style, new AbortController().signal, "answer", false, { shallow: true });
+            const raw = await this.replyService.draft(message, style, controller.signal, "answer", false, { shallow: true });
             const reply = this.sanitize(raw);
-            if (!reply || isUncertainAutoReply(reply) || isDeepQuestion(reply)) {
+            if (!reply || isUncertainAutoReply(reply)) {
                 this.logger.info("group auto reply skipped by content check", {
                     messageId: message.messageId,
                 });
@@ -1591,6 +1598,10 @@ export class ProxyRuntime {
                 error: toErrorMessage(error),
             });
             return false;
+        }
+        finally {
+            clearTimeout(timer);
+            parentSignal?.removeEventListener("abort", onAbort);
         }
     }
     async notifyAutoReply(input) {

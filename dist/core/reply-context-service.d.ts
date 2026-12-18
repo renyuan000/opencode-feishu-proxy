@@ -21,6 +21,7 @@ export interface ReplyContextServiceOptions {
     };
     readOnlyPermission: SessionPermission[];
     ownerDmPermission?: SessionPermission[];
+    shallowPermission?: SessionPermission[];
     webSearchPermission?: SessionPermission[];
     webFetchPermission?: SessionPermission[];
     ownerOpenId(): string | undefined;
@@ -58,7 +59,9 @@ export declare class ReplyContextService {
     constructor(options: ReplyContextServiceOptions);
     private webMode;
     analyzeImages(message: IncomingMessage, directory: string, images: PromptAttachment[], ocrText: string | undefined, signal: AbortSignal): Promise<string>;
-    runReplyWorker(message: IncomingMessage, directory: string, prompt: (hydrate: boolean) => string, contextKey: string, signal: AbortSignal, images: PromptAttachment[], ocrText?: string): Promise<string>;
+    runReplyWorker(message: IncomingMessage, directory: string, prompt: (hydrate: boolean) => string, contextKey: string, signal: AbortSignal, images: PromptAttachment[], ocrText?: string, options?: {
+        shallow?: boolean;
+    }): Promise<string>;
     loadTaskMedia(task: TaskRecord): Promise<{
         attachments: PromptAttachment[];
         documents: string[];

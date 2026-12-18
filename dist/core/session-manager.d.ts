@@ -7,7 +7,7 @@ export interface SessionPermission {
     pattern: string;
     action: "allow" | "deny" | "ask";
 }
-export type WorkerRole = "reply" | "analysis" | "review";
+export type WorkerRole = "reply" | "analysis" | "review" | "shallow";
 export type ChildRole = WorkerRole | "execution";
 export interface WorkerInput {
     platform: string;

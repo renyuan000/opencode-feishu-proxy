@@ -65,14 +65,24 @@ export class ReplyContextService {
         }
         return summary;
     }
-    async runReplyWorker(message, directory, prompt, contextKey, signal, images, ocrText) {
-        const mode = this.webMode(message);
+    async runReplyWorker(message, directory, prompt, contextKey, signal, images, ocrText, options = {}) {
+        const shallow = Boolean(options.shallow);
+        const mode = shallow ? "none" : this.webMode(message);
+        const permission = shallow
+            ? (this.options.shallowPermission ?? this.options.readOnlyPermission)
+            : message.chat.kind === "direct" && message.sender.id === this.options.ownerOpenId()
+                ? (this.options.ownerDmPermission ?? this.options.readOnlyPermission)
+                : mode === "fetch"
+                    ? (this.options.webFetchPermission ?? this.options.readOnlyPermission)
+                    : mode === "search"
+                        ? (this.options.webSearchPermission ?? this.options.readOnlyPermission)
+                        : this.options.readOnlyPermission;
         const run = (text, attachments) => this.options.sessionManager.runWorker({
             platform: message.platform,
             chatId: message.chat.id,
             directory,
-            title: `${this.options.config.opencode.sessionTitlePrefix}:worker:reply:${message.chat.id}`,
-            role: "reply",
+            title: `${this.options.config.opencode.sessionTitlePrefix}:worker:${shallow ? "shallow" : "reply"}:${message.chat.id}`,
+            role: shallow ? "shallow" : "reply",
             contextKey,
             ...(this.options.conversationIdFor?.(message)
                 ? { conversationId: this.options.conversationIdFor(message) }
@@ -80,13 +90,7 @@ export class ReplyContextService {
             web: mode !== "none",
             webFetch: mode === "fetch",
             ...(this.options.model ? { model: this.options.model } : {}),
-            permission: message.chat.kind === "direct" && message.sender.id === this.options.ownerOpenId()
-                ? (this.options.ownerDmPermission ?? this.options.readOnlyPermission)
-                : mode === "fetch"
-                    ? (this.options.webFetchPermission ?? this.options.readOnlyPermission)
-                    : mode === "search"
-                        ? (this.options.webSearchPermission ?? this.options.readOnlyPermission)
-                        : this.options.readOnlyPermission,
+            permission,
             ...(this.options.config.opencode.agent
                 ? { agent: this.options.config.opencode.agent }
                 : {}),

@@ -32,6 +32,7 @@ export interface ReplyServiceOptions {
     };
     readOnlyPermission: SessionPermission[];
     ownerDmPermission?: SessionPermission[];
+    shallowPermission?: SessionPermission[];
     webSearchPermission?: SessionPermission[];
     webFetchPermission?: SessionPermission[];
     ownerOpenId(): string | undefined;

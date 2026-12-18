@@ -542,11 +542,16 @@ export class ScanService {
                     handled = true;
             }
         }
-        else if (classification.ownerAttention) {
-            handled = await this.sendAttentionNotice(enriched, classification);
-        }
         else {
-            handled = true;
+            if (this.options.groupAutoReply) {
+                await this.options.groupAutoReply(enriched, classification, signal);
+            }
+            if (classification.ownerAttention) {
+                handled = await this.sendAttentionNotice(enriched, classification);
+            }
+            else {
+                handled = true;
+            }
         }
         if (handled)
             await this.options.markProcessed(message);
@@ -724,7 +729,7 @@ export class ScanService {
             }
             else if (this.options.groupAutoReply &&
                 autoReplied < this.groupAutoReplyBudget()) {
-                const replied = await this.options.groupAutoReply(message, item);
+                const replied = await this.options.groupAutoReply(message, item, signal);
                 if (replied)
                     autoReplied += 1;
             }
