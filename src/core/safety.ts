@@ -11,9 +11,7 @@ const DANGEROUS_COMMAND_PATTERNS = [
   /\brm\s+-[a-z]*r[a-z]*f[a-z]*\s+\/home(?:\/|\s|$)/i,
   /\brm\s+-[a-z]*r[a-z]*f[a-z]*\s+\/opt(?:\/|\s|$)/i,
   /\brm\s+-[a-z]*r[a-z]*f[a-z]*\s+\/var(?:\/|\s|$)/i,
-  /\brm\s+-[a-z]*r[a-z]*f[a-z]*\s+\/mnt\/d\/Work\/source(?:\/|\s|$)/i,
-  /\brm\s+-[a-z]*r[a-z]*f[a-z]*\s+\/mnt\/d\/Work\/source\/go-projects\/net-inspect(?:\/|\s|$)/i,
-  /\brm\s+-[a-z]*r[a-z]*f[a-z]*\s+\/home\/renyuan\/[^\s]*\.git(?:\/|\s|$)/i,
+  /\brm\s+-[a-z]*r[a-z]*f[a-z]*\s+\/mnt(?:\/|\s|$)/i,
   /\bmkfs(\.\w+)?\b/i,
   /\bdd\s+if=/i,
   /\bshutdown\b/i,
@@ -27,13 +25,6 @@ const DANGEROUS_COMMAND_PATTERNS = [
   /\btruncate\s+table\b/i,
   /\bchmod\s+-R\s+777\s+\/(?:\s|$)/i,
   />\s*\/dev\/sd[a-z]/i,
-];
-
-const PROTECTED_SOURCE_RULES: PermissionRule[] = [
-  { permission: "bash", pattern: "*rm -rf /mnt/d/Work/source*", action: "deny" },
-  { permission: "bash", pattern: "*rm -rf /mnt/d/Work/source/go-projects/net-inspect*", action: "deny" },
-  { permission: "bash", pattern: "*rm -rf /home/renyuan/*.git*", action: "deny" },
-  { permission: "bash", pattern: "*rm -rf /home/renyuan/*/*.git*", action: "deny" },
 ];
 
 const DANGEROUS_BASH_RULES: PermissionRule[] = [
@@ -59,10 +50,6 @@ export function isDangerousCommand(command: string): boolean {
 
 export function dangerousBashRules(): PermissionRule[] {
   return [...DANGEROUS_BASH_RULES];
-}
-
-export function protectedSourceRules(): PermissionRule[] {
-  return [...PROTECTED_SOURCE_RULES];
 }
 
 export function protectedProjectRules(paths: string[]): PermissionRule[] {

@@ -43,7 +43,12 @@ import { TokenBucket } from "./rate-limit.js";
 import { GitExecutor } from "./executor.js";
 import { ProjectResolver, candidateLogFields, isActiveProject } from "./project-resolver.js";
 import { prefilterMessage } from "./prefilter.js";
-import { dangerousBashRules, protectedProjectRules, protectedSourceRules } from "./safety.js";
+import { dangerousBashRules, protectedProjectRules } from "./safety.js";
+import {
+  ensureWorkspaceRoot,
+  resolveWorkspaceRoot,
+  type WorkspaceRootResolution,
+} from "./workspace-root.js";
 import { OpenCodeLlmClient } from "./opencode-llm.js";
 import { ModelHealthStore } from "./model-health.js";
 import { FallbackLlmClient } from "./fallback-llm.js";
@@ -180,7 +185,6 @@ const EXECUTION_PERMISSION: typeof READ_ONLY_PERMISSION = [
   { permission: "websearch", pattern: "*", action: "deny" },
   { permission: "external_directory", pattern: "*", action: "deny" },
   ...dangerousBashRules(),
-  ...protectedSourceRules(),
 ];
 
 const OWNER_DM_PERMISSION: typeof READ_ONLY_PERMISSION = [
@@ -190,12 +194,12 @@ const OWNER_DM_PERMISSION: typeof READ_ONLY_PERMISSION = [
   { permission: "websearch", pattern: "*", action: "allow" },
   { permission: "external_directory", pattern: "*", action: "ask" },
   ...dangerousBashRules(),
-  ...protectedSourceRules(),
 ];
 
 
-function configuredProjectPaths(config: AppConfig): string[] {
+function configuredProjectPaths(config: AppConfig, workspaceRoot?: string): string[] {
   const paths = new Set<string>();
+  if (workspaceRoot) paths.add(workspaceRoot);
   for (const group of config.platforms.feishu.groups) {
     const project = group.project;
     if (project) {
@@ -208,13 +212,14 @@ function configuredProjectPaths(config: AppConfig): string[] {
         if (path) paths.add(path);
       }
     }
-    const workspaceRoot = group.workspace?.root;
+    const groupWorkspaceRoot = group.workspace?.root;
+    if (groupWorkspaceRoot) paths.add(groupWorkspaceRoot);
     for (const project of group.workspace?.projects ?? []) {
       if (!project.path) continue;
       if (isAbsolute(project.path)) {
         paths.add(project.path);
-      } else if (workspaceRoot) {
-        paths.add(resolve(workspaceRoot, project.path));
+      } else if (groupWorkspaceRoot) {
+        paths.add(resolve(groupWorkspaceRoot, project.path));
       }
     }
   }
@@ -303,6 +308,7 @@ export class ProxyRuntime {
   private readonly outbound: ScopedDedup;
   private readonly groupState: GroupStateLayout;
   private readonly groupWorkspace: GroupWorkspaceManager;
+  private workspaceRootInfo: WorkspaceRootResolution;
   private readonly cursors: ScopedCursors;
   private readonly sessions: ScopedSessions;
   private readonly taskLinks: ScopedTaskLinks;
@@ -412,7 +418,12 @@ export class ProxyRuntime {
   constructor(private readonly options: RuntimeOptions) {
     this.logger = options.logger ?? createLogger({ scope: "runtime" });
     this.config = options.loaded.config;
-    const projectPaths = configuredProjectPaths(this.config);
+    this.stateDir = requireStateDir(this.config);
+    this.workspaceRootInfo = resolveWorkspaceRoot({
+      configRoot: this.config.workspace?.root,
+      stateDir: this.stateDir,
+    });
+    const projectPaths = configuredProjectPaths(this.config, this.workspaceRootInfo.root);
     this.readOnlyPermission = withProjectReadPaths(READ_ONLY_PERMISSION, projectPaths);
     this.ownerDmPermission = [...OWNER_DM_PERMISSION, ...protectedProjectRules(projectPaths)];
     this.webSearchPermission = withProjectReadPaths(WEB_SEARCH_PERMISSION, projectPaths);
@@ -421,7 +432,6 @@ export class ProxyRuntime {
       ...withProjectReadPaths(EXECUTION_PERMISSION, projectPaths),
       ...protectedProjectRules(projectPaths),
     ];
-    this.stateDir = requireStateDir(this.config);
     this.modelHealth = new ModelHealthStore(
       join(this.stateDir, "model-health.json"),
       this.logger.child("model-health"),
@@ -431,8 +441,7 @@ export class ProxyRuntime {
       this.logger.child("group-state"),
     );
     this.groupWorkspace = new GroupWorkspaceManager(
-      this.config.workspace?.root ??
-        (this.stateDir.startsWith("/tmp/") ? join(this.stateDir, "atme-groups") : "/mnt/d/Work/atme-groups"),
+      this.workspaceRootInfo.root,
       this.logger.child("group-workspace"),
     );
     this.dedup = new ScopedDedup(
@@ -2023,6 +2032,19 @@ export class ProxyRuntime {
   async start(): Promise<void> {
     if (this.started) return;
     await mkdir(join(this.stateDir, "scratch"), { recursive: true });
+    try {
+      await ensureWorkspaceRoot(this.workspaceRootInfo.root);
+      this.logger.info("workspace root ready", {
+        root: this.workspaceRootInfo.root,
+        source: this.workspaceRootInfo.source,
+        platform: this.workspaceRootInfo.platform,
+      });
+    } catch (error) {
+      this.logger.warn("failed to prepare workspace root", {
+        root: this.workspaceRootInfo.root,
+        error: toErrorMessage(error),
+      });
+    }
     await this.groupState.load();
     for (const info of this.groupState.all()) {
       if (info.name !== "私聊" || info.conversationId) continue;

@@ -153,7 +153,7 @@ groups/<群名__短ID>/
   audit.jsonl         本群审计
 ```
 
-全局只保留 `owner.json`、`owner-target.json`、`groups/` 和运行锁/日志。群业务根目录在 `/mnt/d/Work/atme-groups/<群名__短ID>/`，包含 `session/`、`files/`、`docs/`、`worktrees/`、`analysis/`、`execution/`；群名变更只更新 `group.json` 和 `aliases/`，不改目录。
+全局只保留 `owner.json`、`owner-target.json`、`groups/` 和运行锁/日志。群业务根目录在 `<workspace.root>/<群名__短ID>/`（默认 WSL 有 `/mnt/d/Work` 时为 `/mnt/d/Work/atme-groups`，否则 `~/atme-groups`；可用 `workspace.root` 或 `ATME_WORKSPACE_ROOT` 覆盖），包含 `session/`、`files/`、`docs/`、`worktrees/`、`analysis/`、`execution/`；群名变更只更新 `group.json` 和 `aliases/`，不改目录。
 
 ### 架构
 

@@ -444,7 +444,7 @@ const BudgetSchema = z.object({
 
 export const WorkspaceSchema = z
   .object({
-    root: z.string().default("/mnt/d/Work/atme-groups"),
+    root: z.string().optional(),
   })
   .default({});
 
@@ -556,6 +556,12 @@ function applyEnvOverrides(raw: Record<string, any>, env: NodeJS.ProcessEnv): vo
   if (stateDir) {
     const app = (raw.app ??= {});
     app.stateDir = stateDir;
+  }
+
+  const workspaceRoot = envValue(env, "ATME_WORKSPACE_ROOT");
+  if (workspaceRoot) {
+    const workspace = (raw.workspace ??= {});
+    workspace.root = workspaceRoot;
   }
 
   const projectWorktree = envValue(env, "ATME_PROJECT_WORKTREE");

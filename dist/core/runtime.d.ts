@@ -23,6 +23,7 @@ export declare class ProxyRuntime {
     private readonly outbound;
     private readonly groupState;
     private readonly groupWorkspace;
+    private workspaceRootInfo;
     private readonly cursors;
     private readonly sessions;
     private readonly taskLinks;

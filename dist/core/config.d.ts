@@ -1,8 +1,8 @@
 import { z } from "zod";
 export declare const WorkspaceSchema: z.ZodDefault<z.ZodObject<{
-    root: z.ZodDefault<z.ZodString>;
+    root: z.ZodOptional<z.ZodString>;
 }, "strip", z.ZodTypeAny, {
-    root: string;
+    root?: string | undefined;
 }, {
     root?: string | undefined;
 }>>;
@@ -25,9 +25,9 @@ export declare const AppConfigSchema: z.ZodObject<{
         logToFile?: boolean | undefined;
     }>>;
     workspace: z.ZodOptional<z.ZodDefault<z.ZodObject<{
-        root: z.ZodDefault<z.ZodString>;
+        root: z.ZodOptional<z.ZodString>;
     }, "strip", z.ZodTypeAny, {
-        root: string;
+        root?: string | undefined;
     }, {
         root?: string | undefined;
     }>>>;
@@ -1673,7 +1673,7 @@ export declare const AppConfigSchema: z.ZodObject<{
         maxExecutionsPerDay: number;
     };
     workspace?: {
-        root: string;
+        root?: string | undefined;
     } | undefined;
     taskArchive?: {
         enabled: boolean;

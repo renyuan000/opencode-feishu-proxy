@@ -1,4 +1,4 @@
-import { stat } from "node:fs/promises";
+import { mkdir, stat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { readJsonFile, toErrorMessage, writeJsonAtomic } from "./util.js";
 export class WorkspaceAdminService {
@@ -164,9 +164,10 @@ export class WorkspaceAdminService {
                 return "工作空间根目录不能为空。";
             const groupRoot = this.options.groupWorkspace.dirFor(group.chatId);
             const resolved = resolve(isAbsolute(root) ? root : join(groupRoot ?? process.cwd(), root));
+            await mkdir(resolved, { recursive: true }).catch(() => undefined);
             const info = await stat(resolved).catch(() => undefined);
             if (!info?.isDirectory())
-                return `工作空间目录不存在：${resolved}`;
+                return `无法创建或访问工作空间目录：${resolved}`;
             workspace.root = resolved;
             workspace.projects = [];
             workspace.autoDiscover = true;

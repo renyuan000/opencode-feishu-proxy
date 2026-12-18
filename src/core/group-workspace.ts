@@ -48,10 +48,19 @@ export class GroupWorkspaceManager {
   private readonly dirs = new Map<string, string>();
 
   constructor(
-    private readonly root: string,
+    private root: string,
     logger?: Logger,
   ) {
     this.logger = logger ?? createLogger({ scope: "group-workspace" });
+  }
+
+  setRoot(root: string): void {
+    const next = root.trim();
+    if (next) this.root = next;
+  }
+
+  workspaceRoot(): string {
+    return this.root;
   }
 
   async ensure(input: GroupWorkspaceInput): Promise<string | undefined> {

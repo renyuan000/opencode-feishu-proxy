@@ -14,7 +14,8 @@ import {
 import { createOpencodeClient } from "@opencode-ai/sdk/v2/client";
 import * as Lark from "@larksuiteoapi/node-sdk";
 import { registerBotApp } from "./device-flow.js";
-import { toErrorMessage } from "../core/util.js";
+import { expandHome, toErrorMessage } from "../core/util.js";
+import { resolveWorkspaceRoot, ensureWorkspaceRoot } from "../core/workspace-root.js";
 
 export interface WizardDefaults {
   configPath?: string;
@@ -84,6 +85,7 @@ interface Answers {
   filterModel: string;
   filterApiKey: string;
   projectWorktree: string;
+  workspaceRoot: string;
   llmSource: "opencode" | "separate";
 }
 
@@ -119,6 +121,14 @@ export async function runSetup(defaults: WizardDefaults = {}): Promise<void> {
 
   await mkdir(dirname(configPath), { recursive: true, mode: 0o700 });
   const config = buildConfig(existing, answers);
+  if (config.workspace?.root) {
+    try {
+      await ensureWorkspaceRoot(config.workspace.root);
+      output.write(`群工作空间根目录：${config.workspace.root}（已创建）\n`);
+    } catch (error) {
+      output.write(`群工作空间根目录创建失败：${toErrorMessage(error)}\n`);
+    }
+  }
   if (defaults.autoFilterModel) {
     const detected = await detectFreeFilterModel();
     if (detected) {
@@ -159,6 +169,7 @@ export async function runSetup(defaults: WizardDefaults = {}): Promise<void> {
     ...(answers.filterModel ? [`ATME_FILTER_MODEL=${answers.filterModel}`] : []),
     ...(answers.filterApiKey ? [`ATME_FILTER_API_KEY=${answers.filterApiKey}`] : []),
     ...(answers.projectWorktree ? [`ATME_PROJECT_WORKTREE=${answers.projectWorktree}`] : []),
+    ...(answers.workspaceRoot ? [`ATME_WORKSPACE_ROOT=${answers.workspaceRoot}`] : []),
     "",
   ];
   await writeFile(envPath, envLines.join("\n"), { encoding: "utf8", mode: 0o600 });
@@ -222,6 +233,12 @@ function fromEnv(existing: Partial<AppConfig>): Answers {
     filterModel: env.ATME_FILTER_MODEL ?? existing.filter?.model ?? "",
     filterApiKey: env.ATME_FILTER_API_KEY ?? "",
     projectWorktree: env.ATME_PROJECT_WORKTREE ?? existing.project?.worktree ?? "",
+    workspaceRoot:
+      env.ATME_WORKSPACE_ROOT ??
+      existing.workspace?.root ??
+      resolveWorkspaceRoot({
+        stateDir: expandHome(existing.app?.stateDir ?? "~/.local/state/opencode-atme-proxy"),
+      }).defaultRoot,
     llmSource: "separate",
   };
 }
@@ -342,9 +359,18 @@ async function ask(existing: Partial<AppConfig>): Promise<Answers> {
     process.env.ATME_FILTER_API_KEY ?? "",
     false,
   );
+  const workspaceDefault = resolveWorkspaceRoot({
+    configRoot: existing.workspace?.root,
+    stateDir: expandHome(existing.app?.stateDir ?? "~/.local/state/opencode-atme-proxy"),
+  }).defaultRoot;
+  const workspaceRoot = await askText(
+    "群工作空间根目录（代码项目/任务产物，自动创建）",
+    workspaceDefault,
+    true,
+  );
   const projectWorktree = await askText(
-    "主项目代码目录绝对路径",
-    existing.project?.worktree ?? process.cwd(),
+    "主项目代码目录绝对路径（可选，旧模式；回车跳过）",
+    existing.project?.worktree ?? "",
     false,
   );
   rl.close();
@@ -364,6 +390,7 @@ async function ask(existing: Partial<AppConfig>): Promise<Answers> {
     filterModel,
     filterApiKey,
     projectWorktree,
+    workspaceRoot,
     llmSource: filterBaseUrl && filterModel ? "separate" : "opencode",
   };
 }
@@ -423,6 +450,9 @@ function buildConfig(existing: Partial<AppConfig>, answers: Answers): AppConfig 
     mode: answers.projectWorktree ? "explicit" : "auto",
     ...(answers.projectWorktree ? { worktree: answers.projectWorktree } : {}),
   };
+  if (answers.workspaceRoot) {
+    base.workspace = { ...(base.workspace ?? {}), root: answers.workspaceRoot };
+  }
   return base as AppConfig;
 }
 
@@ -662,6 +692,23 @@ export async function runDoctor(configPath?: string): Promise<DoctorCheck[]> {
     label: "项目目录",
     detail: worktreeDetail,
     fix: worktreeOk ? undefined : "设置 project.worktree 为存在的仓库绝对路径",
+  });
+
+  const workspaceInfo = resolveWorkspaceRoot({
+    configRoot: loaded.config.workspace?.root,
+    stateDir: expandHome(loaded.config.app.stateDir),
+  });
+  const workspaceExists = await stat(workspaceInfo.root)
+    .then((info) => info.isDirectory())
+    .catch(() => false);
+  checks.push({
+    ok: workspaceInfo.source === "config" || workspaceExists,
+    label: "群工作空间根目录",
+    detail: `${workspaceInfo.root}（${workspaceInfo.source === "config" ? "已配置" : workspaceExists ? "已存在" : "首次使用时会自动创建"}）`,
+    fix:
+      workspaceInfo.source === "config" || workspaceExists
+        ? undefined
+        : "可在私聊回复确认默认路径，或用 /工作空间 <群名> <路径> 设置",
   });
 
   return checks;

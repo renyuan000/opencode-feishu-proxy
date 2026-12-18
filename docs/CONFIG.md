@@ -126,6 +126,7 @@ ATME_OPENCODE_URL=http://127.0.0.1:19876
 
 项目上下文：
 
+- `workspace.root`：群工作空间根目录；未配置时按环境自动选择并创建：WSL2 且存在 `/mnt/d/Work` → `/mnt/d/Work/atme-groups`，macOS/Linux → `~/atme-groups`。可用 `ATME_WORKSPACE_ROOT` 覆盖；首次 `atme-proxy setup` 会询问并创建。运行时不会打断私聊。
 - 推荐用群 `workspace` 指定工作空间和代码项目；旧模式可显式配置 `project.worktree`。
 - 旧模式不配置时自动选择：最近有会话的 git 项目 → 最近更新项目 → `repos[0].path`；会忽略 `global`（`/` 或 home）。
 - 旧模式建议配置 `project.allowlist`，限制只能在指定仓库下工作；workspace 模式由项目列表限定。
