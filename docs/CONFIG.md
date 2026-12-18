@@ -140,7 +140,7 @@ ATME_OPENCODE_URL=http://127.0.0.1:19876
 - `filter.primaryCooldownMs` 默认 5 分钟；`filter.primaryBlockAfter` 默认 2，避免一次抖动就进入长时间冷却。
 - `cards.deleteAfterAction` 默认 `["candidate","attention","filter","reminder"]`：这些卡片操作成功后回调返回并撤回原卡；审批卡、回复管理卡、删除确认卡按语义保留/替换；代答忽略、自动代答接受/撤回和 `reply_done` 会删卡。
 - 飞书卡片通过 `HybridFeishuAdapter` 走 `updateMessage` 原地更新；更新失败且无法复用旧卡时才发送新卡。
-- `reply.fastReply`：默认在当前配置缺失时按 `enabled=true, maxChars=160, minConfidence=0.9` 兜底；只有 actionability=question、置信度达标、文本短且不含承诺/排期词时自动回复，否则走审批。若要显式配置对象，请写明 `enabled: true`。
+- `reply.fastReply`：默认在当前配置缺失时按 `enabled=true, maxChars=160, minConfidence=0.85` 兜底；只有 actionability=question、置信度达标、文本短且不含承诺/排期词时自动回复，否则走审批。若要显式配置对象，请写明 `enabled: true`。
 - 飞书 PATCH 有 14 天限制；旧卡更新失败应标记/降级为新卡，不要假设可永久更新。
 
 ### 2.1 关于“配置 LLM”
@@ -257,4 +257,4 @@ opencode/deepseek-v4.1-flash-free
 - `concurrency.scanConcurrency`：同一群批量筛选的并发数，默认 1，避免重复上下文。
 - `reply.defaultStyle`：默认极简；检测到“详细”等触发词才展开。
 - `policy.autoReplyOnMention`：默认关闭，所有 @我 先请示。
-- `reply.fastReply`：可选的小问题快速回复阈值；默认关闭。只有非 task、短文本、高置信度且不含承诺/排期/上线/修改等承诺词时才直接回复，其余仍走审批。
+- `reply.fastReply`：简短问题直接回复策略；未显式配置时默认 `enabled=true, maxChars=160, minConfidence=0.85`（显式写了 fastReply 对象但没写 `enabled` 时为关闭）。只有 actionability=question、短文本、高置信度且不含承诺/排期/上线/修改等承诺词时才直接回复，且群回复先过隐私与礼貌安全校验，命中则回退审批，其余仍走审批。

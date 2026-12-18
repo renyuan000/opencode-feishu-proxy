@@ -8,6 +8,7 @@ import type { TokenBucket } from "./rate-limit.js";
 import type { ReplyService } from "./reply-service.js";
 import type { SessionManager, SessionPermission } from "./session-manager.js";
 import type { BotIntent, IncomingMessage } from "./types.js";
+import { checkDirectReplySafety } from "./direct-reply-guard.js";
 import { sha256, toErrorMessage, truncate } from "./util.js";
 
 export interface BotMentionFlowOptions {
@@ -186,8 +187,35 @@ export class BotMentionFlow {
       });
       return;
     }
+    const safeText = this.sanitize(reply);
+    if (message.chat.kind === "group") {
+      const guard = checkDirectReplySafety(safeText);
+      if (!guard.ok) {
+        this.options.logger.warn("bot mention reply blocked by safety guard", {
+          messageId: message.messageId,
+          reasons: guard.reasons,
+        });
+        const notified = await this.options.sendToOwner(
+          [
+            "群里 @机器人 的回复被安全校验拦下，未发到群里。",
+            `群：${message.chat.name ?? message.chat.id}`,
+            `发送人：${message.sender.displayName ?? message.sender.id}`,
+            `触发：${guard.reasons.join("、")}`,
+            `待发内容：${truncate(safeText, 500)}`,
+          ].join("\n"),
+          message.messageId,
+        );
+        await this.options.markProcessed(message);
+        await this.options.audit.append({
+          actor: { system: true },
+          action: "bot_mention_blocked",
+          details: { messageId: message.messageId, reasons: guard.reasons, notified },
+        });
+        return;
+      }
+    }
     try {
-      const replied = await this.options.safeReply(message, this.sanitize(reply));
+      const replied = await this.options.safeReply(message, safeText);
       this.options.rememberFromMention(message, intent, reply);
       if (replied) await this.options.markProcessed(message);
       await this.options.audit.append({

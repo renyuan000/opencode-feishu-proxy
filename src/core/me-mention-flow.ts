@@ -9,6 +9,7 @@ import type { Classification, IncomingMessage, TaskRecord } from "./types.js";
 import { detectReplyDepth, detectReplyStyle } from "./reply-style.js";
 import { toErrorMessage, truncate } from "./util.js";
 import { isFastReplyEligible } from "./fast-reply.js";
+import { checkDirectReplySafety } from "./direct-reply-guard.js";
 import { mergeBurst } from "./burst.js";
 
 const ASSISTANT_LABEL = "（助手代答）";
@@ -158,7 +159,7 @@ export class MeMentionFlow {
       policy: this.options.config.reply.fastReply ?? {
         enabled: true,
         maxChars: 160,
-        minConfidence: 0.9,
+        minConfidence: 0.85,
       },
     });
     const forceAutoReply = hasAttachments;
@@ -169,6 +170,16 @@ export class MeMentionFlow {
             ? "收到"
             : await this.options.replyService.draft(enriched, style, signal, depth);
         const safeText = this.sanitize(reply);
+        if (message.chat.kind === "group") {
+          const guard = checkDirectReplySafety(safeText);
+          if (!guard.ok) {
+            this.options.logger.warn("auto reply blocked by safety guard; falling back to approval", {
+              taskId: task.id,
+              reasons: guard.reasons,
+            });
+            throw new Error(`direct reply blocked: ${guard.reasons.join(",")}`);
+          }
+        }
         const sent = this.options.safeReplyResult
           ? await this.options.safeReplyResult(message, `${ASSISTANT_LABEL} ${safeText}`)
           : { ok: await this.options.safeReply(message, `${ASSISTANT_LABEL} ${safeText}`) };

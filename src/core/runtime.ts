@@ -67,6 +67,7 @@ import { parsePermissionReply, PermissionBridge } from "./permission-bridge.js";
 import { ScopedTaskLinks } from "./task-links.js";
 import { ScopedTaskEvents } from "./task-events.js";
 import { ReplyService } from "./reply-service.js";
+import { checkDirectReplySafety } from "./direct-reply-guard.js";
 import { TaskService } from "./task-service.js";
 import { IntentService } from "./intent-service.js";
 import { MessageIngress } from "./message-ingress.js";
@@ -5385,6 +5386,28 @@ export class ProxyRuntime {
     }
     try {
       const reply = enforceReplyLength(pending.draft, style, this.replyOptions);
+      const guard = checkDirectReplySafety(reply);
+      if (!guard.ok) {
+        this.logger.warn("approved reply blocked by safety guard", {
+          taskId: task.id,
+          reasons: guard.reasons,
+        });
+        await this.sendToApprover(
+          [
+            "草稿命中隐私/礼貌安全校验，未发送到群里；草稿已保留。",
+            `任务：${task.title}`,
+            `触发：${guard.reasons.join("、")}`,
+            "请修改草稿后重新审批。",
+          ].join("\n"),
+        );
+        await this.audit.append({
+          actor: { system: true },
+          action: "reply_blocked_by_safety",
+          taskId: task.id,
+          details: { messageId: sourceMessageId, reasons: guard.reasons },
+        });
+        return false;
+      }
       const sent = await this.safeReplyResult(
         original,
         `${ASSISTANT_LABEL} ${this.sanitize(reply)}`,
