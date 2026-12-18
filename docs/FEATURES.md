@@ -65,7 +65,7 @@ python3 -m venv ~/.local/share/atme-ocr-venv
 ```
 
 `ocr.provider` 可取 `auto`、`rapidocr`、`tesseract`；默认 `auto`，没有 RapidOCR 时自动回退 Tesseract。
-- **文件关联**：引用链最多回溯 5 层；最近 24 小时群文件不限定发送人，最多读取 2 个。任务分析会加载相关文档；大文档有目录时按目录选章，无目录时按分块预览选块，避免只截取前部。支持 docx/pdf/doc/html/xlsx/xls/txt/md/csv/json 等；doc 用 `antiword`，xlsx/xls 用 SheetJS，docx 优先 `pandoc` 再回退 `unzip`；PDF 文本为空或过少时用 `pdftoppm` 渲染前 5 页并走本地 OCR（复用 `ocr` 配置，`pagesProcessed` 记录已识别页）。非 @ 群媒体先本地 OCR/文本提取并判断相关性，深层分析需私聊 `/分析 <taskId>` 批准，不自动执行；不会把原文件/图片转发成副本。
+- **文件关联**：引用链最多回溯 5 层；最近 24 小时群文件不限定发送人，最多读取 2 个。任务分析会加载相关文档；大文档有目录时按目录选章，无目录时按分块预览选块，避免只截取前部；超过本次字符预算的文档会生成并缓存 map-reduce 摘要（分片最多 6 批、缓存于文档目录 `.summary.json`）。支持 docx/pdf/doc/html/xlsx/xls/txt/md/csv/json 等；doc 用 `antiword`，xlsx/xls 用 SheetJS，docx 优先 `pandoc` 再回退 `unzip`；PDF 文本为空或过少时用 `pdftoppm` 渲染前 5 页并走本地 OCR（复用 `ocr` 配置，`pagesProcessed` 记录已识别页）。非 @ 群媒体先本地 OCR/文本提取并判断相关性，深层分析需私聊 `/分析 <taskId>` 批准，不自动执行；不会把原文件/图片转发成副本。
 - **在线文档**：按 @消息/引用里的 `/docx/`、`/wiki/`、`/docs/`、`/sheets/` 读取正文；wiki 下的 sheet 也支持。
 - **联网策略**：群聊默认禁用 `websearch/webfetch`；主人私聊默认允许 `websearch`，`webfetch` 需要私聊明确说“允许抓取/允许联网”。
 

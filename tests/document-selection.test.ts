@@ -53,6 +53,7 @@ test("large documents without headings still use chunk selection", async () => {
           ],
         };
       },
+      documentSummaryFor: async () => "全局摘要",
     });
     const task = {
       id: "t1",
@@ -73,6 +74,7 @@ test("large documents without headings still use chunk selection", async () => {
     assert.equal(seen[0]?.outline.length, 0);
     assert.ok((seen[0]?.chunks.length ?? 0) > 1);
     const block = result.documents.join("\n");
+    assert.match(block, /文档摘要（可能不完整，逐章内容优先）：\n全局摘要/);
     assert.match(block, /选择原因：选中第3块/);
     assert.match(block, /SEC-3/);
     assert.doesNotMatch(block, /SEC-1 /);

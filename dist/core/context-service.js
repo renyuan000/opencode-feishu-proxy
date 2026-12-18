@@ -547,38 +547,49 @@ export class ContextService {
             }
         }
         const selectedById = new Map((selectedDocuments?.documents ?? []).map((item) => [item.messageId, item]));
-        const documents = documentEntries.flatMap((item) => {
+        const documents = [];
+        for (const item of documentEntries) {
             const sender = item.sender ? `${item.sender}: ` : "";
-            if (!item.bundle)
-                return [`${sender}${truncate(item.text, documentBudget)}`];
+            if (!item.bundle) {
+                documents.push(`${sender}${truncate(item.text, documentBudget)}`);
+                continue;
+            }
             const bundle = item.bundle;
             const selected = selectedDocuments ? selectedById.get(bundle.messageId) : undefined;
             if (selectedDocuments && !selected)
-                return [];
+                continue;
             const requestedChunkIds = selected?.chunkIds;
             const validChunkIds = requestedChunkIds?.filter((id) => bundle.chunks.some((chunk) => chunk.id === id));
             if (selectedDocuments && requestedChunkIds && requestedChunkIds.length === 0)
-                return [];
+                continue;
             const chunkIds = selectedDocuments && requestedChunkIds && requestedChunkIds.length > 0 && validChunkIds?.length === 0
                 ? undefined
                 : validChunkIds;
             const outline = this.options.documentStore?.outlineText(bundle, 40) ?? "";
             const body = this.options.documentStore?.renderChunks(bundle, chunkIds, documentBudget) ??
                 truncate(bundle.text, documentBudget);
-            return [
-                [
-                    `${sender}文档：${bundle.name ?? bundle.messageId}`,
-                    `messageId=${bundle.messageId}，字符=${bundle.chars}，分块=${bundle.chunkCount}，提取质量=${bundle.quality.score.toFixed(2)}${bundle.quality.flags.length > 0 ? `（${bundle.quality.flags.join("、")}）` : ""}`,
-                    ...(outline ? ["目录：", outline] : []),
-                    ...(selected?.reason ? [`选择原因：${selected.reason}`] : []),
-                    "章节内容：",
-                    body,
-                    ...(bundle.text.length > documentBudget
-                        ? [`[文档较大，本次只带入了约 ${documentBudget} 字符；未覆盖章节不得当作不存在]`]
-                        : []),
-                ].join("\n"),
-            ];
-        });
+            let summary;
+            if (bundle.text.length > documentBudget && this.options.documentSummaryFor) {
+                try {
+                    summary = await this.options.documentSummaryFor({ task, bundle });
+                }
+                catch {
+                    summary = undefined;
+                }
+            }
+            documents.push([
+                `${sender}文档：${bundle.name ?? bundle.messageId}`,
+                `messageId=${bundle.messageId}，字符=${bundle.chars}，分块=${bundle.chunkCount}，提取质量=${bundle.quality.score.toFixed(2)}${bundle.quality.flags.length > 0 ? `（${bundle.quality.flags.join("、")}）` : ""}`,
+                ...(summary ? ["文档摘要（可能不完整，逐章内容优先）：", summary] : []),
+                ...(outline ? ["目录：", outline] : []),
+                ...(selected?.reason ? [`选择原因：${selected.reason}`] : []),
+                "章节内容：",
+                body,
+                ...(bundle.text.length > documentBudget
+                    ? [`[文档较大，本次只带入了约 ${documentBudget} 字符；未覆盖章节不得当作不存在]`]
+                    : []),
+            ].join("\n"));
+        }
         const pinned = records.filter((record) => record.pinned).map(format);
         const memoryItems = records.filter((record) => !record.pinned).map(format);
         const openTasks = (await tasks.list())

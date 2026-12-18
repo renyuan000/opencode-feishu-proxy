@@ -7,7 +7,7 @@ import type { TaskStore } from "./task-store.js";
 import type { IncomingMessage, TaskRecord } from "./types.js";
 import { type SecurityReview } from "./security.js";
 import type { ArchivedMessage } from "./message-archive.js";
-import type { DocumentSelectCandidate, DocumentSelection, DocumentStore } from "./document-store.js";
+import type { DocumentBundle, DocumentSelectCandidate, DocumentSelection, DocumentStore } from "./document-store.js";
 export interface ContextServiceOptions {
     config: AppConfig;
     chatContext: ChatContextStore;
@@ -21,6 +21,10 @@ export interface ContextServiceOptions {
         maxChars: number;
         documents: DocumentSelectCandidate[];
     }): Promise<DocumentSelection | undefined>;
+    documentSummaryFor?(input: {
+        task: TaskRecord;
+        bundle: DocumentBundle;
+    }): Promise<string | undefined>;
     archiveFor?(chatId: string): {
         find(chatId: string, messageIds: string[]): ArchivedMessage[];
         recent(chatId: string, limit: number, since?: number): ArchivedMessage[];

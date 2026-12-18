@@ -299,7 +299,7 @@ Conclusions:
 - 已加入本地提取质量分与 flags，不调用模型。
 - 任务分析只加载源消息/回复链明确相关的文档，避免无关最近文件注入。
 - 文档先给目录，再在预算内给章节；大文档且有目录时用便宜模型选章节，小文档不额外调用模型。
-- 扫描件 PDF 在 `pdftotext` 无文本/过少时，会渲染前若干页（默认 5 页）为 PNG 并走本地 OCR（`extractDocument` 返回 `extractor=pdf-ocr`、`pagesProcessed`）；大文档即使没有目录也会进入模型选块（展示分块预览供选择）；仍待实现 map-reduce 摘要、扫描件逐页视觉兜底。
+- 扫描件 PDF 在 `pdftotext` 无文本/过少时，会渲染前若干页（默认 5 页）为 PNG 并走本地 OCR（`extractDocument` 返回 `extractor=pdf-ocr`、`pagesProcessed`）；大文档即使没有目录也会进入模型选块（展示分块预览供选择）；超大文档（超过本次预算）会生成并缓存 map-reduce 摘要（分片要点合并，缓存于 `.summary.json`，Reduce 失败回退拼接分片要点）；仍待实现扫描件逐页视觉兜底。
 
 ## P1 Card deletion / reminder cleanup（2026-12-13 / 2026-12-16 更新）
 
@@ -352,7 +352,7 @@ Conclusions:
 
 ### P1 / 上下文、文档、运维（仍未完成）
 
-- 在线文档已支持按问题关键词选章（含无目录大文档）；任务分析中的大文档无目录时也会用模型按分块预览选块；扫描件 PDF 已有本地 OCR 兜底（前 5 页可配置）；map-reduce 摘要、扫描件视觉兜底仍未完成。
+- 在线文档已支持按问题关键词选章（含无目录大文档）；任务分析中的大文档无目录时也会用模型按分块预览选块；超大文档生成并缓存 map-reduce 摘要；扫描件 PDF 已有本地 OCR 兜底（前 5 页可配置）；扫描件视觉兜底仍未完成。
 - 跨聊天来源元数据与 owner-only 隐私门控仍部分实现。
 - `budget.maxExecutionsPerDay` 已按自然日强制；token 预算新增 `budget.maxTokensPerDay`，已覆盖 filter/reply/analysis/review/execution/bot_analysis/dm_summary 记账并在超限时拒绝新调用；单轮 `maxTokensPerRun` 仍仅覆盖筛选。
 - 轮询截断已改为跨 tick 保留 nextCursor 连续分页，完成后才推进游标；单发送人消息上限不再丢消息；群摘要关注项全部持久化并显示前 20 条；权限/问题事件只处理已知 session；question 文本回复不再吞掉普通私聊，重复提交与自动拒绝失败已保护；watchdog 恢复卡死会话前跳过待处理交互会话；群自动回复透传取消信号。

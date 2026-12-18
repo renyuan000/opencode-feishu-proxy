@@ -66,6 +66,7 @@ import { MemoryStore, type MemoryKind } from "./memory-store.js";
 import { SenderLimiter } from "./sender-limiter.js";
 import { SessionManager, type ChildInput } from "./session-manager.js";
 import { ContextService } from "./context-service.js";
+import { summarizeDocument } from "./document-summary.js";
 import { ApprovalService } from "./approval-service.js";
 import { ExecutionService } from "./execution-service.js";
 import { OwnerCommandService } from "./owner-command-service.js";
@@ -681,6 +682,14 @@ export class ProxyRuntime {
       evidence: this.evidence as unknown as EvidenceStore,
       documentStore: this.documentStore,
       documentSelectFor: (input) => this.selectDocumentContext(input),
+      documentSummaryFor: (input) =>
+        summarizeDocument({
+          chatId: input.task.chatId,
+          bundle: input.bundle,
+          llm: this.llm,
+          store: this.documentStore,
+          logger: this.logger.child("document-summary"),
+        }),
       archiveFor: (chatId) => this.messageArchives.forChat(chatId),
       groupProfileFor: (chatId) => this.groupKnowledge.get(chatId),
       memberProfileFor: (chatId, userId) => this.memberProfiles.forChat(chatId).get(userId),

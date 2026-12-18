@@ -77,6 +77,8 @@ export declare class DocumentStore {
     save(chatId: string, messageId: string, name: string | undefined, text: string): Promise<StoredDocument>;
     load(chatId: string, messageId: string): Promise<string | undefined>;
     loadBundle(chatId: string, messageId: string, name?: string): Promise<DocumentBundle | undefined>;
+    loadSummary(chatId: string, messageId: string, chars: number): Promise<string | undefined>;
+    saveSummary(chatId: string, messageId: string, chars: number, summary: string): Promise<void>;
     private findTextPath;
     outlineText(bundle: DocumentBundle, maxItems?: number): string;
     renderChunks(bundle: DocumentBundle, chunkIds: string[] | undefined, maxChars: number): string;

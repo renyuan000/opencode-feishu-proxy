@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Logger } from "./logger.js";
 import { createLogger } from "./logger.js";
@@ -303,6 +303,10 @@ function chunksPathFor(textPath: string): string {
   return textPath.replace(/\.txt$/i, ".chunks.json");
 }
 
+function summaryPathFor(textPath: string): string {
+  return textPath.replace(/\.txt$/i, ".summary.json");
+}
+
 export class DocumentStore {
   private readonly logger: Logger;
 
@@ -345,6 +349,7 @@ export class DocumentStore {
     await writeFile(path, parsed.text, "utf8");
     await writeFile(metaPathFor(path), JSON.stringify(meta), "utf8");
     await writeFile(chunksPathFor(path), JSON.stringify(parsed.chunks), "utf8");
+    await unlink(summaryPathFor(path)).catch(() => undefined);
     return {
       messageId,
       ...(name ? { name } : {}),
@@ -419,6 +424,42 @@ export class DocumentStore {
       });
       return undefined;
     }
+  }
+
+  async loadSummary(
+    chatId: string,
+    messageId: string,
+    chars: number,
+  ): Promise<string | undefined> {
+    const path = await this.findTextPath(chatId, messageId);
+    if (!path) return undefined;
+    try {
+      const value = JSON.parse(await readFile(summaryPathFor(path), "utf8")) as {
+        chars?: unknown;
+        summary?: unknown;
+      };
+      if (value?.chars !== chars || typeof value?.summary !== "string") return undefined;
+      return value.summary.trim() || undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  async saveSummary(
+    chatId: string,
+    messageId: string,
+    chars: number,
+    summary: string,
+  ): Promise<void> {
+    const path = await this.findTextPath(chatId, messageId);
+    if (!path) return;
+    const value = summary.trim();
+    if (!value) return;
+    await writeFile(
+      summaryPathFor(path),
+      JSON.stringify({ version: 1, chars, summary: value, updatedAt: Date.now() }),
+      "utf8",
+    );
   }
 
   private async findTextPath(chatId: string, messageId: string): Promise<string | undefined> {
