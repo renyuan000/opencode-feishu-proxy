@@ -16,7 +16,7 @@ export interface TaskNotification {
     id: string;
     taskId: string;
     chatId: string;
-    kind: "candidate" | "approval" | "result" | "reminder";
+    kind: "candidate" | "approval" | "result" | "reminder" | "progress" | "execution_progress" | "status";
     title: string;
     summary: string;
     cardMessageId?: string;
@@ -86,6 +86,9 @@ export declare class TaskStateDb {
     activeRuns(): TaskRun[];
     private mapRun;
     recordNotification(input: Omit<TaskNotification, "id" | "createdAt"> & Partial<Pick<TaskNotification, "id" | "createdAt">>): TaskNotification;
+    upsertNotification(input: Omit<TaskNotification, "id" | "createdAt"> & Partial<Pick<TaskNotification, "id" | "createdAt">>): TaskNotification;
+    notificationForTask(taskId: string, kind: TaskNotification["kind"]): TaskNotification | undefined;
+    clearNotificationCard(taskId: string, kind: TaskNotification["kind"]): void;
     notificationsForTask(taskId: string, limit?: number): TaskNotification[];
     recentNotifications(limit?: number): TaskNotification[];
     private mapNotification;

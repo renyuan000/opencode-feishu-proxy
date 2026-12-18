@@ -1654,10 +1654,57 @@ export class ProxyRuntime {
     return ok;
   }
 
+  private persistTaskCard(
+    task: TaskRecord,
+    kind: "progress" | "execution_progress" | "status",
+    cardMessageId: string | undefined,
+    title: string,
+    summary: string,
+    createdAt?: number,
+  ): void {
+    try {
+      this.taskLinks.upsertNotification({
+        taskId: task.id,
+        chatId: task.chatId,
+        kind,
+        title,
+        summary,
+        ...(cardMessageId ? { cardMessageId } : {}),
+        ...(task.messageIds[0] ? { sourceMessageId: task.messageIds[0] } : {}),
+        ...(task.messageLink ? { sourceUrl: task.messageLink } : {}),
+        ...(createdAt !== undefined ? { createdAt } : {}),
+      });
+    } catch (error) {
+      this.logger.warn("failed to persist task card notification", {
+        taskId: task.id,
+        kind,
+        error: toErrorMessage(error),
+      });
+    }
+  }
+
+  private storedTaskCard(
+    taskId: string,
+    kind: "progress" | "execution_progress" | "status",
+  ): { messageId: string; createdAt: number } | undefined {
+    const record = this.taskLinks.notificationForTask(taskId, kind);
+    if (!record?.cardMessageId) return undefined;
+    return { messageId: record.cardMessageId, createdAt: record.createdAt || Date.now() };
+  }
+
   private async clearAnalysisProgressCard(taskId: string): Promise<void> {
-    const existing = this.analysisProgressCards.get(taskId);
-    this.analysisProgressCards.delete(taskId);
     const task = await this.tasks.get(taskId).catch(() => undefined);
+    const existing =
+      this.analysisProgressCards.get(taskId) ??
+      this.storedTaskCard(taskId, "progress") ??
+      (task?.analysisProgressMessageId
+        ? {
+            messageId: task.analysisProgressMessageId,
+            createdAt: task.analysisProgressAt ?? task.updatedAt,
+          }
+        : undefined);
+    this.analysisProgressCards.delete(taskId);
+    this.taskLinks.clearNotificationCard(taskId, "progress");
     if (task?.analysisProgressMessageId) {
       task.analysisProgressMessageId = undefined;
       task.analysisProgressAt = undefined;
@@ -1700,6 +1747,7 @@ export class ProxyRuntime {
     const persistedId = persisted?.analysisProgressMessageId;
     const existing =
       this.analysisProgressCards.get(task.id) ??
+      this.storedTaskCard(task.id, "progress") ??
       (persistedId
         ? {
             messageId: persistedId,
@@ -1717,13 +1765,14 @@ export class ProxyRuntime {
         return this.options.platform.send({ kind: "user", userId: ownerId }, message);
       },
       ...(existing ? { messageId: existing.messageId, createdAt: existing.createdAt } : {}),
-      createdAt: task.analysisStartedAt ?? task.createdAt,
+      createdAt: existing?.createdAt ?? task.analysisStartedAt ?? task.createdAt,
       outbound,
       logger: this.logger,
       context: { taskId: task.id, phase: `analysis:${stage}` },
     });
     if (card.messageId) {
-      const createdAt = existing?.createdAt ?? Date.now();
+      const isNewCard = !card.updated;
+      const createdAt = isNewCard ? Date.now() : existing?.createdAt ?? Date.now();
       if (!existing || card.messageId !== existing.messageId) {
         this.analysisProgressCards.set(task.id, { messageId: card.messageId, createdAt });
       }
@@ -1738,14 +1787,24 @@ export class ProxyRuntime {
           });
         });
       }
+      this.persistTaskCard(
+        persisted ?? task,
+        "progress",
+        card.messageId,
+        view.title,
+        task.title,
+        isNewCard ? createdAt : undefined,
+      );
     }
   }
 
   private async clearExecutionProgressCard(taskId: string): Promise<void> {
-    const existing = this.executionProgressCards.get(taskId);
-    if (!existing) return;
+    const existing =
+      this.executionProgressCards.get(taskId) ??
+      this.storedTaskCard(taskId, "execution_progress");
     this.executionProgressCards.delete(taskId);
-    if (!this.options.platform.recallMessage) return;
+    this.taskLinks.clearNotificationCard(taskId, "execution_progress");
+    if (!existing || !this.options.platform.recallMessage) return;
     const ownerId = this.ownerOpenId();
     if (!ownerId) return;
     await this.options.platform.recallMessage(`user:${ownerId}`, existing.messageId).catch((error) => {
@@ -1773,7 +1832,10 @@ export class ProxyRuntime {
       ],
       footer: `任务ID：${task.id}`,
     };
-    const existing = this.executionProgressCards.get(task.id);
+    const persisted = await this.tasks.get(task.id).catch(() => undefined);
+    const existing =
+      this.executionProgressCards.get(task.id) ??
+      this.storedTaskCard(task.id, "execution_progress");
     const outbound = this.options.platform.renderNotification?.(view);
     if (!outbound || outbound.kind !== "card") return;
     const card = await updateCardOrSend({
@@ -1785,16 +1847,25 @@ export class ProxyRuntime {
         return this.options.platform.send({ kind: "user", userId: ownerId }, message);
       },
       ...(existing ? { messageId: existing.messageId, createdAt: existing.createdAt } : {}),
-      createdAt: task.updatedAt,
+      createdAt: existing?.createdAt ?? task.updatedAt,
       outbound,
       logger: this.logger,
       context: { taskId: task.id, phase: `execution:${stage}` },
     });
-    if (card.messageId && (!existing || card.messageId !== existing.messageId)) {
-      this.executionProgressCards.set(task.id, {
-        messageId: card.messageId,
-        createdAt: existing?.createdAt ?? Date.now(),
-      });
+    if (card.messageId) {
+      const isNewCard = !card.updated;
+      const createdAt = isNewCard ? Date.now() : existing?.createdAt ?? Date.now();
+      if (!existing || card.messageId !== existing.messageId) {
+        this.executionProgressCards.set(task.id, { messageId: card.messageId, createdAt });
+      }
+      this.persistTaskCard(
+        persisted ?? task,
+        "execution_progress",
+        card.messageId,
+        view.title,
+        task.title,
+        isNewCard ? createdAt : undefined,
+      );
     }
   }
 
@@ -2021,6 +2092,32 @@ export class ProxyRuntime {
     });
   }
 
+  private async loadPendingDeleteViews(): Promise<void> {
+    const data = await readJsonFile<{ version: 1; views: Record<string, NotificationView> }>(
+      join(this.stateDir, "pending-delete-views.json"),
+      { version: 1, views: {} },
+    ).catch(() => ({ version: 1 as const, views: {} }));
+    for (const [messageId, view] of Object.entries(data.views ?? {})) {
+      this.pendingDeleteViews.set(messageId, view);
+    }
+    while (this.pendingDeleteViews.size > 200) {
+      const oldest = this.pendingDeleteViews.keys().next().value as string | undefined;
+      if (!oldest) break;
+      this.pendingDeleteViews.delete(oldest);
+    }
+  }
+
+  private async persistPendingDeleteViews(): Promise<void> {
+    await writeJsonAtomic(join(this.stateDir, "pending-delete-views.json"), {
+      version: 1,
+      views: Object.fromEntries(this.pendingDeleteViews),
+    }).catch((error) => {
+      this.logger.warn("failed to persist pending delete views", {
+        error: toErrorMessage(error),
+      });
+    });
+  }
+
   private async sendTaskStatusCard(
     taskId: string,
     view: NotificationView,
@@ -2032,7 +2129,9 @@ export class ProxyRuntime {
       return this.sendOwnerNotificationResult(view);
     }
     try {
-      const existingId = task?.statusCardMessageId;
+      const stored = this.storedTaskCard(taskId, "status");
+      const existingId = stored?.messageId ?? task?.statusCardMessageId;
+      const existingCreatedAt = stored?.createdAt ?? task?.statusCardAt;
       const card = await updateCardOrSend({
         ...(this.options.platform.updateMessage
           ? { update: (id, message) => this.options.platform.updateMessage!(id, message) }
@@ -2043,7 +2142,7 @@ export class ProxyRuntime {
         },
         ...(existingId ? { messageId: existingId } : {}),
         createdAt: existingId
-          ? (task?.statusCardAt ?? task?.createdAt ?? Date.now())
+          ? (existingCreatedAt ?? task?.createdAt ?? Date.now())
           : Date.now(),
         outbound,
         logger: this.logger,
@@ -2052,16 +2151,26 @@ export class ProxyRuntime {
       });
       if (card.messageId) {
         this.notificationService.setNotificationView(card.messageId, view);
-        const current = await this.tasks.get(taskId).catch(() => undefined);
+        const current = (await this.tasks.get(taskId).catch(() => undefined)) ?? task;
         if (current && current.statusCardMessageId !== card.messageId) {
           current.statusCardMessageId = card.messageId;
-          current.statusCardAt = Date.now();
+          current.statusCardAt = card.updated ? (existingCreatedAt ?? Date.now()) : Date.now();
           await this.tasks.save(current).catch((error) => {
             this.logger.warn("failed to persist task status card id", {
               taskId,
               error: toErrorMessage(error),
             });
           });
+        }
+        if (current) {
+          this.persistTaskCard(
+            current,
+            "status",
+            card.messageId,
+            view.title,
+            view.sections[0]?.title ?? view.title,
+            card.updated ? undefined : Date.now(),
+          );
         }
       }
       return { ok: true, messageId: card.messageId };
@@ -2371,6 +2480,7 @@ export class ProxyRuntime {
     await this.taskLinks.load();
     await this.tasks.load();
     await this.pending.load();
+    await this.loadPendingDeleteViews();
     await this.projectStore.load();
     await this.chatContext.load();
     await this.memory.load();
@@ -5501,16 +5611,29 @@ export class ProxyRuntime {
     const pendingOriginal = action.messageId
       ? this.pendingDeleteViews.get(action.messageId)
       : undefined;
-    const findDeleteSection = (view: NotificationView | undefined): number =>
-      view?.sections.findIndex((section) =>
+    const findDeleteLocation = (
+      view: NotificationView | undefined,
+    ): { scope: "top" | "section"; index: number } | undefined => {
+      if (!view) return undefined;
+      if (
+        view.actions?.some(
+          (item) => item.taskId === task.id && item.action === "task_delete_request",
+        )
+      ) {
+        return { scope: "top", index: -1 };
+      }
+      const index = view.sections.findIndex((section) =>
         section.actions?.some(
           (item) => item.taskId === task.id && item.action === "task_delete_request",
         ),
-      ) ?? -1;
+      );
+      return index >= 0 ? { scope: "section", index } : undefined;
+    };
     if (action.action === "task_delete_cancel") {
       const group = (await this.describeTask(task)).chatLabel;
       if (pendingOriginal && action.messageId) {
         this.pendingDeleteViews.delete(action.messageId);
+        await this.persistPendingDeleteViews();
         this.notificationService.setNotificationView(action.messageId, pendingOriginal);
         const rendered = this.options.platform.renderNotification?.(pendingOriginal);
         return { ok: true, ...(rendered?.kind === "card" ? { card: rendered.card } : { toast: "已取消删除" }) };
@@ -5538,6 +5661,7 @@ export class ProxyRuntime {
         task.statusCardAt = task.statusCardAt ?? task.updatedAt;
         await this.tasks.save(task).catch(() => undefined);
         this.notificationService.setNotificationView(action.messageId, view);
+        this.persistTaskCard(task, "status", action.messageId, view.title, task.title);
       }
       const rendered = this.options.platform.renderNotification?.(view);
       return { ok: true, ...(rendered?.kind === "card" ? { card: rendered.card } : { toast: "已取消删除" }) };
@@ -5547,22 +5671,28 @@ export class ProxyRuntime {
       if (action.messageId && this.pendingDeleteViews.has(action.messageId)) {
         return { ok: true, toast: "已有删除确认，请先确认或取消" };
       }
-      const sectionIndex = findDeleteSection(cardView);
-      if (action.messageId && cardView && sectionIndex >= 0) {
+      const location = findDeleteLocation(cardView);
+      if (action.messageId && cardView && location) {
         this.pendingDeleteViews.set(action.messageId, cardView);
-        const sections = cardView.sections.map((section, index) =>
-          index === sectionIndex
-            ? {
-                ...section,
-                detail: `${section.detail ? `${section.detail}\n` : ""}等待确认删除；删除后此处会标记为已删除。`,
-                actions: [
-                  { label: "确认删除", action: "task_delete_confirm", taskId: task.id, type: "danger" as const },
-                  { label: "取消", action: "task_delete_cancel", taskId: task.id },
-                ],
-              }
-            : section,
-        );
-        const view = { ...cardView, sections, actions: [] };
+        await this.persistPendingDeleteViews();
+        const confirmActions: NonNullable<NotificationView["actions"]> = [
+          { label: "确认删除", action: "task_delete_confirm", taskId: task.id, type: "danger" },
+          { label: "取消", action: "task_delete_cancel", taskId: task.id },
+        ];
+        const view: NotificationView =
+          location.scope === "top"
+            ? { ...cardView, actions: confirmActions }
+            : {
+                ...cardView,
+                sections: cardView.sections.map((section, index) => {
+                  if (index !== location.index) return section;
+                  return {
+                    ...section,
+                    detail: `${section.detail ? `${section.detail}\n` : ""}等待确认删除；删除后此处会标记为已删除。`,
+                    actions: confirmActions,
+                  };
+                }),
+              };
         this.notificationService.setNotificationView(action.messageId, view);
         const rendered = this.options.platform.renderNotification?.(view);
         return { ok: true, ...(rendered?.kind === "card" ? { card: rendered.card } : { toast: "请确认删除" }) };
@@ -5602,23 +5732,46 @@ export class ProxyRuntime {
       );
       const deleted = result.startsWith("已清理任务：") && !result.startsWith("已清理任务：0");
       if (!deleted) return { ok: true, toast: result };
-      if (action.messageId) this.pendingDeleteViews.delete(action.messageId);
+      if (action.messageId) {
+        this.pendingDeleteViews.delete(action.messageId);
+        await this.persistPendingDeleteViews();
+      }
       const original = action.messageId ? cardView : undefined;
-      const sectionIndex = findDeleteSection(pendingOriginal ?? original);
       const base = pendingOriginal ?? original;
-      if (action.messageId && base && sectionIndex >= 0) {
-        const sections = base.sections.map((section, index) =>
-          index === sectionIndex
+      const location = findDeleteLocation(base);
+      if (action.messageId && base && location) {
+        const view: NotificationView =
+          location.scope === "top"
             ? {
-                ...section,
-                title: `[已删除] ${section.title}`,
-                meta: "已删除",
-                detail: "已从任务列表移除；tombstone、源消息链接和审计仍保留。",
+                ...base,
+                sections: base.sections.map((section, index) =>
+                  index === 0
+                    ? {
+                        ...section,
+                        title: `[已删除] ${section.title}`,
+                        meta: "已删除",
+                        detail: "已从任务列表移除；tombstone、源消息链接和审计仍保留。",
+                        actions: [],
+                      }
+                    : section,
+                ),
                 actions: [],
               }
-            : section,
-        );
-        const view = { ...base, sections, actions: [] };
+            : {
+                ...base,
+                sections: base.sections.map((section, index) =>
+                  index === location.index
+                    ? {
+                        ...section,
+                        title: `[已删除] ${section.title}`,
+                        meta: "已删除",
+                        detail: "已从任务列表移除；tombstone、源消息链接和审计仍保留。",
+                        actions: [],
+                      }
+                    : section,
+                ),
+                actions: [],
+              };
         this.notificationService.setNotificationView(action.messageId, view);
         const rendered = this.options.platform.renderNotification?.(view);
         return { ok: true, ...(rendered?.kind === "card" ? { card: rendered.card } : { toast: result }) };

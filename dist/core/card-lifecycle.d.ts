@@ -24,4 +24,5 @@ export interface CardUpdateResult {
 export type CardDeleteKind = "candidate" | "attention" | "filter" | "mention" | "reminder";
 export declare function shouldDeleteCardAfterAction(kind: CardDeleteKind | undefined, deleteAfterAction: readonly string[] | undefined): boolean;
 export declare function cardKindForAction(action: string): CardDeleteKind | undefined;
+export declare function resetCardUpdateThrottle(): void;
 export declare function updateCardOrSend(input: CardUpdateInput): Promise<CardUpdateResult>;

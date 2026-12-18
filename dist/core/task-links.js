@@ -163,6 +163,21 @@ export class ScopedTaskLinks {
     recordNotification(input) {
         return this.store(input.chatId).recordNotification(input);
     }
+    upsertNotification(input) {
+        return this.store(input.chatId).upsertNotification(input);
+    }
+    notificationForTask(taskId, kind) {
+        for (const store of this.stores.values()) {
+            const found = store.notificationForTask(taskId, kind);
+            if (found)
+                return found;
+        }
+        return undefined;
+    }
+    clearNotificationCard(taskId, kind) {
+        for (const store of this.stores.values())
+            store.clearNotificationCard(taskId, kind);
+    }
     notificationsForTask(taskId, limit = 20) {
         return [...this.stores.values()].flatMap((store) => store.notificationsForTask(taskId, limit));
     }

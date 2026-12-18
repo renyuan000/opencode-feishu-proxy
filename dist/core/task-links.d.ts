@@ -68,6 +68,9 @@ export declare class ScopedTaskLinks {
     markRunStalled(chatId: string, runId: string): void;
     currentRun(taskId: string): TaskRun | undefined;
     recordNotification(input: Omit<TaskNotification, "id" | "createdAt">): TaskNotification;
+    upsertNotification(input: Omit<TaskNotification, "id" | "createdAt"> & Partial<Pick<TaskNotification, "id" | "createdAt">>): TaskNotification;
+    notificationForTask(taskId: string, kind: TaskNotification["kind"]): TaskNotification | undefined;
+    clearNotificationCard(taskId: string, kind: TaskNotification["kind"]): void;
     notificationsForTask(taskId: string, limit?: number): TaskNotification[];
     recentNotifications(limit?: number): TaskNotification[];
     findByTask(taskId: string): Array<{

@@ -129,6 +129,8 @@ export declare class ProxyRuntime {
     private resolveMessageLink;
     private resolveSenderLabel;
     private sendToOwner;
+    private persistTaskCard;
+    private storedTaskCard;
     private clearAnalysisProgressCard;
     private updateAnalysisProgress;
     private clearExecutionProgressCard;
@@ -137,6 +139,8 @@ export declare class ProxyRuntime {
     private handleAutoReplyRecall;
     private autoReplyToGroupQuestion;
     private notifyAutoReply;
+    private loadPendingDeleteViews;
+    private persistPendingDeleteViews;
     private sendTaskStatusCard;
     private sendOwnerNotification;
     private sendOwnerNotificationResult;

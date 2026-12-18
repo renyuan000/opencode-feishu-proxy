@@ -53,6 +53,10 @@ const DEFAULT_CARD_MAX_AGE_MS = 14 * 24 * 3600_000;
 const MIN_UPDATE_INTERVAL_MS = 5_000;
 const lastUpdateAt = new Map<string, number>();
 
+export function resetCardUpdateThrottle(): void {
+  lastUpdateAt.clear();
+}
+
 export async function updateCardOrSend(input: CardUpdateInput): Promise<CardUpdateResult> {
   const now = input.now ?? Date.now();
   const maxAgeMs = input.maxAgeMs ?? DEFAULT_CARD_MAX_AGE_MS;

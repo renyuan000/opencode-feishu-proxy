@@ -11,8 +11,11 @@ import type {
   NotificationView,
   OutboundMessage,
   OutboundTarget,
+  PlatformAction,
+  PlatformActionResult,
   TaskRecord,
 } from "../src/core/types.js";
+import { resetCardUpdateThrottle } from "../src/core/card-lifecycle.js";
 import type { OpenCodeBridge } from "../src/core/opencode.js";
 
 function cfg(stateDir: string): LoadedConfig {
@@ -47,8 +50,12 @@ class Adapter implements PlatformAdapter {
   readonly platform = "feishu";
   sent: OutboundMessage[] = [];
   updates: Array<{ messageId: string; message: OutboundMessage }> = [];
-  async start(): Promise<void> {}
+  handlers?: Parameters<PlatformAdapter["start"]>[0];
+  async start(handlers?: Parameters<PlatformAdapter["start"]>[0]) { this.handlers = handlers; }
   async stop(): Promise<void> {}
+  async act(action: PlatformAction): Promise<PlatformActionResult> {
+    return this.handlers!.onAction(action);
+  }
   capabilities(): CapabilitySet {
     return { realtimeMentions: true, allGroupMessages: true, groupHistory: false, directMessage: true, reply: true, interactiveCard: true, buttons: true, threads: false, attachmentsInbound: true, identityVerify: true };
   }
@@ -131,6 +138,126 @@ test("task status cards update in place instead of sending new cards", async () 
     assert.equal(adapter.updates[0]?.messageId, "s1");
 
     await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+function statusTask(overrides: Partial<TaskRecord> = {}): TaskRecord {
+  return {
+    id: "task_status",
+    platform: "feishu",
+    chatId: "chat",
+    chatName: "产品群",
+    messageIds: ["m1"],
+    source: "mention_me",
+    requester: { platform: "feishu", id: "u1" },
+    title: "确认/完成服务部署到 118",
+    excerpt: "确认/完成服务部署到 118",
+    keywords: [],
+    relevance: { reason: "", confidence: 1 },
+    dedupKey: "status-card",
+    actionability: "task",
+    state: "analyzing",
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+    ...overrides,
+  };
+}
+
+test("status card survives a runtime restart and updates in place", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-status-restart-"));
+  try {
+    const firstAdapter = new Adapter();
+    const first = new ProxyRuntime({ platform: firstAdapter, bridge: new Bridge(), loaded: cfg(dir) });
+    await first.start();
+    const firstRuntime = first as any;
+    await firstRuntime.tasks.save(statusTask());
+    const sent = await firstRuntime.sendTaskStatusCard("task_status", view("任务 · 产品群"));
+    assert.equal(sent.messageId, "s1");
+    await first.stop();
+
+    const secondAdapter = new Adapter();
+    const second = new ProxyRuntime({ platform: secondAdapter, bridge: new Bridge(), loaded: cfg(dir) });
+    await second.start();
+    const secondRuntime = second as any;
+    const updated = await secondRuntime.sendTaskStatusCard("task_status", view("任务分析超时 · 产品群"));
+    assert.equal(updated.messageId, "s1");
+    assert.equal(secondAdapter.sent.length, 0);
+    assert.equal(secondAdapter.updates.length, 1);
+    assert.equal(secondAdapter.updates[0]?.messageId, "s1");
+    await second.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("analysis progress card survives a runtime restart and updates in place", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-progress-restart-"));
+  try {
+    const firstAdapter = new Adapter();
+    const first = new ProxyRuntime({ platform: firstAdapter, bridge: new Bridge(), loaded: cfg(dir) });
+    await first.start();
+    const firstRuntime = first as any;
+    const task = statusTask();
+    await firstRuntime.tasks.save(task);
+    await firstRuntime.updateAnalysisProgress(task, "读取上下文", "正在整理");
+    assert.equal(firstAdapter.sent.length, 1);
+    await first.stop();
+
+    resetCardUpdateThrottle();
+    const secondAdapter = new Adapter();
+    const second = new ProxyRuntime({ platform: secondAdapter, bridge: new Bridge(), loaded: cfg(dir) });
+    await second.start();
+    const secondRuntime = second as any;
+    const reloaded = await secondRuntime.tasks.get("task_status");
+    await secondRuntime.updateAnalysisProgress(reloaded, "核实分析", "正在核实");
+    assert.equal(secondAdapter.sent.length, 0);
+    assert.equal(secondAdapter.updates.length, 1);
+    assert.equal(secondAdapter.updates[0]?.messageId, "s1");
+    await second.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("delete cancel restores the original card even after a restart", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-delete-restart-"));
+  try {
+    const firstAdapter = new Adapter();
+    const first = new ProxyRuntime({ platform: firstAdapter, bridge: new Bridge(), loaded: cfg(dir) });
+    await first.start();
+    const firstRuntime = first as any;
+    await firstRuntime.tasks.save(statusTask());
+    await firstRuntime.sendTaskStatusCard("task_status", view("任务完成 · 产品群"));
+    const request = await firstAdapter.act({
+      platform: "feishu",
+      actionId: "del-req",
+      taskId: "task_status",
+      action: "task_delete_request",
+      chatId: "dm",
+      messageId: "s1",
+      actor: { platform: "feishu", id: "owner" },
+    });
+    assert.equal(request.ok, true);
+    await first.stop();
+
+    const secondAdapter = new Adapter();
+    const second = new ProxyRuntime({ platform: secondAdapter, bridge: new Bridge(), loaded: cfg(dir) });
+    await second.start();
+    const cancel = await secondAdapter.act({
+      platform: "feishu",
+      actionId: "del-cancel",
+      taskId: "task_status",
+      action: "task_delete_cancel",
+      chatId: "dm",
+      messageId: "s1",
+      actor: { platform: "feishu", id: "owner" },
+    });
+    assert.equal(cancel.ok, true);
+    const rendered = cancel.card as { title?: string } | undefined;
+    assert.equal(rendered?.title, "任务完成 · 产品群");
+    await second.stop();
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

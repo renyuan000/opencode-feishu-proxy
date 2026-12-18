@@ -386,6 +386,35 @@ export class TaskStateDb {
         this.db.prepare("INSERT OR IGNORE INTO task_notifications(id, task_id, chat_id, kind, title, summary, card_message_id, source_message_id, source_url, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(value.id, value.taskId, value.chatId, value.kind, value.title, value.summary, value.cardMessageId ?? null, value.sourceMessageId ?? null, value.sourceUrl ?? null, value.createdAt);
         return value;
     }
+    upsertNotification(input) {
+        const existing = this.db
+            .prepare("SELECT * FROM task_notifications WHERE task_id = ? AND kind = ? ORDER BY created_at DESC LIMIT 1")
+            .get(input.taskId, input.kind);
+        if (!existing)
+            return this.recordNotification(input);
+        const id = String(existing.id);
+        const createdAt = input.createdAt ?? Number(existing.created_at ?? Date.now());
+        this.db
+            .prepare("UPDATE task_notifications SET title = ?, summary = ?, card_message_id = ?, source_message_id = ?, source_url = ?, created_at = ? WHERE id = ?")
+            .run(input.title, input.summary, input.cardMessageId ?? null, input.sourceMessageId ?? null, input.sourceUrl ?? null, createdAt, id);
+        return {
+            ...input,
+            id,
+            chatId: input.chatId ?? this.chatId,
+            createdAt,
+        };
+    }
+    notificationForTask(taskId, kind) {
+        const row = this.db
+            .prepare("SELECT * FROM task_notifications WHERE task_id = ? AND kind = ? ORDER BY created_at DESC LIMIT 1")
+            .get(taskId, kind);
+        return row ? this.mapNotification(row) : undefined;
+    }
+    clearNotificationCard(taskId, kind) {
+        this.db
+            .prepare("UPDATE task_notifications SET card_message_id = NULL WHERE task_id = ? AND kind = ?")
+            .run(taskId, kind);
+    }
     notificationsForTask(taskId, limit = 20) {
         const rows = this.db.prepare("SELECT * FROM task_notifications WHERE task_id = ? ORDER BY created_at DESC LIMIT ?").all(taskId, limit);
         return rows.map((row) => this.mapNotification(row));

@@ -28,7 +28,14 @@ export interface TaskNotification {
   id: string;
   taskId: string;
   chatId: string;
-  kind: "candidate" | "approval" | "result" | "reminder";
+  kind:
+    | "candidate"
+    | "approval"
+    | "result"
+    | "reminder"
+    | "progress"
+    | "execution_progress"
+    | "status";
   title: string;
   summary: string;
   cardMessageId?: string;
@@ -494,6 +501,60 @@ export class TaskStateDb {
       value.createdAt,
     );
     return value;
+  }
+
+  upsertNotification(
+    input: Omit<TaskNotification, "id" | "createdAt"> &
+      Partial<Pick<TaskNotification, "id" | "createdAt">>,
+  ): TaskNotification {
+    const existing = this.db
+      .prepare(
+        "SELECT * FROM task_notifications WHERE task_id = ? AND kind = ? ORDER BY created_at DESC LIMIT 1",
+      )
+      .get(input.taskId, input.kind) as Record<string, unknown> | undefined;
+    if (!existing) return this.recordNotification(input);
+    const id = String(existing.id);
+    const createdAt =
+      input.createdAt ?? Number(existing.created_at ?? Date.now());
+    this.db
+      .prepare(
+        "UPDATE task_notifications SET title = ?, summary = ?, card_message_id = ?, source_message_id = ?, source_url = ?, created_at = ? WHERE id = ?",
+      )
+      .run(
+        input.title,
+        input.summary,
+        input.cardMessageId ?? null,
+        input.sourceMessageId ?? null,
+        input.sourceUrl ?? null,
+        createdAt,
+        id,
+      );
+    return {
+      ...input,
+      id,
+      chatId: input.chatId ?? this.chatId,
+      createdAt,
+    };
+  }
+
+  notificationForTask(
+    taskId: string,
+    kind: TaskNotification["kind"],
+  ): TaskNotification | undefined {
+    const row = this.db
+      .prepare(
+        "SELECT * FROM task_notifications WHERE task_id = ? AND kind = ? ORDER BY created_at DESC LIMIT 1",
+      )
+      .get(taskId, kind) as Record<string, unknown> | undefined;
+    return row ? this.mapNotification(row) : undefined;
+  }
+
+  clearNotificationCard(taskId: string, kind: TaskNotification["kind"]): void {
+    this.db
+      .prepare(
+        "UPDATE task_notifications SET card_message_id = NULL WHERE task_id = ? AND kind = ?",
+      )
+      .run(taskId, kind);
   }
 
   notificationsForTask(taskId: string, limit = 20): TaskNotification[] {
