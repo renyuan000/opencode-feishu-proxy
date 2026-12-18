@@ -203,3 +203,46 @@ test("empty keyword profile still sends plain messages to classification", () =>
   });
   assert.equal(service.prefilter(message("m1", "普通工作讨论")).hit, true);
 });
+
+test("classify retries with a strict JSON repair prompt after parse failure", async () => {
+  const prompts: string[] = [];
+  let calls = 0;
+  const service = new RelevanceService({
+    llm: {
+      async complete(messages) {
+        calls += 1;
+        prompts.push(messages.map((item) => item.content).join("\n"));
+        return {
+          text:
+            calls === 1
+              ? "not json at all"
+              : JSON.stringify({
+                  results: [
+                    {
+                      message_id: "m1",
+                      relevant: true,
+                      actionability: "question",
+                      reason: "asks",
+                      confidence: 0.9,
+                    },
+                  ],
+                }),
+          model: "test-model",
+          usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+        };
+      },
+    },
+    profile: { keywords: ["支付"], projects: [], tasks: [] },
+    keywords: { include: ["支付"], exclude: [] },
+    keywordPrefilter: true,
+    maxMessagesPerBatch: 50,
+    maxCharsPerMessage: 800,
+    minTaskConfidence: 0.7,
+    minReviewConfidence: 0.5,
+  });
+  const result = await service.classify([message("m1", "支付灰度什么时候上")]);
+  assert.equal(calls, 2);
+  assert.match(prompts[1] ?? "", /不是合法 JSON/);
+  assert.equal(result.items[0]?.relevant, true);
+  assert.equal(result.stats.failures, 0);
+});

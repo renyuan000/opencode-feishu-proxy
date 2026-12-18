@@ -563,9 +563,23 @@ export class RelevanceService {
     let lastError: unknown;
     let lastCompletionText = "";
     let lastCompletionModel = "";
+    let needsJsonRepair = false;
     for (let attempt = 1; attempt <= 2; attempt++) {
+      const activePrompt: LlmMessage[] = needsJsonRepair
+        ? [
+            ...prompt,
+            {
+              role: "user",
+              content: [
+                "上一条输出不是合法 JSON：",
+                truncate(lastCompletionText, 2000),
+                "请只输出合法 JSON，不要 Markdown 代码块或解释；保持与要求一致的字段结构。",
+              ].join("\n"),
+            },
+          ]
+        : prompt;
       try {
-        const completion = await this.options.llm.complete(prompt, signal, {
+        const completion = await this.options.llm.complete(activePrompt, signal, {
           sessionKey: batch[0]?.chat.id ?? "unknown",
           chatId: batch[0]?.chat.id ?? "unknown",
         });
@@ -600,6 +614,7 @@ export class RelevanceService {
         const kind = (error as { kind?: unknown })?.kind;
         lastError = error;
         if (kind === "output_parse") {
+          needsJsonRepair = true;
           const wrapped = new Error(toErrorMessage(error));
           Object.assign(wrapped, { kind, model: lastCompletionModel });
           lastError = wrapped;
