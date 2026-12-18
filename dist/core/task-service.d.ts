@@ -58,6 +58,7 @@ export interface TaskServiceOptions {
     }>;
     onAnalysisStage?(task: TaskRecord, stage: string, detail?: string): Promise<void>;
     onAnalysisDone?(task: TaskRecord): Promise<void>;
+    relatedMergeMessages?(message: IncomingMessage): Promise<IncomingMessage[]>;
     linkTaskMessage?(chatId: string, messageId: string, taskId: string): Promise<void>;
     publishTaskEvent?(input: {
         chatId: string;
@@ -84,6 +85,7 @@ export declare class TaskService {
     constructor(options: TaskServiceOptions);
     analyzeTask(task: TaskRecord): Promise<void>;
     appendSupplement(task: TaskRecord, message: IncomingMessage): Promise<TaskRecord["state"]>;
+    private mergeRelatedMessages;
     ensureTask(message: IncomingMessage, classification: Classification | undefined, source: TaskRecord["source"], options?: {
         autoAnalyze?: boolean;
         ownerDirect?: boolean;

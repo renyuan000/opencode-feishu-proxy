@@ -963,6 +963,8 @@ export declare const AppConfigSchema: z.ZodObject<{
         burstMaxMessages: z.ZodDefault<z.ZodNumber>;
         burstMaxChars: z.ZodDefault<z.ZodNumber>;
         burstGrouping: z.ZodDefault<z.ZodBoolean>;
+        taskMergeWindowSeconds: z.ZodOptional<z.ZodNumber>;
+        taskMergeMaxMessages: z.ZodOptional<z.ZodNumber>;
         mediaClusterWindowSeconds: z.ZodOptional<z.ZodNumber>;
         mediaClusterMaxCandidates: z.ZodOptional<z.ZodNumber>;
     }, "strip", z.ZodTypeAny, {
@@ -984,6 +986,8 @@ export declare const AppConfigSchema: z.ZodObject<{
         storeMediaPlaceholders?: boolean | undefined;
         storeAllGroupMessages?: boolean | undefined;
         storeOwnerGroup?: boolean | undefined;
+        taskMergeWindowSeconds?: number | undefined;
+        taskMergeMaxMessages?: number | undefined;
         mediaClusterWindowSeconds?: number | undefined;
         mediaClusterMaxCandidates?: number | undefined;
     }, {
@@ -1005,6 +1009,8 @@ export declare const AppConfigSchema: z.ZodObject<{
         burstMaxMessages?: number | undefined;
         burstMaxChars?: number | undefined;
         burstGrouping?: boolean | undefined;
+        taskMergeWindowSeconds?: number | undefined;
+        taskMergeMaxMessages?: number | undefined;
         mediaClusterWindowSeconds?: number | undefined;
         mediaClusterMaxCandidates?: number | undefined;
     }>>;
@@ -1640,6 +1646,8 @@ export declare const AppConfigSchema: z.ZodObject<{
         storeMediaPlaceholders?: boolean | undefined;
         storeAllGroupMessages?: boolean | undefined;
         storeOwnerGroup?: boolean | undefined;
+        taskMergeWindowSeconds?: number | undefined;
+        taskMergeMaxMessages?: number | undefined;
         mediaClusterWindowSeconds?: number | undefined;
         mediaClusterMaxCandidates?: number | undefined;
     };
@@ -2019,6 +2027,8 @@ export declare const AppConfigSchema: z.ZodObject<{
         burstMaxMessages?: number | undefined;
         burstMaxChars?: number | undefined;
         burstGrouping?: boolean | undefined;
+        taskMergeWindowSeconds?: number | undefined;
+        taskMergeMaxMessages?: number | undefined;
         mediaClusterWindowSeconds?: number | undefined;
         mediaClusterMaxCandidates?: number | undefined;
     } | undefined;

@@ -1061,6 +1061,7 @@ export class ProxyRuntime {
       sendOwnerNotificationResult: (view) => this.sendOwnerNotificationResult(view),
       onAnalysisStage: (task, stage, detail) => this.updateAnalysisProgress(task, stage, detail),
       onAnalysisDone: (task) => this.clearAnalysisProgressCard(task.id),
+      relatedMergeMessages: (message) => this.relatedMergeMessages(message),
       sendTaskStatusCard: (taskId, view) => this.sendTaskStatusCard(taskId, view),
       linkTaskMessage: (chatId, messageId, taskId) =>
         this.taskLinks.linkMessage(chatId, messageId, taskId),
@@ -1429,6 +1430,7 @@ export class ProxyRuntime {
         this.relevanceFeedback.add(chatId, message.text, verdict, message.messageId),
       groupAutoReply: (message, classification) =>
         this.autoReplyToGroupQuestion(message, classification),
+      attachRelatedFollowup: (message) => this.attachRelatedGroupFollowup(message),
       chatLabelFor: (chatId) => this.notificationService.fetchChatName(chatId),
     });
   }
@@ -1687,14 +1689,201 @@ export class ProxyRuntime {
 
   private storedTaskCard(
     taskId: string,
-    kind: "progress" | "execution_progress" | "status",
+    kind: "progress" | "execution_progress" | "status" | "candidate" | "approval",
   ): { messageId: string; createdAt: number } | undefined {
     const record = this.taskLinks.notificationForTask(taskId, kind);
     if (!record?.cardMessageId) return undefined;
     return { messageId: record.cardMessageId, createdAt: record.createdAt || Date.now() };
   }
 
-  private async clearAnalysisProgressCard(taskId: string): Promise<void> {
+  private resolveTaskCard(
+    taskId: string,
+    task?: TaskRecord,
+  ): { messageId: string; createdAt: number } | undefined {
+    const memory =
+      this.analysisProgressCards.get(taskId) ?? this.executionProgressCards.get(taskId);
+    if (memory) return memory;
+    for (const kind of [
+      "status",
+      "progress",
+      "execution_progress",
+      "candidate",
+      "approval",
+    ] as const) {
+      const stored = this.storedTaskCard(taskId, kind);
+      if (stored) return stored;
+    }
+    if (task?.statusCardMessageId) {
+      return {
+        messageId: task.statusCardMessageId,
+        createdAt: task.statusCardAt ?? task.updatedAt ?? task.createdAt,
+      };
+    }
+    if (task?.analysisProgressMessageId) {
+      return {
+        messageId: task.analysisProgressMessageId,
+        createdAt: task.analysisProgressAt ?? task.analysisStartedAt ?? task.createdAt,
+      };
+    }
+    if (task?.candidateMessageId) {
+      return { messageId: task.candidateMessageId, createdAt: task.createdAt };
+    }
+    if (task?.approvalMessageId) {
+      return { messageId: task.approvalMessageId, createdAt: task.updatedAt };
+    }
+    return undefined;
+  }
+
+  private isCanonicalTaskCard(taskId: string, messageId: string, task?: TaskRecord): boolean {
+    for (const kind of ["status", "candidate", "approval"] as const) {
+      if (this.storedTaskCard(taskId, kind)?.messageId === messageId) return true;
+    }
+    return Boolean(
+      task &&
+        (task.statusCardMessageId === messageId ||
+          task.candidateMessageId === messageId ||
+          task.approvalMessageId === messageId),
+    );
+  }
+
+  private async relatedMergeMessages(message: IncomingMessage): Promise<IncomingMessage[]> {
+    const windowMs = (this.config.context.taskMergeWindowSeconds ?? 300) * 1000;
+    const maxMessages = this.config.context.taskMergeMaxMessages ?? 8;
+    const ownerId = this.ownerOpenId();
+    const botId = this.config.platforms.feishu.botOpenId;
+    type Entry = {
+      messageId: string;
+      senderId: string;
+      senderName?: string;
+      text: string;
+      at: number;
+      mentionMe: boolean;
+      mentionBot: boolean;
+      replyToMessageId?: string;
+      threadId?: string;
+      attachments?: IncomingMessage["attachments"];
+    };
+    const byId = new Map<string, Entry>();
+    const archive = this.messageArchives.forChat(message.chat.id);
+    for (const item of archive.recent(message.chat.id, 120)) {
+      if (item.direction !== "inbound" || item.recalledAt || item.deletedAt) continue;
+      const mentionIds = item.mentions ?? [];
+      byId.set(item.messageId, {
+        messageId: item.messageId,
+        senderId: item.senderId,
+        ...(item.senderName ? { senderName: item.senderName } : {}),
+        text: item.text,
+        at: item.at,
+        mentionMe: Boolean(ownerId && mentionIds.includes(ownerId)),
+        mentionBot: Boolean(botId && mentionIds.includes(botId)),
+        ...(item.replyToMessageId ? { replyToMessageId: item.replyToMessageId } : {}),
+        ...(item.threadId ? { threadId: item.threadId } : {}),
+        ...(item.attachments?.length
+          ? {
+              attachments: item.attachments.map((attachment) => ({
+                ...attachment,
+                kind: (attachment.kind as NonNullable<IncomingMessage["attachments"]>[number]["kind"]) ?? "file",
+                messageId: item.messageId,
+              })),
+            }
+          : {}),
+      });
+    }
+    for (const item of this.chatContext.recent(`feishu:${message.chat.id}`, 100)) {
+      if (byId.has(item.messageId)) continue;
+      byId.set(item.messageId, {
+        messageId: item.messageId,
+        senderId: item.senderId,
+        ...(item.senderName ? { senderName: item.senderName } : {}),
+        text: item.text,
+        at: item.at,
+        mentionMe: item.mentionMe,
+        mentionBot: item.mentionBot,
+        ...(item.replyToMessageId ? { replyToMessageId: item.replyToMessageId } : {}),
+        ...(item.threadId ? { threadId: item.threadId } : {}),
+        ...(item.attachments
+          ? { attachments: item.attachments.map((attachment) => ({ ...attachment, messageId: attachment.messageId ?? item.messageId })) }
+          : {}),
+      });
+    }
+    if (!byId.has(message.messageId)) {
+      byId.set(message.messageId, {
+        messageId: message.messageId,
+        senderId: message.sender.id,
+        ...(message.sender.displayName ? { senderName: message.sender.displayName } : {}),
+        text: message.text,
+        at: message.createdAt,
+        mentionMe: this.isMentionMe(message),
+        mentionBot: this.isMentionBot(message),
+        ...(message.replyToMessageId ? { replyToMessageId: message.replyToMessageId } : {}),
+        ...(message.threadId ? { threadId: message.threadId } : {}),
+        ...(message.attachments ? { attachments: message.attachments } : {}),
+      });
+    }
+    const context = [...byId.values()].sort((a, b) => a.at - b.at);
+    if (context.length === 0) return [message];
+    const senderId = message.sender.id;
+    const anchorAt = message.createdAt;
+    const anchorIndex = context.findIndex(
+      (item) => item.messageId === message.messageId || (message.messageIds ?? []).includes(item.messageId),
+    );
+    if (anchorIndex < 0) return [message];
+    const toIncoming = (item: Entry): IncomingMessage => ({
+      platform: message.platform,
+      messageId: item.messageId,
+      chat: message.chat,
+      sender: {
+        platform: message.platform,
+        id: item.senderId,
+        ...(item.senderName ? { displayName: item.senderName } : {}),
+      },
+      senderType: "user",
+      text: item.text,
+      mentions: [
+        ...(item.mentionMe && ownerId ? [{ platform: message.platform, id: ownerId }] : []),
+        ...(item.mentionBot && botId ? [{ platform: message.platform, id: botId }] : []),
+      ],
+      ...(item.replyToMessageId ? { replyToMessageId: item.replyToMessageId } : {}),
+      ...(item.threadId ? { threadId: item.threadId } : {}),
+      ...(item.attachments ? { attachments: item.attachments } : {}),
+      createdAt: item.at,
+      rawType: "text",
+    });
+    const ids = new Set<string>([message.messageId, ...(message.messageIds ?? [])]);
+    const block: IncomingMessage[] = [message];
+    const add = (item: Entry) => {
+      if (ids.has(item.messageId)) return true;
+      if (block.length >= maxMessages) return false;
+      block.push(toIncoming(item));
+      ids.add(item.messageId);
+      return true;
+    };
+    let i = anchorIndex - 1;
+    let lastAt = anchorAt;
+    while (i >= 0) {
+      const item = context[i]!;
+      if (item.senderId !== senderId) break;
+      if (lastAt - item.at > windowMs) break;
+      if (anchorAt - item.at > windowMs) break;
+      if (!add(item)) break;
+      lastAt = item.at;
+      i -= 1;
+    }
+    i = anchorIndex + 1;
+    lastAt = anchorAt;
+    while (i < context.length) {
+      const item = context[i]!;
+      if (item.senderId !== senderId) break;
+      if (item.at - lastAt > windowMs) break;
+      if (item.at - anchorAt > windowMs) break;
+      if (!add(item)) break;
+      lastAt = item.at;
+      i += 1;
+    }
+    return block.sort((a, b) => a.createdAt - b.createdAt);
+  }
+
+  private async clearAnalysisProgressCard(taskId: string, recall = true): Promise<void> {
     const task = await this.tasks.get(taskId).catch(() => undefined);
     const existing =
       this.analysisProgressCards.get(taskId) ??
@@ -1713,7 +1902,8 @@ export class ProxyRuntime {
       task.updatedAt = Date.now();
       await this.tasks.save(task).catch(() => undefined);
     }
-    if (!existing || !this.options.platform.recallMessage) return;
+    if (!recall || !existing || !this.options.platform.recallMessage) return;
+    if (this.isCanonicalTaskCard(taskId, existing.messageId, task)) return;
     const ownerId = this.ownerOpenId();
     if (!ownerId) return;
     await this.options.platform.recallMessage(`user:${ownerId}`, existing.messageId).catch((error) => {
@@ -1746,20 +1936,8 @@ export class ProxyRuntime {
       ],
     };
     const persisted = await this.tasks.get(task.id).catch(() => undefined);
-    const persistedId = persisted?.analysisProgressMessageId;
-    const storedRecord = this.taskLinks.notificationForTask(task.id, "progress");
-    const stored = storedRecord?.cardMessageId
-      ? { messageId: storedRecord.cardMessageId, createdAt: storedRecord.createdAt || Date.now() }
-      : undefined;
-    const existing =
-      this.analysisProgressCards.get(task.id) ??
-      stored ??
-      (!storedRecord && persistedId
-        ? {
-            messageId: persistedId,
-            createdAt: persisted?.analysisProgressAt ?? task.analysisStartedAt ?? task.createdAt,
-          }
-        : undefined);
+    const persistedId = persisted?.analysisProgressMessageId ?? task.analysisProgressMessageId;
+    const existing = this.resolveTaskCard(task.id, persisted ?? task);
     const outbound = this.options.platform.renderNotification?.(view);
     if (!outbound || outbound.kind !== "card") return;
     const card = await updateCardOrSend({
@@ -1804,13 +1982,15 @@ export class ProxyRuntime {
     }
   }
 
-  private async clearExecutionProgressCard(taskId: string): Promise<void> {
+  private async clearExecutionProgressCard(taskId: string, recall = true): Promise<void> {
+    const task = await this.tasks.get(taskId).catch(() => undefined);
     const existing =
       this.executionProgressCards.get(taskId) ??
       this.storedTaskCard(taskId, "execution_progress");
     this.executionProgressCards.delete(taskId);
     this.taskLinks.clearNotificationCard(taskId, "execution_progress");
-    if (!existing || !this.options.platform.recallMessage) return;
+    if (!recall || !existing || !this.options.platform.recallMessage) return;
+    if (this.isCanonicalTaskCard(taskId, existing.messageId, task)) return;
     const ownerId = this.ownerOpenId();
     if (!ownerId) return;
     await this.options.platform.recallMessage(`user:${ownerId}`, existing.messageId).catch((error) => {
@@ -1839,9 +2019,7 @@ export class ProxyRuntime {
       footer: `任务ID：${task.id}`,
     };
     const persisted = await this.tasks.get(task.id).catch(() => undefined);
-    const existing =
-      this.executionProgressCards.get(task.id) ??
-      this.storedTaskCard(task.id, "execution_progress");
+    const existing = this.resolveTaskCard(task.id, persisted ?? task);
     const outbound = this.options.platform.renderNotification?.(view);
     if (!outbound || outbound.kind !== "card") return;
     const card = await updateCardOrSend({
@@ -2128,17 +2306,18 @@ export class ProxyRuntime {
     taskId: string,
     view: NotificationView,
   ): Promise<{ ok: boolean; messageId?: string }> {
-    await this.clearExecutionProgressCard(taskId);
     const task = await this.tasks.get(taskId).catch(() => undefined);
+    const existingCard = this.resolveTaskCard(taskId, task);
+    await this.clearExecutionProgressCard(taskId, false);
     const outbound = this.options.platform.renderNotification?.(view);
     const ownerId = this.ownerOpenId();
     if (!outbound || outbound.kind !== "card" || !ownerId) {
       return this.sendOwnerNotificationResult(view);
     }
     try {
-      const stored = this.storedTaskCard(taskId, "status");
-      const existingId = stored?.messageId ?? task?.statusCardMessageId;
-      const existingCreatedAt = stored?.createdAt ?? task?.statusCardAt;
+      const existingId = existingCard?.messageId ?? task?.statusCardMessageId;
+      const existingCreatedAt =
+        existingCard?.createdAt ?? task?.statusCardAt ?? task?.createdAt;
       const card = await updateCardOrSend({
         ...(this.options.platform.updateMessage
           ? { update: (id, message) => this.options.platform.updateMessage!(id, message) }
@@ -3889,6 +4068,11 @@ export class ProxyRuntime {
       task.analysisPendingAt = Date.now();
       task.updatedAt = Date.now();
       await this.tasks.save(task);
+      await this.updateAnalysisProgress(
+        task,
+        "收到补充",
+        `已收到补充：${truncate(message.text.replace(/\s+/g, " "), 120)}`,
+      );
       replyText = "";
     } else if (state === "executing") {
       replyText = `已记录补充；当前执行不会中途改变\n${taskLine}\n${contextLine}\n${sourceLine}\n${targetLine}`;
@@ -4567,6 +4751,82 @@ export class ProxyRuntime {
     return decision.selected;
   }
 
+  private async attachRelatedGroupFollowup(message: IncomingMessage): Promise<boolean> {
+    if (message.chat.kind !== "group") return false;
+    if (this.isMention(message)) return false;
+    if (!message.text.trim()) return false;
+    const block = await this.relatedMergeMessages(message);
+    if (block.length <= 1) return false;
+    const blockIds = new Set(block.map((item) => item.messageId));
+    const activeStates: TaskRecord["state"][] = [
+      "candidate",
+      "analyzing",
+      "needs_info",
+      "awaiting_approval",
+      "failed",
+      "expired",
+    ];
+    const tasks = await this.tasks.list();
+    const task = tasks.find(
+      (item) =>
+        !item.archivedAt &&
+        item.chatId === message.chat.id &&
+        activeStates.includes(item.state) &&
+        item.messageIds.some((id) => blockIds.has(id) && id !== message.messageId),
+    );
+    if (!task) return false;
+    const latest = (await this.tasks.get(task.id)) ?? task;
+    const ids = new Set(latest.messageIds);
+    const alreadyIncluded = ids.has(message.messageId);
+    const newBlock = block.filter((item) => !ids.has(item.messageId));
+    if (alreadyIncluded && newBlock.length === 0) return true;
+    const supplements = [...(latest.supplements ?? [])];
+    let changed = false;
+    for (const item of block) {
+      if (!ids.has(item.messageId)) {
+        latest.messageIds.push(item.messageId);
+        ids.add(item.messageId);
+        changed = true;
+      }
+      if (item.messageId === message.messageId && !supplements.some((entry) => entry.messageId === item.messageId)) {
+        supplements.push({
+          messageId: item.messageId,
+          text: item.text,
+          senderId: item.sender.id,
+          ...(item.sender.displayName ? { senderName: item.sender.displayName } : {}),
+          createdAt: item.createdAt,
+        });
+        changed = true;
+      }
+    }
+    if (changed) {
+      latest.supplements = supplements;
+      if (!latest.excerpt.includes(message.text.trim())) {
+        latest.excerpt = truncate(`${latest.excerpt}\n${message.text.trim()}`, 500);
+      }
+      latest.updatedAt = Date.now();
+      await this.tasks.save(latest);
+      await this.taskLinks.linkMessage(latest.chatId, message.messageId, latest.id);
+      await this.audit.append({
+        actor: { system: true },
+        action: "task_related_merged",
+        taskId: latest.id,
+        details: { messageId: message.messageId },
+      });
+    }
+    if (!alreadyIncluded && latest.state === "analyzing") {
+      latest.analysisPendingAt = Date.now();
+      latest.updatedAt = Date.now();
+      await this.tasks.save(latest);
+      await this.updateAnalysisProgress(
+        latest,
+        "收到补充",
+        `已收到补充：${truncate(message.text.replace(/\s+/g, " "), 120)}`,
+      );
+    }
+    return true;
+  }
+
   private async handleMessage(message: IncomingMessage, signal: AbortSignal): Promise<void> {
     const mentionMe = this.isMentionMe(message);
     const mentionBot = this.isMentionBot(message);
@@ -4580,6 +4840,10 @@ export class ProxyRuntime {
       return;
     }
     if (this.pollingEnabled) return;
+    if (await this.attachRelatedGroupFollowup(message)) {
+      await this.markProcessed(message);
+      return;
+    }
     await this.handleGroupScan(message, signal);
   }
 
@@ -5127,7 +5391,6 @@ export class ProxyRuntime {
     task: TaskRecord,
     analysis: TaskAnalysis,
   ): Promise<void> {
-    await this.clearAnalysisProgressCard(task.id);
     if (this.pending.get(`${task.id}:develop`) || this.pending.get(`${task.id}:reply`)) return;
     const repo = this.config.repos.find((item) => analysis.repos.includes(item.id)) ?? this.config.repos[0];
     const labels = await this.describeTask(task);
@@ -5181,26 +5444,45 @@ export class ProxyRuntime {
     const ownerId = this.ownerOpenId();
     if (!ownerId) throw new Error("owner is not bound; cannot send approval card");
     const target = { kind: "user" as const, userId: ownerId };
-    await this.sendLimiter.take();
-    const result = await this.options.platform.send(target, message);
-    if (result.messageId) {
-      task.approvalMessageId = result.messageId;
+    const existingCard = this.resolveTaskCard(task.id, task);
+    let messageId: string | undefined;
+    let updated = false;
+    if (existingCard && this.options.platform.updateMessage) {
+      try {
+        await this.options.platform.updateMessage(existingCard.messageId, message);
+        messageId = existingCard.messageId;
+        updated = true;
+      } catch (error) {
+        this.logger.warn("failed to update task card with approval; sending new card", {
+          taskId: task.id,
+          error: toErrorMessage(error),
+        });
+      }
+    }
+    if (!messageId) {
+      await this.sendLimiter.take();
+      const result = await this.options.platform.send(target, message);
+      messageId = result.messageId;
+    }
+    if (messageId) {
+      task.approvalMessageId = messageId;
       await this.tasks.save(task);
       await this.rememberOwnerAnchor({
-        messageId: result.messageId,
+        messageId,
         taskId: task.id,
         text: `${task.title}\n${analysis.goal}`,
       });
-      await this.taskLinks.linkMessage(task.chatId, result.messageId, task.id);
+      await this.taskLinks.linkMessage(task.chatId, messageId, task.id);
       await this.taskLinks.recordNotification({
         taskId: task.id,
         chatId: task.chatId,
         kind: "approval",
         title: `待审批 · ${labels.chatLabel}`,
         summary: truncate(task.title, 160),
-        cardMessageId: result.messageId,
+        cardMessageId: messageId,
         ...(task.messageIds[0] ? { sourceMessageId: task.messageIds[0] } : {}),
         ...(sourceLink ? { sourceUrl: sourceLink } : {}),
+        ...(updated ? {} : { createdAt: Date.now() }),
       });
     }
     this.pending.set(`${task.id}:develop`, {
@@ -5210,7 +5492,7 @@ export class ProxyRuntime {
       planHash: analysis.planHash,
       actorId: target.userId,
       mode: "develop",
-      ...(result.messageId ? { messageId: result.messageId } : {}),
+      ...(messageId ? { messageId } : {}),
       chatId: task.chatId,
       view,
       createdAt: Date.now(),

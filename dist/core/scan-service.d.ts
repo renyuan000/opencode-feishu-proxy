@@ -45,6 +45,7 @@ export interface ScanServiceOptions {
     }>;
     recordFeedback?(chatId: string, message: IncomingMessage, verdict: "related" | "unrelated"): Promise<void>;
     groupAutoReply?(message: IncomingMessage, classification: Classification, signal?: AbortSignal): Promise<boolean>;
+    attachRelatedFollowup?(message: IncomingMessage): Promise<boolean>;
     chatLabelFor?(chatId: string): Promise<string | undefined>;
     logPath?: string;
     stateDir?: string;

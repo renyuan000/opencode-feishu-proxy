@@ -597,6 +597,10 @@ export class ScanService {
                 await this.options.markProcessed(message);
                 continue;
             }
+            if (await this.options.attachRelatedFollowup?.(message)) {
+                await this.options.markProcessed(message);
+                continue;
+            }
             accepted.push(message);
         }
         if (accepted.length === 0)

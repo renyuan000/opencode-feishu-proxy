@@ -50,6 +50,7 @@ export interface ScanServiceOptions {
   sendOwnerNotificationResult?(view: NotificationView): Promise<{ ok: boolean; messageId?: string }>;
   recordFeedback?(chatId: string, message: IncomingMessage, verdict: "related" | "unrelated"): Promise<void>;
   groupAutoReply?(message: IncomingMessage, classification: Classification, signal?: AbortSignal): Promise<boolean>;
+  attachRelatedFollowup?(message: IncomingMessage): Promise<boolean>;
   chatLabelFor?(chatId: string): Promise<string | undefined>;
   logPath?: string;
   stateDir?: string;
@@ -674,6 +675,10 @@ export class ScanService {
       if (await this.skipIrrelevantFile(message, this.enrichedFileText(message))) continue;
       if (this.isImageOnly(message)) {
         await this.rememberImageContext(message);
+        await this.options.markProcessed(message);
+        continue;
+      }
+      if (await this.options.attachRelatedFollowup?.(message)) {
         await this.options.markProcessed(message);
         continue;
       }

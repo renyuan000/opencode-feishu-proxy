@@ -67,6 +67,7 @@ export interface TaskServiceOptions {
   sendTaskStatusCard?(taskId: string, view: NotificationView): Promise<{ ok: boolean; messageId?: string }>;
   onAnalysisStage?(task: TaskRecord, stage: string, detail?: string): Promise<void>;
   onAnalysisDone?(task: TaskRecord): Promise<void>;
+  relatedMergeMessages?(message: IncomingMessage): Promise<IncomingMessage[]>;
   linkTaskMessage?(chatId: string, messageId: string, taskId: string): Promise<void>;
   publishTaskEvent?(input: {
     chatId: string;
@@ -275,9 +276,6 @@ ${truncate(this.formatReport(analysis), 3800)}`,
       latest.state = "analyzing";
       latest.updatedAt = Date.now();
       await this.options.tasks.save(latest);
-      await this.options.onAnalysisDone?.(latest);
-      latest.analysisProgressMessageId = undefined;
-      latest.analysisProgressAt = undefined;
       this.options.startAnalysis(latest);
       await this.notifyTaskAction({
         title: "补充后重新分析",
@@ -372,6 +370,43 @@ ${truncate(this.formatReport(analysis), 3800)}`,
     return latest.state;
   }
 
+  private mergeRelatedMessages(task: TaskRecord, messages: IncomingMessage[]): boolean {
+    let changed = false;
+    const ids = new Set(task.messageIds);
+    for (const item of messages) {
+      if (!ids.has(item.messageId)) {
+        task.messageIds.push(item.messageId);
+        ids.add(item.messageId);
+        changed = true;
+      }
+      const text = item.text.trim();
+      if (text && !task.excerpt.includes(text)) {
+        task.excerpt = truncate(`${task.excerpt}\n${text}`, 500);
+        changed = true;
+      }
+    }
+    const attachments = [...(task.attachments ?? [])];
+    const seenAttachments = new Set(
+      attachments.map((item) => `${item.kind}:${item.key ?? item.name ?? item.messageId ?? ""}`),
+    );
+    for (const item of messages) {
+      for (const attachment of item.attachments ?? []) {
+        const key = `${attachment.kind}:${attachment.key ?? attachment.name ?? attachment.messageId ?? ""}`;
+        if (seenAttachments.has(key)) continue;
+        seenAttachments.add(key);
+        attachments.push(attachment);
+        changed = true;
+      }
+    }
+    if (attachments.length !== (task.attachments ?? []).length) task.attachments = attachments;
+    const earliest = Math.min(task.sourceAt ?? task.createdAt, ...messages.map((item) => item.createdAt));
+    if (earliest < (task.sourceAt ?? task.createdAt)) {
+      task.sourceAt = earliest;
+      changed = true;
+    }
+    return changed;
+  }
+
   async ensureTask(
     message: IncomingMessage,
     classification: Classification | undefined,
@@ -384,6 +419,9 @@ ${truncate(this.formatReport(analysis), 3800)}`,
   ): Promise<TaskRecord | undefined> {
     const taskHint = classification?.task;
     const title = taskHint?.title ?? truncate(message.text.split("\n")[0] ?? message.text, 60);
+    const relatedRaw = (await this.options.relatedMergeMessages?.(message)) ?? [message];
+    const relatedMessages = [...relatedRaw].sort((a, b) => a.createdAt - b.createdAt);
+    const relatedIds = new Set(relatedMessages.map((item) => item.messageId));
     const dedupKey = makeDedupKey({
       platform: message.platform,
       chatId: message.chat.id,
@@ -396,10 +434,14 @@ ${truncate(this.formatReport(analysis), 3800)}`,
     if (existingId) {
       const existing = await this.options.tasks.get(existingId);
       if (existing) {
+        let changed = this.mergeRelatedMessages(existing, relatedMessages);
         if (!existing.messageIds.includes(message.messageId) || options?.ownerDirect) {
           if (!existing.messageIds.includes(message.messageId)) existing.messageIds.push(message.messageId);
           if (options?.ownerDirect) existing.ownerDirect = true;
           if (options?.deliverable) existing.deliverable = options.deliverable;
+          changed = true;
+        }
+        if (changed) {
           existing.updatedAt = now;
           await this.options.tasks.save(existing);
         }
@@ -417,12 +459,39 @@ ${truncate(this.formatReport(analysis), 3800)}`,
           !["done", "rejected", "canceled"].includes(item.state),
       );
       if (recent) {
+        this.mergeRelatedMessages(recent, relatedMessages);
         recent.messageIds = [...new Set([...recent.messageIds, message.messageId])];
         recent.attachments = [...(recent.attachments ?? []), ...(message.attachments ?? [])];
         recent.updatedAt = now;
         await this.options.tasks.save(recent);
         return recent;
       }
+    }
+    const activeStates: TaskRecord["state"][] = [
+      "candidate",
+      "analyzing",
+      "needs_info",
+      "awaiting_approval",
+      "failed",
+      "expired",
+    ];
+    const relatedTask = (await this.options.tasks.list()).find(
+      (item) =>
+        !item.archivedAt &&
+        item.chatId === message.chat.id &&
+        activeStates.includes(item.state) &&
+        item.requester.id === message.sender.id &&
+        item.messageIds.some((id) => relatedIds.has(id)) &&
+        item.messageIds.some((id) => id !== message.messageId),
+    );
+    if (relatedTask) {
+      this.mergeRelatedMessages(relatedTask, relatedMessages);
+      if (!relatedTask.messageIds.includes(message.messageId)) {
+        relatedTask.messageIds.push(message.messageId);
+      }
+      relatedTask.updatedAt = now;
+      await this.options.tasks.save(relatedTask);
+      return relatedTask;
     }
     const task: TaskRecord = {
       id: `task_${sha256(`${dedupKey}:${message.messageId}`).slice(0, 12)}`,
@@ -437,15 +506,34 @@ ${truncate(this.formatReport(analysis), 3800)}`,
           }
         : {}),
       ...(message.chat.name ? { chatName: message.chat.name } : {}),
-      messageIds: message.messageIds ?? [message.messageId],
+      messageIds: [
+        ...new Set([
+          ...relatedMessages.map((item) => item.messageId),
+          ...(message.messageIds ?? []),
+          message.messageId,
+        ]),
+      ],
       ...(message.messageLink ? { messageLink: message.messageLink } : {}),
-      sourceAt: message.createdAt,
+      sourceAt: Math.min(message.createdAt, ...relatedMessages.map((item) => item.createdAt)),
       source,
       requester: message.sender,
       title,
-      excerpt: truncate(message.text, 500),
+      excerpt:
+        truncate(
+          [...new Set(relatedMessages.map((item) => item.text.trim()).filter(Boolean))].join("\n"),
+          500,
+        ) || truncate(message.text, 500),
       ...(taskHint?.topic ? { topic: taskHint.topic } : {}),
-      ...(message.attachments?.length ? { attachments: message.attachments } : {}),
+      ...(() => {
+        const attachments = new Map<string, NonNullable<IncomingMessage["attachments"]>[number]>();
+        for (const item of relatedMessages) {
+          for (const attachment of item.attachments ?? []) {
+            const key = `${attachment.kind}:${attachment.key ?? attachment.name ?? attachment.messageId ?? ""}`;
+            if (!attachments.has(key)) attachments.set(key, attachment);
+          }
+        }
+        return attachments.size > 0 ? { attachments: [...attachments.values()] } : {};
+      })(),
       ...(taskHint?.project ? { project: taskHint.project } : {}),
       ...(taskHint?.deadline ? { deadline: taskHint.deadline } : {}),
       keywords: this.options.config.filter.profile.keywords.filter((keyword) =>

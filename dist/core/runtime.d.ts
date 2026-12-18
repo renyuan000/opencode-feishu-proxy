@@ -131,6 +131,9 @@ export declare class ProxyRuntime {
     private sendToOwner;
     private persistTaskCard;
     private storedTaskCard;
+    private resolveTaskCard;
+    private isCanonicalTaskCard;
+    private relatedMergeMessages;
     private clearAnalysisProgressCard;
     private updateAnalysisProgress;
     private clearExecutionProgressCard;
@@ -209,6 +212,7 @@ export declare class ProxyRuntime {
     private collectLateFollowups;
     private waitForBurst;
     private applyBurstGrouping;
+    private attachRelatedGroupFollowup;
     private handleMessage;
     private handleBotMention;
     private restoreTombstone;

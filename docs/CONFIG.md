@@ -141,6 +141,8 @@ ATME_OPENCODE_URL=http://127.0.0.1:19876
 - `filter.primaryCooldownMs` 默认 5 分钟；`filter.primaryBlockAfter` 默认 2，避免一次抖动就进入长时间冷却。
 - `cards.deleteAfterAction` 默认 `["candidate","attention","filter","reminder"]`：这些卡片操作成功后回调返回并撤回原卡；审批卡、回复管理卡、删除确认卡按语义保留/替换；代答忽略、自动代答接受/撤回和 `reply_done` 会删卡。
 - 飞书卡片通过 `HybridFeishuAdapter` 走 `updateMessage` 原地更新；更新失败且无法复用旧卡时才发送新卡。
+- 同一任务只保留一张卡片：候选卡、分析/执行进度卡、任务状态卡与开发审批卡会原地复用同一 `messageId`，不再重复发新卡；分析中收到相关补充会原地更新进度卡，并在同一分析会话上下文里续跑。
+- `context.taskMergeWindowSeconds` / `context.taskMergeMaxMessages`（默认 300 秒 / 8 条）：同一发送人在 `@我`/`@机器人` 前后连续、中间无他人打断的消息会合并进同一任务上下文；任务分析中后续相同发送人的关联消息会追加为补充并更新卡片，不再新建重复候选任务。
 - 代答审批卡支持卡片内直接编辑：输入框修改后可点「保存草稿」，无需重新生成；已处理的卡片带「关闭」按钮可直接消失。
 - 纯确认/致谢类 @我 消息（如“好的/收到/哦哦，我懂你意思了”）会被识别为致谢并跳过，不创建代答任务；草稿为空时也不发送空审批卡，改为私聊一句知会。
 - `reply.fastReply`：默认在当前配置缺失时按 `enabled=true, maxChars=160, minConfidence=0.85` 兜底；只有 actionability=question、置信度达标、文本短且不含承诺/排期词时自动回复，否则走审批。若要显式配置对象，请写明 `enabled: true`。
