@@ -6,15 +6,21 @@ export interface PermissionBridgeOptions {
     sendToOwner(text: string): Promise<boolean>;
     sendPermissionCard?(view: PermissionView): Promise<boolean>;
     onSessionCompacted?(sessionId: string): void | Promise<void>;
+    permissionTimeoutMs?: number;
     logger: Logger;
 }
 export declare function parsePermissionReply(text: string): "allow" | "deny" | undefined;
 export declare class PermissionBridge {
     private readonly options;
     private pending;
+    private readonly timers;
     private abort?;
     private started;
     constructor(options: PermissionBridgeOptions);
+    private scheduleTimeout;
+    private clearTimer;
+    private expireRequest;
+    private resolveRequest;
     start(): Promise<void>;
     private syncPending;
     private reconnect;

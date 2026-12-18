@@ -79,3 +79,64 @@ test("child session sweep runs even when subagents are disabled", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("worker prompt timeout aborts and resets the persistent session mapping", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-session-reset-"));
+  try {
+    const store = new SessionStore(join(dir, "sessions.json"), logger);
+    await store.load();
+    const key = "worker:reply:feishu:chat:e1";
+    store.set(key, "ses_stuck", "/repo", { kind: "worker", chatId: "chat" });
+    await store.flush();
+    const calls: string[] = [];
+    const bridge = {
+      getSession: async () => ({ id: "ses_stuck", title: "", directory: "/repo" }),
+      sessionStatus: async () => "idle",
+      prompt: async () => {
+        throw new Error("job timed out after 240000ms");
+      },
+      abort: async (sessionId: string) => {
+        calls.push(`abort:${sessionId}`);
+      },
+      archiveSession: async (sessionId: string) => {
+        calls.push(`archive:${sessionId}`);
+      },
+    } as unknown as OpenCodeBridge;
+    const manager = new SessionManager({
+      bridge,
+      sessions: store,
+      config: {
+        subagents: {
+          enabled: true,
+          analyst: "atme-analyst",
+          executor: "atme-executor",
+          reviewer: "atme-reviewer",
+          maxChildrenPerTask: 3,
+          maxChildrenGlobal: 8,
+          archiveAfterDays: 7,
+          deleteAfterDays: 30,
+        },
+        opencode: { sessionTitlePrefix: "atme" },
+      } as never,
+      logger,
+      readOnlyPermission: [],
+    });
+    await assert.rejects(
+      manager.runWorker(
+        {
+          platform: "feishu",
+          chatId: "chat",
+          directory: "/repo",
+          title: "atme:worker:reply:chat",
+          role: "reply",
+        },
+        "hello",
+      ),
+      /timed out/,
+    );
+    assert.deepEqual(calls, ["abort:ses_stuck", "archive:ses_stuck"]);
+    assert.equal(store.get(key), undefined);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

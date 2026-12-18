@@ -61,6 +61,13 @@ node scripts/session-cleanup.mjs interactive \
 
 操作：`↑/↓` 选择，`Enter` 打开详情/确认，`y` 或再次 `Enter` 删除候选，`Esc`/`n` 返回列表，`q`/`Ctrl+C` 退出。非候选 session 只能查看，不能从交互界面删除。列表包含标题、条数、字节数、首条 20 字和后续 user 20 字。
 
+## 会话阻塞排查
+
+- 私聊/群回复长时间 `job timed out after ...` 且 `opencode.log` 没有新的 `loop session.id=`：先查该 worker session 是否停在待处理权限（`opencode.log` 的 `asking id=... permission=...`）。
+- 当前版本会在 prompt 超时后自动 abort 并重置持久 worker 会话映射；权限请求 15 分钟未响应会自动拒绝。历史卡死会话仍可手动解除：
+  `curl --noproxy '*' -X POST http://127.0.0.1:19876/session/<sessionId>/abort`
+- 排查时注意本机 shell 可能设置了 `HTTP_PROXY`，访问本地 OpenCode 需 `--noproxy '*'`。
+
 ## 自动清理与预算
 
 - `execution-budget.json`：按天记录 `maxExecutionsPerDay` 已用次数，跨天自动归零。

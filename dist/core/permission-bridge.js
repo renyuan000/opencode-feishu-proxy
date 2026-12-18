@@ -14,10 +14,81 @@ export function parsePermissionReply(text) {
 export class PermissionBridge {
     options;
     pending = new Map();
+    timers = new Map();
     abort;
     started = false;
     constructor(options) {
         this.options = options;
+    }
+    scheduleTimeout(request) {
+        const ttl = this.options.permissionTimeoutMs ?? 15 * 60_000;
+        if (!Number.isFinite(ttl) || ttl <= 0)
+            return;
+        const timer = setTimeout(() => {
+            this.timers.delete(request.requestID);
+            void this.expireRequest(request.requestID);
+        }, ttl);
+        timer.unref?.();
+        this.timers.set(request.requestID, timer);
+    }
+    clearTimer(requestId) {
+        const timer = this.timers.get(requestId);
+        if (!timer)
+            return;
+        clearTimeout(timer);
+        this.timers.delete(requestId);
+    }
+    async expireRequest(requestId) {
+        const request = this.pending.get(requestId);
+        if (!request)
+            return;
+        const result = await this.resolveRequest(request, "reject");
+        this.options.logger.warn("permission request timed out; auto-rejected", {
+            requestID: request.requestID,
+            sessionId: request.sessionID,
+            permission: request.permission,
+            patterns: request.patterns,
+            resolved: result,
+        });
+        await this.options.sendToOwner([
+            "OpenCode 权限请求超时，已自动拒绝以解除会话阻塞。",
+            `ID：${request.requestID}`,
+            `权限：${request.permission}`,
+            `目标：${request.patterns.join("、") || "unknown"}`,
+        ].join("\n"));
+    }
+    async resolveRequest(request, reply) {
+        const client = this.options.bridge.getClient();
+        if (!client.permission?.reply)
+            return "unsupported";
+        try {
+            const result = await client.permission.reply({ requestID: request.requestID, reply });
+            if (result?.error) {
+                this.options.logger.warn("permission reply failed", {
+                    requestID: request.requestID,
+                    reply,
+                    error: JSON.stringify(result.error).slice(0, 300),
+                });
+                return "error";
+            }
+        }
+        catch (error) {
+            this.options.logger.warn("permission reply threw", {
+                requestID: request.requestID,
+                reply,
+                error: error instanceof Error ? error.message : String(error),
+            });
+            return "error";
+        }
+        this.pending.delete(request.requestID);
+        this.clearTimer(request.requestID);
+        this.options.logger.info("permission resolved", {
+            requestID: request.requestID,
+            sessionId: request.sessionID,
+            permission: request.permission,
+            reply,
+        });
+        return "ok";
     }
     async start() {
         if (this.started)
@@ -118,6 +189,13 @@ export class PermissionBridge {
         if (!request.requestID || this.pending.has(request.requestID))
             return;
         this.pending.set(request.requestID, request);
+        this.scheduleTimeout(request);
+        this.options.logger.info("permission requested", {
+            requestID: request.requestID,
+            sessionId: request.sessionID,
+            permission: request.permission,
+            patterns: request.patterns,
+        });
         const view = {
             requestId: request.requestID,
             ...(request.sessionID ? { sessionId: request.sessionID } : {}),
@@ -158,19 +236,20 @@ export class PermissionBridge {
         const request = this.pending.get(id);
         if (!request)
             return `找不到权限请求：${id}`;
-        const client = this.options.bridge.getClient();
-        if (!client.permission?.reply)
+        const result = await this.resolveRequest(request, reply);
+        if (result === "unsupported")
             return "当前 OpenCode 不支持权限回复。";
-        const result = await client.permission.reply({ requestID: id, reply });
-        if (result?.error)
-            return `权限回复失败：${JSON.stringify(result.error).slice(0, 300)}`;
-        this.pending.delete(id);
+        if (result === "error")
+            return `权限回复失败：${id}`;
         return reply === "reject" ? `已拒绝权限请求：${id}` : `已允许权限请求：${id}`;
     }
     stop() {
         this.abort?.abort();
         this.abort = undefined;
         this.started = false;
+        for (const timer of this.timers.values())
+            clearTimeout(timer);
+        this.timers.clear();
         this.pending.clear();
     }
 }

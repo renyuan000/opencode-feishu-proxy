@@ -156,6 +156,7 @@ ATME_OPENCODE_URL=http://127.0.0.1:19876
 - `reply.fastReply`：默认在当前配置缺失时按 `enabled=true, maxChars=160, minConfidence=0.85` 兜底；只有 actionability=question、置信度达标、文本短且不含承诺/排期词时自动回复，否则走审批。若要显式配置对象，请写明 `enabled: true`。
 - 分析中在进度卡点「取消任务」会立刻中止关联 OpenCode 会话、取消 run、把卡片原地更新为「任务已取消」，正在进行的分析返回后不再发进度/结果卡；「删除」同样先取消再走确认删除。
 - `concurrency.analysisTimeoutMs`（默认 180000）是分析“无进展”超时：期间会查询 OpenCode session 状态，`busy`/`retry` 会刷新活动时间；只有长期没有进展才中止。`concurrency.analysisMaxTimeoutMs`（默认 30 分钟）是硬上限。超时后先收留晚到结果，仍无结果才 aborted+清空 session。
+- **权限请求与超时**：OpenCode 权限请求会推送 owner 卡片并记录日志；`PermissionBridge` 默认 15 分钟未响应会自动拒绝并私聊通知，避免永久阻塞会话。Worker/临时会话 prompt 超时或被取消时，会调用服务端 abort 并重置该持久会话映射（归档旧会话，下一条消息创建新会话），不再复用卡死会话导致连续超时。
 - **Question 桥接**：订阅 OpenCode `question.asked/question.replied/question.rejected`（兼容 `question.v2.*`），把选择题渲染成 owner 卡片：单选点选项即提交，多选/多题点「提交」，也可私聊回复数字（`1`、`1,3`）、选项文字或自定义文本；`question.replied/rejected` 或重复事件会原地更新/去重，卡片提供「拒绝/关闭」。启动时调用 `question.list` 补齐离线期间的问题。
 - **执行预算**：`budget.maxExecutionsPerDay` 真正生效，按自然日计数持久化在 `stateDir/execution-budget.json`；超限时任务标记失败并说明，不会创建工作区或执行；`budget.maxTokensPerRun` 当前用于批量筛选单轮 token 上限。
 - **Worktree 清理**：`policy.worktreeTtlDays`（默认 30）配合每分钟 sweep，清理终态/归档且超过 TTL 的 worktree；仅当 worktree 无未提交改动且分支已合入主分支才移除，dirty/未合并/待交付（hold/push）一律保留。

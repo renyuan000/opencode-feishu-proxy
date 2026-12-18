@@ -98,6 +98,8 @@ export declare class SessionManager {
     private workerKey;
     createWorkerSession(input: WorkerInput): Promise<string>;
     private maybeCompactSession;
+    private resetWorkerSession;
+    private abortOnPromptFailure;
     runWorker(input: WorkerInput, promptText: WorkerPrompt, signal?: AbortSignal, attachments?: PromptAttachment[]): Promise<string>;
     abortSession(sessionId: string, directory?: string): Promise<void>;
     readLastAssistantMessage(sessionId: string, directory?: string): Promise<AssistantMessageResult | undefined>;

@@ -5136,9 +5136,12 @@ export class ProxyRuntime {
         messageId: message.messageId,
         error: toErrorMessage(error),
       });
+      const detail = toErrorMessage(error);
       await this.safeReply(
         message,
-        `处理失败：${toErrorMessage(error)}\n请检查 opencode serve 是否运行，或稍后重试。`,
+        /timed out|timeout/i.test(detail)
+          ? `处理超时（${detail}）\n已中止并重置本次 OpenCode 会话；请重试。`
+          : `处理失败：${detail}\n请检查 opencode serve 是否运行，或稍后重试。`,
       );
     }
   }

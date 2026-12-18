@@ -482,6 +482,41 @@ export class SessionManager {
             });
         }
     }
+    async resetWorkerSession(key, sessionId, reason) {
+        const record = this.options.sessions.get(key);
+        if (!record || record.sessionId !== sessionId)
+            return;
+        this.options.sessions.delete(key);
+        await this.options.sessions.flush();
+        try {
+            await this.options.bridge.archiveSession?.(sessionId, record.directory);
+        }
+        catch (error) {
+            this.options.logger.warn("failed to archive unstuck worker session", {
+                sessionId,
+                reason,
+                error: toErrorMessage(error),
+            });
+        }
+        this.options.logger.warn("worker session reset after failure", {
+            sessionId,
+            role: record.kind,
+            reason,
+        });
+    }
+    async abortOnPromptFailure(sessionId, directory) {
+        if (!this.options.bridge.abort)
+            return;
+        try {
+            await this.abortSession(sessionId, directory);
+        }
+        catch (error) {
+            this.options.logger.warn("session abort after prompt failure failed", {
+                sessionId,
+                error: toErrorMessage(error),
+            });
+        }
+    }
     async runWorker(input, promptText, signal, attachments) {
         if (!this.options.config.subagents.enabled) {
             const { sessionId, release } = await this.createChildSession({
@@ -492,13 +527,20 @@ export class SessionManager {
                 const text = typeof promptText === "function"
                     ? await promptText({ hydrate: true, sessionId })
                     : promptText;
-                return await this.options.bridge.prompt(sessionId, {
-                    directory: input.directory,
-                    title: input.title,
-                    text,
-                    ...(attachments ? { attachments } : {}),
-                    ...(signal ? { signal } : {}),
-                });
+                try {
+                    return await this.options.bridge.prompt(sessionId, {
+                        directory: input.directory,
+                        title: input.title,
+                        text,
+                        ...(attachments ? { attachments } : {}),
+                        ...(signal ? { signal } : {}),
+                    });
+                }
+                catch (error) {
+                    if (signal?.aborted)
+                        await this.abortOnPromptFailure(sessionId, input.directory);
+                    throw error;
+                }
             }
             finally {
                 release();
@@ -507,18 +549,58 @@ export class SessionManager {
         }
         const key = this.workerKey(input);
         const run = async () => {
-            const sessionId = await this.createWorkerSession(input);
+            let sessionId = await this.createWorkerSession(input);
+            if (this.options.bridge.sessionStatus) {
+                const status = await this.sessionStatus(sessionId, input.directory).catch(() => "unknown");
+                if (status === "busy" || status === "retry") {
+                    this.options.logger.warn("worker session busy before prompt; resetting", {
+                        sessionId,
+                        role: input.role,
+                        chatId: input.chatId,
+                        status,
+                    });
+                    await this.abortOnPromptFailure(sessionId, input.directory);
+                    await this.resetWorkerSession(key, sessionId, `busy_before_prompt:${status}`);
+                    sessionId = await this.createWorkerSession(input);
+                }
+            }
             const hydrate = Boolean(input.contextKey) && this.options.sessions.get(key)?.contextKey !== input.contextKey;
             const text = typeof promptText === "function"
                 ? await promptText({ hydrate, sessionId })
                 : promptText;
-            const result = await this.options.bridge.prompt(sessionId, {
-                directory: input.directory,
-                title: input.title,
-                text,
-                ...(attachments ? { attachments } : {}),
-                ...(signal ? { signal } : {}),
+            this.options.logger.info("worker prompt started", {
+                sessionId,
+                role: input.role,
+                chatId: input.chatId,
+                promptChars: text.length,
             });
+            let result;
+            try {
+                result = await this.options.bridge.prompt(sessionId, {
+                    directory: input.directory,
+                    title: input.title,
+                    text,
+                    ...(attachments ? { attachments } : {}),
+                    ...(signal ? { signal } : {}),
+                });
+            }
+            catch (error) {
+                const message = toErrorMessage(error);
+                const aborted = Boolean(signal?.aborted) ||
+                    /abort(?:ed)?|timed out|timeout|busy|permission/i.test(message);
+                this.options.logger.warn("worker prompt failed", {
+                    sessionId,
+                    role: input.role,
+                    chatId: input.chatId,
+                    aborted,
+                    error: message,
+                });
+                if (aborted) {
+                    await this.abortOnPromptFailure(sessionId, input.directory);
+                    await this.resetWorkerSession(key, sessionId, "prompt_failed");
+                }
+                throw error;
+            }
             await this.maybeCompactSession(sessionId, input);
             if (input.contextKey) {
                 this.options.sessions.set(key, sessionId, input.directory, {
@@ -576,13 +658,20 @@ export class SessionManager {
                 ...(input.permission ? { permission: input.permission } : {}),
                 ...(input.model ? { model: input.model } : {}),
             });
-            return await this.options.bridge.prompt(sessionId, {
-                directory: input.directory,
-                title: input.title,
-                text: promptText,
-                ...(attachments ? { attachments } : {}),
-                ...(signal ? { signal } : {}),
-            });
+            try {
+                return await this.options.bridge.prompt(sessionId, {
+                    directory: input.directory,
+                    title: input.title,
+                    text: promptText,
+                    ...(attachments ? { attachments } : {}),
+                    ...(signal ? { signal } : {}),
+                });
+            }
+            catch (error) {
+                if (signal?.aborted)
+                    await this.abortOnPromptFailure(sessionId, input.directory);
+                throw error;
+            }
         }
         finally {
             releaseSlot();
