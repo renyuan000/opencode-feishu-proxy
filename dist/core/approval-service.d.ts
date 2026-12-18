@@ -49,6 +49,10 @@ export declare class ApprovalService {
     private replyManagementResult;
     private resolveSenderLabel;
     private restorePendingDraft;
+    reopenRecalledReply(replyId: string): Promise<{
+        restored: boolean;
+        taskId?: string;
+    }>;
     private restoreRecalledDrafts;
     private replyManagementView;
     private approveTask;

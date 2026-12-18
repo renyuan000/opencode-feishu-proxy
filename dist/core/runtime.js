@@ -249,6 +249,8 @@ export class ProxyRuntime {
     ownerAccess;
     autoReplyNotifier;
     autoReplyCooldown = new Map();
+    autoReplyRecalling = new Set();
+    deliveryInflight = new Set();
     ownerTargets;
     ownerDmAnchor;
     documentCache;
@@ -1455,7 +1457,8 @@ export class ProxyRuntime {
         }
     }
     enqueueAutoReplyNotice(input) {
-        const group = input.message.chat.name ?? input.record.chatName ?? input.record.chatId;
+        const configuredName = this.config.platforms.feishu.groups.find((group) => group.chatId === input.message.chat.id)?.name;
+        const group = input.message.chat.name ?? configuredName ?? input.record.chatName ?? input.record.chatId;
         const sourceLink = input.message.messageLink ??
             `https://applink.feishu.cn/client/chat/open?openChatId=${encodeURIComponent(input.message.chat.id)}`;
         this.autoReplyNotifier.enqueue({
@@ -1474,36 +1477,55 @@ export class ProxyRuntime {
         });
     }
     async handleAutoReplyRecall(input) {
-        const notice = this.autoReplyNotifier.find(input.replyId);
-        const record = this.sentReplies.get(input.replyId);
-        if (!record)
-            return { ok: false, text: "找不到这条回复" };
-        if (record.status === "recalled") {
-            await this.autoReplyNotifier.markRecalled(record.id);
-            return { ok: true, text: "该回复已撤回" };
+        if (this.autoReplyRecalling.has(input.replyId)) {
+            return { ok: true, text: "正在撤回，请稍候" };
         }
-        if (!this.options.platform.recallMessage) {
-            return { ok: false, text: "当前平台不支持撤回" };
-        }
-        const chatId = record.chatId.startsWith("user:")
-            ? undefined
-            : record.chatId;
-        if (chatId) {
+        this.autoReplyRecalling.add(input.replyId);
+        try {
+            const notice = this.autoReplyNotifier.find(input.replyId);
+            const record = this.sentReplies.get(input.replyId);
+            if (!record)
+                return { ok: false, text: "找不到这条回复" };
+            const shouldReopen = !notice || notice.kind === "owner";
+            if (record.status === "recalled") {
+                await this.autoReplyNotifier.markRecalled(record.id);
+                const reopened = shouldReopen
+                    ? await this.approvalService.reopenRecalledReply(record.id)
+                    : { restored: false };
+                return { ok: true, text: reopened.restored ? "该回复已撤回，草稿已回到待审批" : "该回复已撤回" };
+            }
+            if (!this.options.platform.recallMessage) {
+                return { ok: false, text: "当前平台不支持撤回" };
+            }
             try {
-                await this.options.platform.recallMessage(chatId, record.sentMessageId);
+                await this.options.platform.recallMessage(record.chatId, record.sentMessageId);
             }
             catch (error) {
                 return { ok: false, text: `撤回失败：${toErrorMessage(error)}` };
             }
+            await this.sentReplies.markRecalled(record.id);
+            await this.autoReplyNotifier.markRecalled(record.id);
+            const reopened = shouldReopen
+                ? await this.approvalService.reopenRecalledReply(record.id)
+                : { restored: false };
+            await this.audit.append({
+                actor: { platform: "feishu", id: input.actorId },
+                action: "auto_reply_recalled",
+                details: {
+                    messageId: record.sentMessageId,
+                    chatId: record.chatId,
+                    kind: notice?.kind,
+                    ...(reopened.taskId ? { taskId: reopened.taskId } : {}),
+                },
+            });
+            return {
+                ok: true,
+                text: reopened.restored ? "已撤回，草稿已回到待审批" : "已撤回",
+            };
         }
-        await this.sentReplies.markRecalled(record.id);
-        await this.autoReplyNotifier.markRecalled(record.id);
-        await this.audit.append({
-            actor: { platform: "feishu", id: input.actorId },
-            action: "auto_reply_recalled",
-            details: { messageId: record.sentMessageId, chatId: record.chatId, kind: notice?.kind },
-        });
-        return { ok: true, text: "已撤回" };
+        finally {
+            this.autoReplyRecalling.delete(input.replyId);
+        }
     }
     async autoReplyToGroupQuestion(message, classification, parentSignal) {
         const check = isGroupQuestionAutoReplyEligible({
@@ -4804,12 +4826,21 @@ export class ProxyRuntime {
                 : action.action === "deliver_tag"
                     ? "tag"
                     : "hold";
-        const result = await this.executionService.deliverTask(task, kind, action.actor);
-        return {
-            ok: result.ok,
-            toast: result.text,
-            ...(result.ok ? { deleteMessage: true } : {}),
-        };
+        if (this.deliveryInflight.has(task.id)) {
+            return { ok: true, toast: "正在处理，请稍候" };
+        }
+        this.deliveryInflight.add(task.id);
+        try {
+            const result = await this.executionService.deliverTask(task, kind, action.actor);
+            return {
+                ok: result.ok,
+                toast: result.text,
+                ...(result.ok ? { deleteMessage: true } : {}),
+            };
+        }
+        finally {
+            this.deliveryInflight.delete(task.id);
+        }
     }
     async onTaskNoticeAction(action) {
         if (!(await this.approvalService.isAuthorizedActor(action.actor))) {

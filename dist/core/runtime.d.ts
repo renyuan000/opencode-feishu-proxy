@@ -77,6 +77,8 @@ export declare class ProxyRuntime {
     private readonly ownerAccess;
     private readonly autoReplyNotifier;
     private readonly autoReplyCooldown;
+    private readonly autoReplyRecalling;
+    private readonly deliveryInflight;
     private readonly ownerTargets;
     private readonly ownerDmAnchor;
     private readonly documentCache;

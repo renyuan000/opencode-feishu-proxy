@@ -530,7 +530,9 @@ ${task.title}
     if (this.options.pending.get(`${task.id}:reply`) || this.options.pending.findForTask(task.id)) {
       return;
     }
-    const draft = record.text.replace(/^（助手代答）\s*/, "").trim();
+    const draft = record.text
+      .replace(/^（(?:助手代答|代答|自动回复)(?:\s*·\s*置信度\s*\d+%)?）\s*/, "")
+      .trim();
     const planHash = sha256(
       `${task.id}:${record.sourceMessageId}:concise:${draft}`,
     ).slice(0, 16);
@@ -548,6 +550,23 @@ ${task.title}
       createdAt: Date.now(),
     });
     await this.options.pending.flush();
+  }
+
+  async reopenRecalledReply(replyId: string): Promise<{ restored: boolean; taskId?: string }> {
+    const record = this.options.sentReplies.get(replyId);
+    if (!record) return { restored: false };
+    const task = await this.options.tasks.findByMessageId(record.sourceMessageId);
+    if (!task) return { restored: false };
+    if (
+      !this.options.pending.get(`${task.id}:reply`) &&
+      !this.options.pending.findForTask(task.id)
+    ) {
+      task.state = "awaiting_approval";
+      task.updatedAt = Date.now();
+      await this.options.tasks.save(task);
+      await this.restorePendingDraft(task, record);
+    }
+    return { restored: true, taskId: task.id };
   }
 
   private async restoreRecalledDrafts(): Promise<void> {

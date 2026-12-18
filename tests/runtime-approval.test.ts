@@ -470,6 +470,14 @@ test("auto reply on mention sends without approval when enabled", async () => {
     });
     assert.equal(recalled.ok, true);
     assert.equal(anyRuntime.sentReplies.get(replyId)?.status, "recalled");
+    const pendingCards = anyRuntime.pending
+      .snapshot()
+      .filter(([key]: any) => key.endsWith(":reply"));
+    assert.equal(pendingCards.length, 1);
+    const restoredCard = pendingCards[0]![1];
+    assert.equal(restoredCard.draft, "短回复");
+    const reopenedTask = await anyRuntime.tasks.get(restoredCard.taskId);
+    assert.equal(reopenedTask?.state, "awaiting_approval");
     await runtime.stop();
   } finally {
     await rm(dir, { recursive: true, force: true });
