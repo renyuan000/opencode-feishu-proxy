@@ -211,7 +211,8 @@ docs/REQUIREMENTS.md    需求文档 v0.2
 - 交互桥接：权限请求与问题请求（单选/多选/多题/自定义输入）推送 owner 卡片，支持按钮/私聊文本回复；15 分钟未处理自动拒绝并通知；仅 owner 私聊允许 `question`，其余链路显式 deny
 - Watchdog：每 60 秒检查 OpenCode 健康、pending 权限/问题、持久 session 状态；服务异常/恢复主动通知；无在途 prompt 但 `busy/retry` 超过 60 秒或单次 prompt 超过 45 分钟硬上限的持久会话自动 abort+归档+重置并通知
 - 观测：被动模型健康统计 `model-health.json`；筛选模型链超时/熔断/降级；心跳、doctor/status --json、logs -f；`proxy.log` 20MB×5 轮转；`token-budget.json` 按日统计各链路 token
-- 轮询与摘要：分页截断跨 tick 续查不丢消息；群摘要关注项全部持久化，卡片展示前 20 条并提示剩余；交互事件按 session 归属过滤，避免干扰其它 OpenCode 客户端
+- 轮询与摘要：分页截断跨 tick 续查不丢消息；群摘要关注项全部持久化，卡片展示前 20 条并提示剩余，未送达摘要与不确定项落盘重试；交互事件按 session 归属过滤，避免干扰其它 OpenCode 客户端
+- 卡片回调：飞书 card action 1.5 秒内返回；慢操作先回「处理中」，后台完成后原地更新/撤回卡片；群聊跨聊天引用正文默认隐藏，仅 owner 私聊可见
 
 未完成 / 下一步：
 

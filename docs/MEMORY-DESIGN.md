@@ -1,7 +1,7 @@
 # 记忆与证据设计
 
 > Updated: 2026-12-18
-> Baseline: `0eaa053`
+> Baseline: `a3682d5`
 > Status: design
 > Note: v1.3 设计定稿；部分已实现，详见文内“当前实现/待实现”标记。
 

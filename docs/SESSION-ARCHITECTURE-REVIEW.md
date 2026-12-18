@@ -1,7 +1,7 @@
 # 会话与并发架构评审
 
 > Updated: 2026-12-18
-> Baseline: `0eaa053`
+> Baseline: `a3682d5`
 > Status: design
 > Note: v0.2 已实施、v1.3 设计评审；历史章节保留，当前会话实现见 ARCHITECTURE.md。
 

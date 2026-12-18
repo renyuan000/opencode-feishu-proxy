@@ -101,9 +101,11 @@
 | P1 question 并发重复提交 | fixed | `submitting` in-flight 保护 |
 | P1 自动拒绝失败仍显示成功 | fixed | 失败保留 pending 并 60 秒重试 |
 | P1 群自动回复未传取消信号 | fixed | 透传 classifier signal |
-| P1 不确定关注项仅存内存 | 部分 | 关注项已持久化；跨重启 pending 汇总仍待做 |
-| P1 摘要发送失败未检查 | 待做 | 仍需失败重试队列 |
+| P1 不确定关注项仅存内存 | fixed | 不确定项与关注项持久化到 `owner-digest.json`，跨重启保留 |
+| P1 摘要发送失败未检查 | fixed | 发送失败进入持久化重试队列，每分钟与下次摘要触发时重试（24h 过期/最多 30 条） |
 | P1 飞书分页大小写死 50 | fixed | 使用 `pageSize` |
-| P1 卡片回调等待网络操作 | 待做 | 仍需快速返回 + 后台更新 |
+| P1 卡片回调等待网络操作 | fixed | 1.5 秒快速返回「处理中」，后台完成原地更新/撤回卡片 |
 | P1 watchdog 未排除待回答会话 | fixed | 恢复前跳过 pending permission/question 会话 |
 | 额外修复 | fixed | 空闲 filter session 自动归档回收；filter session 复用刷新活跃时间；每日 token 预算覆盖各链路 |
+
+补充（02:xx 复核）：跨聊天引用增加 owner-only 隐私门控（群聊/群任务仅显示来源会话，正文仅 owner 私聊可见）；修复 `maxPages` 截断时 `nextCursor` 丢失、filter session 缓存失效、watchdog 执行硬上限按 `executionTimeoutMinutes` 取值、非持久 LLM session 显式 deny `question`。剩余：PR 创建 hook、token 级流式卡片、map-reduce/扫描件 OCR 兜底、旧任务/审批迁入 state.db、`replaces_message_id`、插件真实加载验证。

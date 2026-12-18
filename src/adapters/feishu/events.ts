@@ -109,33 +109,20 @@ export class FeishuEventSource {
         if (!this.handlers) return { ok: true };
         const action = parseCardAction(raw);
         if (!action) return { toast: { type: "error", content: "无效操作" } };
-        try {
-          const result = await this.handlers.onAction(action);
-          if (result.deleteMessage && action.messageId) {
-            const messageId = action.messageId;
-            const chatId = action.chatId ?? "";
-            const timer = setTimeout(() => {
-              void this.options.adapter
-                .recallMessage(chatId, messageId)
-                .catch((error) => {
-                  this.logger.warn("failed to delete handled card", {
-                    messageId,
-                    chatId,
-                    error: toErrorMessage(error),
-                  });
-                });
-            }, 150);
-            timer.unref?.();
-          }
-          return toCardResponse(result);
-        } catch (error) {
-          this.logger.error("card action failed", {
-            taskId: action.taskId,
-            action: action.action,
-            error: toErrorMessage(error),
-          });
-          return { toast: { type: "error", content: "操作失败，请重试" } };
-        }
+        const handlers = this.handlers;
+        return runCardActionWithFastAck({
+          action,
+          run: () => handlers.onAction(action),
+          adapter: this.options.adapter,
+          logger: this.logger,
+          onError: (error) => {
+            this.logger.error("card action failed", {
+              taskId: action.taskId,
+              action: action.action,
+              error: toErrorMessage(error),
+            });
+          },
+        });
       },
       "im.chat.member.bot.added_v1": async (data: any) => {
         const chatId = data?.chat_id;
@@ -221,7 +208,85 @@ export class FeishuEventSource {
   }
 }
 
-function toCardResponse(result: PlatformActionResult): Record<string, unknown> {
+export const CARD_ACTION_FAST_ACK_MS = 1500;
+
+export interface CardActionAdapterLike {
+  recallMessage(chatId: string, messageId: string): Promise<void>;
+  updateMessage?(messageId: string, message: import("../../core/types.js").OutboundMessage): Promise<void>;
+}
+
+export async function runCardActionWithFastAck(input: {
+  action: PlatformAction;
+  run: () => Promise<PlatformActionResult>;
+  adapter: CardActionAdapterLike;
+  logger: Logger;
+  timeoutMs?: number;
+  onError?: (error: unknown) => void;
+}): Promise<Record<string, unknown>> {
+  const timeoutMs = input.timeoutMs ?? CARD_ACTION_FAST_ACK_MS;
+  const { action, adapter, logger } = input;
+  const applyEffect = (result: PlatformActionResult, updateCard = true): void => {
+    if (result.deleteMessage && action.messageId) {
+      const messageId = action.messageId;
+      const chatId = action.chatId ?? "";
+      const timer = setTimeout(() => {
+        void adapter.recallMessage(chatId, messageId).catch((error) => {
+          logger.warn("failed to delete handled card", {
+            messageId,
+            chatId,
+            error: toErrorMessage(error),
+          });
+        });
+      }, 150);
+      timer.unref?.();
+      return;
+    }
+    if (updateCard && result.card && action.messageId && adapter.updateMessage) {
+      void adapter
+        .updateMessage(action.messageId, {
+          kind: "card",
+          card: result.card,
+        })
+        .catch((error) => {
+          logger.warn("failed to update card after async action", {
+            messageId: action.messageId,
+            error: toErrorMessage(error),
+          });
+        });
+    }
+  };
+  const promise = input.run();
+  let timer: NodeJS.Timeout | undefined;
+  const outcome = await Promise.race([
+    promise.then(
+      (result) => ({ type: "result" as const, result }),
+      (error) => ({ type: "error" as const, error }),
+    ),
+    new Promise<{ type: "timeout" }>((resolve) => {
+      timer = setTimeout(() => resolve({ type: "timeout" }), timeoutMs);
+      timer.unref?.();
+    }),
+  ]);
+  if (timer) clearTimeout(timer);
+  if (outcome.type === "timeout") {
+    void promise
+      .then((result) => {
+        applyEffect(result);
+      })
+      .catch((error) => {
+        input.onError?.(error);
+      });
+    return { toast: { type: "info", content: "处理中，请稍候…" } };
+  }
+  if (outcome.type === "error") {
+    input.onError?.(outcome.error);
+    return { toast: { type: "error", content: "操作失败，请重试" } };
+  }
+  applyEffect(outcome.result, false);
+  return toCardResponse(outcome.result);
+}
+
+export function toCardResponse(result: PlatformActionResult): Record<string, unknown> {
   return {
     ...(result.suppressToast
       ? {}

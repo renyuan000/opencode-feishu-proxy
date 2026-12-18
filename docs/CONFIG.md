@@ -173,6 +173,9 @@ ATME_OPENCODE_URL=http://127.0.0.1:19876
 - **Session 对账**：启动时用 `session.get` 对账持久 session 映射，OpenCode 已不存在的映射自动删除；child session 清理不再受 `subagents.enabled` 限制（按 `archiveAfterDays`/`deleteAfterDays` 归档/删除）；长期空闲的 filter session 超过 `archiveAfterDays` 自动归档并移除映射（busy/retry 或近期活跃的保留）。
 - **日志轮转**：内置按大小轮转（默认 20MB × 5 份）。
 - 模型质量告警：同一模型 10 分钟内失败达到阈值（默认 2 次），且距上次告警超过 15 分钟时，会私聊发送「模型质量告警」卡片，列出当前尝试模型、失败次数、筛选链/分析/扫描/回复模型配置和切换建议；卡片按钮点击后才会修改 `config.json` 对应模型字段（全部/分析+回复/仅筛选），保留其它字段与文件权限，无实际变化时不写盘也不重启；有变化时原地更新同一张卡片并自动重启 `atme-proxy`（仅 systemd 或设置 `ATME_SELF_RESTART=1` 时自动重启，插件/前台模式提示手动重启）；重启完成后原卡片自动更新为“模型切换已生效”并提供「关闭」按钮，更新失败重试最多 3 次并保留 pending（状态持久化在 `model-switch-pending.json`/`model-alert-card.json`）；`/模型` 可随时查看各模型成功率、超时次数与推荐切换。
+- 卡片回调快速响应：`card.action.trigger` 最多等待 1.5 秒，超时先返回「处理中」toast，后台完成后通过 `updateMessage` 原地更新卡片或 `recallMessage` 删除卡片；避免飞书回调超时/重复点击。
+- 群摘要失败重试与持久化：关注项/不确定项和未送达摘要保存在 `stateDir/owner-digest.json`，每分钟 sweep 与下一次摘要触发时重试未送达卡片（24 小时过期，最多 30 条）。
+- 跨聊天引用隐私门控：群聊回复/群任务分析中，跨聊天引用的正文默认省略（仅显示来源会话），只有 owner 私聊可见完整内容。
 - 飞书 PATCH 有 14 天限制；旧卡更新失败应标记/降级为新卡，不要假设可永久更新。
 
 ### 2.1 关于“配置 LLM”

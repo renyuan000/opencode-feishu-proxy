@@ -23,7 +23,13 @@ export class ScanService {
             groupLabel: (chatId, fallback) => this.groupLabel(chatId, fallback),
             resolveSenderLabel: (message) => this.resolveSenderLabel(message),
             rememberAttention: (message, classification) => this.rememberAttention(message, classification),
+            ...(options.stateDir ? { stateFile: `${options.stateDir}/owner-digest.json` } : {}),
         });
+    }
+    async flushOwnerDigest() {
+        await this.ownerDigest.load();
+        await this.ownerDigest.flushRetries();
+        await this.ownerDigest.flushPersist();
     }
     async groupLabel(chatId, fallback) {
         const cached = this.options.chatContext.get(`feishu:${chatId}`)?.chatName ??

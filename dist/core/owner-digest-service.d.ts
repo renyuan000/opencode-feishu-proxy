@@ -9,11 +9,24 @@ export interface OwnerDigestServiceOptions {
     groupLabel(chatId: string, fallback?: string): Promise<string>;
     resolveSenderLabel(message: IncomingMessage): Promise<string>;
     rememberAttention(message: IncomingMessage, classification: Classification): Promise<string>;
+    stateFile?: string;
 }
 export declare class OwnerDigestService {
     private readonly options;
     private readonly pendingUncertain;
+    private retries;
+    private loaded;
+    private persistChain;
+    private flushingRetries;
     constructor(options: OwnerDigestServiceOptions);
+    load(): Promise<void>;
+    private schedulePersist;
+    flushPersist(): Promise<void>;
+    private deliver;
+    flushRetries(): Promise<number>;
+    private textView;
+    private viewText;
+    private enqueueRetry;
     send(messages: IncomingMessage[], items: Classification[], options?: {
         force?: boolean;
     }): Promise<void>;

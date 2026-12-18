@@ -1,11 +1,133 @@
-import { formatLocalTime, truncate } from "./util.js";
+import { formatLocalTime, readJsonFile, truncate, writeJsonAtomic } from "./util.js";
+const MAX_RETRIES = 30;
+const MAX_UNCERTAIN_PER_CHAT = 50;
+const RETRY_TTL_MS = 24 * 3600_000;
 export class OwnerDigestService {
     options;
     pendingUncertain = new Map();
+    retries = [];
+    loaded = false;
+    persistChain = Promise.resolve();
+    flushingRetries = false;
     constructor(options) {
         this.options = options;
     }
+    async load() {
+        if (this.loaded)
+            return;
+        this.loaded = true;
+        const file = this.options.stateFile;
+        if (!file)
+            return;
+        try {
+            const data = await readJsonFile(file, {
+                version: 1,
+                uncertain: {},
+                retries: [],
+            });
+            const now = Date.now();
+            for (const [chatId, entry] of Object.entries(data.uncertain ?? {})) {
+                if (!entry || !Array.isArray(entry.messages) || !Array.isArray(entry.items))
+                    continue;
+                const messages = entry.messages.slice(-MAX_UNCERTAIN_PER_CHAT);
+                if (messages.length === 0)
+                    continue;
+                this.pendingUncertain.set(chatId, { messages, items: entry.items });
+            }
+            this.retries = (data.retries ?? [])
+                .filter((entry) => Boolean(entry) &&
+                typeof entry.createdAt === "number" &&
+                now - entry.createdAt <= RETRY_TTL_MS)
+                .slice(-MAX_RETRIES);
+        }
+        catch {
+            // ignore load failure; fall back to empty state
+        }
+    }
+    schedulePersist() {
+        const file = this.options.stateFile;
+        if (!file)
+            return;
+        const snapshot = {
+            version: 1,
+            uncertain: Object.fromEntries(this.pendingUncertain),
+            retries: [...this.retries],
+        };
+        this.persistChain = this.persistChain
+            .catch(() => undefined)
+            .then(async () => {
+            await writeJsonAtomic(file, snapshot);
+        })
+            .catch(() => undefined);
+    }
+    async flushPersist() {
+        await this.persistChain.catch(() => undefined);
+    }
+    async deliver(view, text) {
+        try {
+            if (this.options.sendOwnerNotification) {
+                return await this.options.sendOwnerNotification(view);
+            }
+            return await this.options.sendToOwner(text);
+        }
+        catch {
+            return false;
+        }
+    }
+    async flushRetries() {
+        if (this.flushingRetries)
+            return 0;
+        await this.load();
+        if (this.retries.length === 0)
+            return 0;
+        this.flushingRetries = true;
+        try {
+            const now = Date.now();
+            const before = this.retries.length;
+            const remaining = [];
+            let delivered = 0;
+            for (const entry of this.retries) {
+                if (now - entry.createdAt > RETRY_TTL_MS)
+                    continue;
+                const ok = entry.kind === "view"
+                    ? await this.deliver(entry.view, this.viewText(entry.view))
+                    : await this.deliver(this.textView(entry.text), entry.text);
+                if (ok)
+                    delivered += 1;
+                else
+                    remaining.push(entry);
+            }
+            this.retries = remaining.slice(-MAX_RETRIES);
+            if (delivered > 0 || remaining.length !== before)
+                this.schedulePersist();
+            return delivered;
+        }
+        finally {
+            this.flushingRetries = false;
+        }
+    }
+    textView(text) {
+        return { title: "群消息分析", sections: [{ title: "内容", detail: text }] };
+    }
+    viewText(view) {
+        return [
+            view.title,
+            ...view.sections.map((section) => `${section.title}
+${section.detail ?? ""}`),
+            view.footer ?? "",
+        ]
+            .filter(Boolean)
+            .join("\n");
+    }
+    enqueueRetry(entry) {
+        this.retries.push(entry);
+        while (this.retries.length > MAX_RETRIES)
+            this.retries.shift();
+        this.schedulePersist();
+    }
     async send(messages, items, options = {}) {
+        await this.load();
+        await this.flushRetries().catch(() => 0);
         const firstMessage = messages[0];
         const chatId = firstMessage?.chat.id ?? "unknown";
         const pending = this.pendingUncertain.get(chatId);
@@ -41,6 +163,7 @@ export class OwnerDigestService {
                     ? messages.slice(0, 5)
                     : [];
             this.pendingUncertain.delete(chatId);
+            this.schedulePersist();
         }
         else if (attention.length > 0 || pending) {
             highlighted = [
@@ -50,12 +173,17 @@ export class OwnerDigestService {
                 ])).values(),
             ];
             this.pendingUncertain.delete(chatId);
+            this.schedulePersist();
         }
         else if (uncertain.length > 0) {
             this.pendingUncertain.set(chatId, {
-                messages: uncertain,
-                items: uncertain.map((message) => byId.get(message.messageId)).filter(Boolean),
+                messages: uncertain.slice(-MAX_UNCERTAIN_PER_CHAT),
+                items: uncertain
+                    .slice(-MAX_UNCERTAIN_PER_CHAT)
+                    .map((message) => byId.get(message.messageId))
+                    .filter(Boolean),
             });
+            this.schedulePersist();
             return;
         }
         else {
@@ -153,16 +281,19 @@ export class OwnerDigestService {
                 }
                 : {}),
         };
-        if (this.options.sendOwnerNotification) {
-            await this.options.sendOwnerNotification(view);
+        const text = [
+            `群消息分析（${group}）：${summary}`,
+            ...(first ? [`群聊：${this.chatLink(first.chat.id)}`] : []),
+            ...lines,
+        ].join("\n\n");
+        const ok = await this.deliver(view, text);
+        if (!ok) {
+            this.enqueueRetry(this.options.sendOwnerNotification
+                ? { kind: "view", view, createdAt: Date.now() }
+                : { kind: "text", text, createdAt: Date.now() });
+            await this.flushPersist();
         }
-        else {
-            await this.options.sendToOwner([
-                `群消息分析（${group}）：${summary}`,
-                ...(first ? [`群聊：${this.chatLink(first.chat.id)}`] : []),
-                ...lines,
-            ].join("\n\n"));
-        }
+        this.schedulePersist();
     }
     chatLink(chatId) {
         return `https://applink.feishu.cn/client/chat/open?openChatId=${encodeURIComponent(chatId)}`;

@@ -94,34 +94,20 @@ export class FeishuEventSource {
                 const action = parseCardAction(raw);
                 if (!action)
                     return { toast: { type: "error", content: "无效操作" } };
-                try {
-                    const result = await this.handlers.onAction(action);
-                    if (result.deleteMessage && action.messageId) {
-                        const messageId = action.messageId;
-                        const chatId = action.chatId ?? "";
-                        const timer = setTimeout(() => {
-                            void this.options.adapter
-                                .recallMessage(chatId, messageId)
-                                .catch((error) => {
-                                this.logger.warn("failed to delete handled card", {
-                                    messageId,
-                                    chatId,
-                                    error: toErrorMessage(error),
-                                });
-                            });
-                        }, 150);
-                        timer.unref?.();
-                    }
-                    return toCardResponse(result);
-                }
-                catch (error) {
-                    this.logger.error("card action failed", {
-                        taskId: action.taskId,
-                        action: action.action,
-                        error: toErrorMessage(error),
-                    });
-                    return { toast: { type: "error", content: "操作失败，请重试" } };
-                }
+                const handlers = this.handlers;
+                return runCardActionWithFastAck({
+                    action,
+                    run: () => handlers.onAction(action),
+                    adapter: this.options.adapter,
+                    logger: this.logger,
+                    onError: (error) => {
+                        this.logger.error("card action failed", {
+                            taskId: action.taskId,
+                            action: action.action,
+                            error: toErrorMessage(error),
+                        });
+                    },
+                });
             },
             "im.chat.member.bot.added_v1": async (data) => {
                 const chatId = data?.chat_id;
@@ -200,7 +186,69 @@ export class FeishuEventSource {
         return this.handlers.onAction(action);
     }
 }
-function toCardResponse(result) {
+export const CARD_ACTION_FAST_ACK_MS = 1500;
+export async function runCardActionWithFastAck(input) {
+    const timeoutMs = input.timeoutMs ?? CARD_ACTION_FAST_ACK_MS;
+    const { action, adapter, logger } = input;
+    const applyEffect = (result, updateCard = true) => {
+        if (result.deleteMessage && action.messageId) {
+            const messageId = action.messageId;
+            const chatId = action.chatId ?? "";
+            const timer = setTimeout(() => {
+                void adapter.recallMessage(chatId, messageId).catch((error) => {
+                    logger.warn("failed to delete handled card", {
+                        messageId,
+                        chatId,
+                        error: toErrorMessage(error),
+                    });
+                });
+            }, 150);
+            timer.unref?.();
+            return;
+        }
+        if (updateCard && result.card && action.messageId && adapter.updateMessage) {
+            void adapter
+                .updateMessage(action.messageId, {
+                kind: "card",
+                card: result.card,
+            })
+                .catch((error) => {
+                logger.warn("failed to update card after async action", {
+                    messageId: action.messageId,
+                    error: toErrorMessage(error),
+                });
+            });
+        }
+    };
+    const promise = input.run();
+    let timer;
+    const outcome = await Promise.race([
+        promise.then((result) => ({ type: "result", result }), (error) => ({ type: "error", error })),
+        new Promise((resolve) => {
+            timer = setTimeout(() => resolve({ type: "timeout" }), timeoutMs);
+            timer.unref?.();
+        }),
+    ]);
+    if (timer)
+        clearTimeout(timer);
+    if (outcome.type === "timeout") {
+        void promise
+            .then((result) => {
+            applyEffect(result);
+        })
+            .catch((error) => {
+            input.onError?.(error);
+        });
+        return { toast: { type: "info", content: "处理中，请稍候…" } };
+    }
+    if (outcome.type === "error") {
+        input.onError?.(outcome.error);
+        return { toast: { type: "error", content: "操作失败，请重试" } };
+    }
+    applyEffect(outcome.result, false);
+    return toCardResponse(outcome.result);
+}
+export function toCardResponse(result) {
     return {
         ...(result.suppressToast
             ? {}

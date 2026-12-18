@@ -63,6 +63,7 @@ export declare class ScanService {
     private attentionBatchesLoaded;
     private readonly ownerDigest;
     constructor(options: ScanServiceOptions);
+    flushOwnerDigest(): Promise<void>;
     private groupLabel;
     private loadFilterFailureCooldown;
     private flushFilterFailureCooldown;

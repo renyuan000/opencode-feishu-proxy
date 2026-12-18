@@ -1,7 +1,7 @@
 # 文件与多模态信息送入 LLM 的设计参考
 
 > Updated: 2026-12-18
-> Baseline: `0eaa053`
+> Baseline: `a3682d5`
 > Status: design
 > Note: 设计参考；门控已实现，页级/扫描件等仍待实现。
 

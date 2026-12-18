@@ -382,6 +382,9 @@ export class ContextService {
     const quote = record?.quote;
     if (!quote?.text) return [];
     const crossChat = Boolean(quote.chatId && quote.chatId !== message.chat.id);
+    if (crossChat && message.chat.kind !== "direct") {
+      return [`- 跨聊天引用（来源会话：${quote.chatId}；内容仅主人私聊可见，群聊中已省略）`];
+    }
     const source = crossChat ? `跨聊天引用（来源会话：${quote.chatId}）` : "引用";
     if (crossChat && quote.chatId && quote.messageId) {
       const sourceArchive = this.options.archiveFor?.(quote.chatId);
@@ -641,14 +644,23 @@ export class ContextService {
     const sourceMessages = sourceEntries.map(
       (item) => `${item.senderName ?? item.senderId}: ${truncateMiddle(item.text, 400)}`,
     );
+    const targetIsGroup = config.platforms.feishu.groups.some(
+      (group) => group.chatId === task.chatId,
+    );
     const crossChatQuotes = (archive?.find(task.chatId, task.messageIds ?? []) ?? [])
-      .flatMap((item) =>
-        item.quote?.text
-          ? [
-              `[跨聊天引用 ${item.quote.chatId ?? task.chatId}] ${item.quote.senderName ?? item.quote.senderId ?? "未知"}: ${truncateMiddle(item.quote.text, 400)}`,
-            ]
-          : [],
-      );
+      .flatMap((item) => {
+        const quote = item.quote;
+        if (!quote?.text) return [];
+        const fromOtherChat = Boolean(quote.chatId && quote.chatId !== task.chatId);
+        if (fromOtherChat && targetIsGroup) {
+          return [
+            `[跨聊天引用 ${quote.chatId}] 内容仅主人私聊可见，群任务中已省略`,
+          ];
+        }
+        return [
+          `[跨聊天引用 ${quote.chatId ?? task.chatId}] ${quote.senderName ?? quote.senderId ?? "未知"}: ${truncateMiddle(quote.text, 400)}`,
+        ];
+      });
     sourceMessages.unshift(...crossChatQuotes);
     const supplements = (task.supplements ?? []).map(
       (item) => `${item.senderName ?? item.senderId ?? "owner"}: ${truncateMiddle(item.text, 400)}`,

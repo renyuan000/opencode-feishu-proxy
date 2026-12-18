@@ -3035,6 +3035,7 @@ export class ProxyRuntime {
       void this.sweepTaskRetries();
       void this.sweepSessions();
       void this.sweepWorktrees();
+      void this.scanService.flushOwnerDigest();
       void this.sweepMessageRetention();
       void this.chatContext.flush();
       void this.memory.flush();

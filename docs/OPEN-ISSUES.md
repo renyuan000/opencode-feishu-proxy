@@ -1,7 +1,7 @@
 # Open Issues
 
 Updated: 2026-12-18
-Baseline: `665f9a3`
+Baseline: `a3682d5`
 Status: current (issues / gaps only)
 
 This file tracks known open issues and current gaps. **Historical issues already
@@ -343,7 +343,7 @@ Conclusions:
 - 所有卡片更新调用已统一走 `updateCardOrSend`（reply/runtime 均已接入）。
 - 自动回复通知卡生成中→完成同卡原地更新，撤回/接受/失败取消均更新同卡，更新失败降级新卡。
 - 代答审批卡支持卡片内表单直接编辑草稿；纯致谢/确认类 @我 跳过；已处理卡片带「关闭」。
-- 仍有少量有意保留的纯文本通知（安全告警/claim/报告正文/卡片失败兜底），未强制 CI 断言“业务通知必须用卡片”。
+- 仍有少量有意保留的纯文本通知（安全告警/claim/报告正文/卡片失败兜底），未强制 CI 断言“业务通知必须用卡片”；群摘要未送达通知已持久化重试。
 - 尚无 token 级流式卡片（当前只有阶段级）；若做 token 流式，还需 `interactionReplied` 点击保护与 PATCH 限流兜底。
 
 ### P1 / 上下文、文档、运维（仍未完成）
@@ -352,6 +352,6 @@ Conclusions:
 - 跨聊天来源元数据与 owner-only 隐私门控仍部分实现。
 - `budget.maxExecutionsPerDay` 已按自然日强制；token 预算新增 `budget.maxTokensPerDay`，已覆盖 filter/reply/analysis/review/execution/bot_analysis/dm_summary 记账并在超限时拒绝新调用；单轮 `maxTokensPerRun` 仍仅覆盖筛选。
 - 轮询截断已改为跨 tick 保留 nextCursor 连续分页，完成后才推进游标；单发送人消息上限不再丢消息；群摘要关注项全部持久化并显示前 20 条；权限/问题事件只处理已知 session；question 文本回复不再吞掉普通私聊，重复提交与自动拒绝失败已保护；watchdog 恢复卡死会话前跳过待处理交互会话；群自动回复透传取消信号。
-- worktree TTL 清理、日志轮转、Question 桥接、OpenCode watchdog 已实现；Mock 飞书集成、插件模式真实加载验证仍未完成（插件 smoke 步骤见 docs/OPS.md）。
+- worktree TTL 清理、日志轮转、Question 桥接、OpenCode watchdog、卡片回调快速响应、群摘要失败重试与关注项持久化、跨聊天引用隐私门控已实现；Mock 飞书集成、插件模式真实加载验证仍未完成（插件 smoke 步骤见 docs/OPS.md）。
 - `docs/INDEX.md` 已建，但历史快照（`BACKLOG`/`HANDOFF`/旧审计）仍需定期归档清理。
 - i18n 仍为外部化债务（见 `docs/I18N-BACKLOG.md`）。

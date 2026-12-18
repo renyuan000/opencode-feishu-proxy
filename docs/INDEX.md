@@ -1,7 +1,7 @@
 # 文档索引
 
 Updated: 2026-12-18
-Baseline: `0eaa053`
+Baseline: `a3682d5`
 Status: current
 
 本文是仓库文档总入口。文档分为 **Current / Design / History / Audit** 四类；实现状态以代码和测试为准。

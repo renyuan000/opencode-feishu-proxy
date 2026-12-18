@@ -20,3 +20,17 @@ export declare class FeishuEventSource {
     stop(): Promise<void>;
     handleAction(action: PlatformAction): Promise<PlatformActionResult>;
 }
+export declare const CARD_ACTION_FAST_ACK_MS = 1500;
+export interface CardActionAdapterLike {
+    recallMessage(chatId: string, messageId: string): Promise<void>;
+    updateMessage?(messageId: string, message: import("../../core/types.js").OutboundMessage): Promise<void>;
+}
+export declare function runCardActionWithFastAck(input: {
+    action: PlatformAction;
+    run: () => Promise<PlatformActionResult>;
+    adapter: CardActionAdapterLike;
+    logger: Logger;
+    timeoutMs?: number;
+    onError?: (error: unknown) => void;
+}): Promise<Record<string, unknown>>;
+export declare function toCardResponse(result: PlatformActionResult): Record<string, unknown>;

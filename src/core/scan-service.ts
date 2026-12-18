@@ -93,7 +93,14 @@ export class ScanService {
       groupLabel: (chatId, fallback) => this.groupLabel(chatId, fallback),
       resolveSenderLabel: (message) => this.resolveSenderLabel(message),
       rememberAttention: (message, classification) => this.rememberAttention(message, classification),
+      ...(options.stateDir ? { stateFile: `${options.stateDir}/owner-digest.json` } : {}),
     });
+  }
+
+  async flushOwnerDigest(): Promise<void> {
+    await this.ownerDigest.load();
+    await this.ownerDigest.flushRetries();
+    await this.ownerDigest.flushPersist();
   }
 
   private async groupLabel(chatId: string, fallback?: string): Promise<string> {

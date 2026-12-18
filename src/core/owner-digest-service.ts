@@ -1,6 +1,6 @@
 import type { PlatformAdapter } from "./ports.js";
 import type { Classification, IncomingMessage, NotificationView } from "./types.js";
-import { formatLocalTime, truncate } from "./util.js";
+import { formatLocalTime, readJsonFile, toErrorMessage, truncate, writeJsonAtomic } from "./util.js";
 
 export interface OwnerDigestServiceOptions {
   platform: PlatformAdapter;
@@ -11,21 +11,152 @@ export interface OwnerDigestServiceOptions {
   groupLabel(chatId: string, fallback?: string): Promise<string>;
   resolveSenderLabel(message: IncomingMessage): Promise<string>;
   rememberAttention(message: IncomingMessage, classification: Classification): Promise<string>;
+  stateFile?: string;
 }
+
+type RetryEntry =
+  | { kind: "view"; view: NotificationView; createdAt: number }
+  | { kind: "text"; text: string; createdAt: number };
+
+interface DigestStateFile {
+  version: 1;
+  uncertain: Record<string, { messages: IncomingMessage[]; items: Classification[] }>;
+  retries: RetryEntry[];
+}
+
+const MAX_RETRIES = 30;
+const MAX_UNCERTAIN_PER_CHAT = 50;
+const RETRY_TTL_MS = 24 * 3600_000;
 
 export class OwnerDigestService {
   private readonly pendingUncertain = new Map<
     string,
     { messages: IncomingMessage[]; items: Classification[] }
   >();
+  private retries: RetryEntry[] = [];
+  private loaded = false;
+  private persistChain: Promise<void> = Promise.resolve();
+  private flushingRetries = false;
 
   constructor(private readonly options: OwnerDigestServiceOptions) {}
+
+  async load(): Promise<void> {
+    if (this.loaded) return;
+    this.loaded = true;
+    const file = this.options.stateFile;
+    if (!file) return;
+    try {
+      const data = await readJsonFile<DigestStateFile>(file, {
+        version: 1,
+        uncertain: {},
+        retries: [],
+      });
+      const now = Date.now();
+      for (const [chatId, entry] of Object.entries(data.uncertain ?? {})) {
+        if (!entry || !Array.isArray(entry.messages) || !Array.isArray(entry.items)) continue;
+        const messages = entry.messages.slice(-MAX_UNCERTAIN_PER_CHAT);
+        if (messages.length === 0) continue;
+        this.pendingUncertain.set(chatId, { messages, items: entry.items });
+      }
+      this.retries = (data.retries ?? [])
+        .filter(
+          (entry): entry is RetryEntry =>
+            Boolean(entry) &&
+            typeof entry.createdAt === "number" &&
+            now - entry.createdAt <= RETRY_TTL_MS,
+        )
+        .slice(-MAX_RETRIES);
+    } catch {
+      // ignore load failure; fall back to empty state
+    }
+  }
+
+  private schedulePersist(): void {
+    const file = this.options.stateFile;
+    if (!file) return;
+    const snapshot: DigestStateFile = {
+      version: 1,
+      uncertain: Object.fromEntries(this.pendingUncertain),
+      retries: [...this.retries],
+    };
+    this.persistChain = this.persistChain
+      .catch(() => undefined)
+      .then(async () => {
+        await writeJsonAtomic(file, snapshot);
+      })
+      .catch(() => undefined);
+  }
+
+  async flushPersist(): Promise<void> {
+    await this.persistChain.catch(() => undefined);
+  }
+
+  private async deliver(view: NotificationView, text: string): Promise<boolean> {
+    try {
+      if (this.options.sendOwnerNotification) {
+        return await this.options.sendOwnerNotification(view);
+      }
+      return await this.options.sendToOwner(text);
+    } catch {
+      return false;
+    }
+  }
+
+  async flushRetries(): Promise<number> {
+    if (this.flushingRetries) return 0;
+    await this.load();
+    if (this.retries.length === 0) return 0;
+    this.flushingRetries = true;
+    try {
+      const now = Date.now();
+      const before = this.retries.length;
+      const remaining: RetryEntry[] = [];
+      let delivered = 0;
+      for (const entry of this.retries) {
+        if (now - entry.createdAt > RETRY_TTL_MS) continue;
+        const ok =
+          entry.kind === "view"
+            ? await this.deliver(entry.view, this.viewText(entry.view))
+            : await this.deliver(this.textView(entry.text), entry.text);
+        if (ok) delivered += 1;
+        else remaining.push(entry);
+      }
+      this.retries = remaining.slice(-MAX_RETRIES);
+      if (delivered > 0 || remaining.length !== before) this.schedulePersist();
+      return delivered;
+    } finally {
+      this.flushingRetries = false;
+    }
+  }
+
+  private textView(text: string): NotificationView {
+    return { title: "群消息分析", sections: [{ title: "内容", detail: text }] };
+  }
+
+  private viewText(view: NotificationView): string {
+    return [
+      view.title,
+      ...view.sections.map((section) => `${section.title}
+${section.detail ?? ""}`),
+      view.footer ?? "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
+
+  private enqueueRetry(entry: RetryEntry): void {
+    this.retries.push(entry);
+    while (this.retries.length > MAX_RETRIES) this.retries.shift();
+    this.schedulePersist();
+  }
 
   async send(
     messages: IncomingMessage[],
     items: Classification[],
     options: { force?: boolean } = {},
   ): Promise<void> {
+    await this.load();
+    await this.flushRetries().catch(() => 0);
     const firstMessage = messages[0];
     const chatId = firstMessage?.chat.id ?? "unknown";
     const pending = this.pendingUncertain.get(chatId);
@@ -62,6 +193,7 @@ export class OwnerDigestService {
           ? messages.slice(0, 5)
           : [];
       this.pendingUncertain.delete(chatId);
+      this.schedulePersist();
     } else if (attention.length > 0 || pending) {
       highlighted = [
         ...new Map(
@@ -72,11 +204,16 @@ export class OwnerDigestService {
         ).values(),
       ];
       this.pendingUncertain.delete(chatId);
+      this.schedulePersist();
     } else if (uncertain.length > 0) {
       this.pendingUncertain.set(chatId, {
-        messages: uncertain,
-        items: uncertain.map((message) => byId.get(message.messageId)!).filter(Boolean),
+        messages: uncertain.slice(-MAX_UNCERTAIN_PER_CHAT),
+        items: uncertain
+          .slice(-MAX_UNCERTAIN_PER_CHAT)
+          .map((message) => byId.get(message.messageId)!)
+          .filter(Boolean),
       });
+      this.schedulePersist();
       return;
     } else {
       return;
@@ -184,17 +321,21 @@ export class OwnerDigestService {
           }
         : {}),
     };
-    if (this.options.sendOwnerNotification) {
-      await this.options.sendOwnerNotification(view);
-    } else {
-      await this.options.sendToOwner(
-        [
-          `群消息分析（${group}）：${summary}`,
-          ...(first ? [`群聊：${this.chatLink(first.chat.id)}`] : []),
-          ...lines,
-        ].join("\n\n"),
+    const text = [
+      `群消息分析（${group}）：${summary}`,
+      ...(first ? [`群聊：${this.chatLink(first.chat.id)}`] : []),
+      ...lines,
+    ].join("\n\n");
+    const ok = await this.deliver(view, text);
+    if (!ok) {
+      this.enqueueRetry(
+        this.options.sendOwnerNotification
+          ? { kind: "view", view, createdAt: Date.now() }
+          : { kind: "text", text, createdAt: Date.now() },
       );
+      await this.flushPersist();
     }
+    this.schedulePersist();
   }
 
   private chatLink(chatId: string): string {

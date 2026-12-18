@@ -1,7 +1,7 @@
 # 上下文组装与画像设计
 
 > Updated: 2026-12-18
-> Baseline: `0eaa053`
+> Baseline: `a3682d5`
 > Status: design
 > Note: 分层框架、滚动摘要、文档选章、每日 token 预算已实现；事件单元/自动方向/精确定价等仍待实现。
 
