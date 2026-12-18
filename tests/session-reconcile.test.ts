@@ -191,3 +191,60 @@ test("worker prompt timeout aborts and resets the persistent session mapping", a
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("disabled subagents still track and clean up child sessions", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-sessions-disabled-"));
+  try {
+    const store = new SessionStore(join(dir, "sessions.json"), logger);
+    await store.load();
+    const created: string[] = [];
+    const deleted: string[] = [];
+    const links: Array<{ taskId: string; role: string; sessionId: string }> = [];
+    const bridge = {
+      createSession: async () => {
+        const id = `ses_${created.length + 1}`;
+        created.push(id);
+        return id;
+      },
+      deleteSession: async (sessionId: string) => {
+        deleted.push(sessionId);
+      },
+      archiveSession: async () => {},
+    } as unknown as OpenCodeBridge;
+    const manager = new SessionManager({
+      bridge,
+      sessions: store,
+      config: {
+        subagents: {
+          enabled: false,
+          maxChildrenPerTask: 3,
+          maxChildrenGlobal: 8,
+          archiveAfterDays: 7,
+          deleteAfterDays: 30,
+        },
+        opencode: { keepSessions: false },
+      } as never,
+      logger,
+      readOnlyPermission: [],
+      linkTaskSession: async (input: { taskId: string; role: string; sessionId: string }) => {
+        links.push(input);
+      },
+    });
+    const child = await manager.createChildSession({
+      platform: "feishu",
+      chatId: "chat",
+      directory: "/repo",
+      title: "t",
+      role: "execution",
+      taskId: "task_1",
+    });
+    child.release();
+    assert.equal(store.get("child:ses_1")?.taskId, "task_1");
+    assert.equal(links[0]?.sessionId, "ses_1");
+    await manager.finishSession("ses_1", "t", "/repo", "task_execution");
+    assert.deepEqual(deleted, ["ses_1"]);
+    assert.equal(store.get("child:ses_1"), undefined);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

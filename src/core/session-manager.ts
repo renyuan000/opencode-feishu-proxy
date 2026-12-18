@@ -964,6 +964,23 @@ export class SessionManager {
         ...(input.permission ? { permission: input.permission } : {}),
         ...(input.model ? { model: input.model } : {}),
       });
+      const key = `child:${sessionId}`;
+      this.options.sessions.set(key, sessionId, input.directory, {
+        kind: "child",
+        chatId: input.chatId,
+        ...(input.conversationId ? { conversationId: input.conversationId } : {}),
+        ...(input.taskId ? { taskId: input.taskId } : {}),
+        createdAt: Date.now(),
+      });
+      await this.options.sessions.flush();
+      if (input.taskId) {
+        await this.options.linkTaskSession?.({
+          chatId: input.chatId,
+          taskId: input.taskId,
+          role: input.role,
+          sessionId,
+        });
+      }
       return { sessionId, release: () => {} };
     }
     if (input.taskId) {
@@ -1168,5 +1185,12 @@ export class SessionManager {
       return;
     }
     await this.options.bridge.deleteSession(sessionId);
+    let removed = false;
+    for (const [key, record] of this.options.sessions.list()) {
+      if (record.sessionId !== sessionId) continue;
+      this.options.sessions.delete(key);
+      removed = true;
+    }
+    if (removed) await this.options.sessions.flush();
   }
 }
