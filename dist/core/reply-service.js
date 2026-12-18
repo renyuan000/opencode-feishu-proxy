@@ -773,7 +773,7 @@ export class ReplyService {
                     "这是一次合并决策+回复：请先判断是否需要回复；只输出严格 JSON，不要 Markdown 代码块，不要额外文字。",
                     '{"action":"answer|no_reply|need_decision|notify_owner","kind":"question|task|reminder|notification|chat|other","reply":"最终群回复，只有 answer 才填","reason":"为什么这样处理","summary":"一句话摘要","analysis":"need_decision 时给主人的简短分析","confidence":0.0}',
                     "confidence 是 0-1 的置信度，表示你对 reply 正确性的把握。",
-                    "只有简单、基础、高置信度的问题才用 action=answer；涉及代码实现、排查、报错日志、性能、深度分析时不要 answer，改用 need_decision 或 no_reply，避免浪费 token。",
+                    "用户明确 @机器人提问时，可以 action=answer 直接回答（包括只读查代码、报错排查、性能分析等技术问题）；只有当涉及修改代码/执行命令/承诺排期/需要主人决策时，才用 need_decision 或 notify_owner。",
                     "不需要回复时 action=no_reply，reply 必须为空，不要输出任何给群的解释。",
                     "需要主人决策或知会时 action=need_decision/notify_owner，reply 必须为空。",
                     "action=answer 时，reply 必须是可直接发群的最终答案；发送前自检：是否直接回答了原话、是否包含未核实的承诺、是否跑题。",
