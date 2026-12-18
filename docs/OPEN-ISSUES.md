@@ -1,7 +1,7 @@
 # Open Issues
 
 Updated: 2026-12-18
-Baseline: `d9f8b1e`
+Baseline: `f6b898d`
 Status: current (issues / gaps only)
 
 This file tracks known open issues and current gaps. **Historical issues already
@@ -324,6 +324,10 @@ Conclusions:
 - 模型异常卡带「忽略」；报错改私聊通知 owner 不刷群（`c216e59`/`e390830`）。
 - 群内自动参与：批量筛选复用 + 普通群问题浅答 + 自动代答/自动回复进度卡同卡更新 + 相互关联上下文合并（`6cfb06f`/`d47fef0`/`328bd94`）。
 - 同一任务一张卡：候选/进度/状态/审批卡共用并跨重启持久化；删除确认原卡视图持久化；告警冷却持久化（`dab12f7`/`3d28bed`/`cd28969`）。
+- 卡片生命周期加固：回复管理取消不再复活历史草稿；失效审批卡鉴权后关闭；自动回复卡持久化/串行更新/超时关闭；模型告警/切换同一张卡原地更新并在重启后回写结果；卡片 PATCH 错误分类与重试（`0a0e263`）。
+- Question 桥接（owner-only）与权限 SSE `properties` 兼容修复（`0a0e263`/`72e5935`）。
+- OpenCode watchdog：健康异常/恢复通知、pending 权限/问题周期对账、孤立 busy session 自动 abort/归档/重置（`f6b898d`）。
+- 每日执行预算、session 启动对账、安全 worktree TTL 清理、日志轮转（`0a0e263`）。
 
 ### P1 / 通知与卡片生命周期（大部分已做，剩收尾）
 
@@ -346,7 +350,7 @@ Conclusions:
 
 - 文档 map-reduce 摘要、无目录大文档选章、扫描件 OCR/视觉兜底未完成。
 - 跨聊天来源元数据与 owner-only 隐私门控仍部分实现。
-- token 硬预算、每日执行次数上限未强制。
-- worktree TTL 清理、日志轮转已实现；Mock 飞书集成、插件模式真实加载验证仍未完成（插件 smoke 步骤见 docs/OPS.md）。
+- `budget.maxExecutionsPerDay` 已按自然日强制；token 硬预算仅覆盖筛选单轮，analysis/reply/execution token 记账仍未强制。
+- worktree TTL 清理、日志轮转、Question 桥接、OpenCode watchdog 已实现；Mock 飞书集成、插件模式真实加载验证仍未完成（插件 smoke 步骤见 docs/OPS.md）。
 - `docs/INDEX.md` 已建，但历史快照（`BACKLOG`/`HANDOFF`/旧审计）仍需定期归档清理。
 - i18n 仍为外部化债务（见 `docs/I18N-BACKLOG.md`）。

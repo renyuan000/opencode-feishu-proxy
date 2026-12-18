@@ -1,7 +1,7 @@
 # 架构与会话
 
-> Updated: 2026-12-16
-> Baseline: `0e655a1`
+> Updated: 2026-12-18
+> Baseline: `f6b898d`
 > Status: current
 
 项目定位、会话模型、上下文/记忆、重启恢复、目录结构、安全边界和当前开发状态。
@@ -47,7 +47,7 @@
 - 不存在“所有群共用一个全局 LLM session”的设计。
 - worker 与滚动摘要存储不参与 7/30 清理；execution child 完成 7 天归档、30 天删除。
 - 关闭 `subagents.enabled` 可退回“每条消息独立 session”的旧行为。
-- 内置三个 agent 定义：`.opencode/agents/atme-analyst.md`、`atme-executor.md`、`atme-reviewer.md`。
+- 内置四个 agent 定义：`.opencode/agents/atme-analyst.md`、`atme-executor.md`、`atme-reviewer.md`、`atme-filter.md`；均使用 OpenCode 1.x `permission:` map 并 deny `question`，实际 session 权限还由插件创建时传入的 permission 兜底。
 
 ### 架构评审：会话与并发
 
@@ -207,29 +207,30 @@ docs/REQUIREMENTS.md    需求文档 v0.2
 - 卡片/通知：审批、代答、自动代答、候选、提醒、筛选、关注、摘要、权限、模型异常均已卡片化；同一任务候选/进度/状态/审批卡共用同一卡片并持久化，支持原地更新、失败降级、自动删卡；自动回复先发进度卡后同卡更新，可撤回/接受
 - 群内自动参与：批量筛选复用 + 普通群问题浅答 + 相互关联上下文合并（@我/@机器人 前后同发送人连续消息合并进同一任务，轮询主分类跳过已关联消息）
 - 交付：执行成功+评审通过后进入交付待确认，由 owner 二次确认推送分支/合并主干/打 tag/暂不处理
-- 恢复：启动补拉、失败筛选批次合并、未完成任务续作、旧卡操作兜底；执行中断不自动重放；分析按 session 活动状态超时（busy/retry 续期），超时收留晚到结果或干净 abort
-- 观测：被动模型健康统计 `model-health.json`；筛选模型链超时/熔断/降级；心跳、doctor/status --json、logs -f
+- 恢复：启动补拉、失败筛选批次合并、未完成任务续作、旧卡操作兜底；执行中断不自动重放；分析按 session 活动状态超时（busy/retry 续期），超时收留晚到结果或干净 abort；prompt 超时自动 abort 并重置持久 worker 会话映射；启动对账失效 session 映射
+- 交互桥接：权限请求与问题请求（单选/多选/多题/自定义输入）推送 owner 卡片，支持按钮/私聊文本回复；15 分钟未处理自动拒绝并通知；仅 owner 私聊允许 `question`，其余链路显式 deny
+- Watchdog：每 60 秒检查 OpenCode 健康、pending 权限/问题、持久 session 状态；服务异常/恢复主动通知；无在途 prompt 但 `busy/retry` 超过 60 秒或单次 prompt 超过 45 分钟硬上限的持久会话自动 abort+归档+重置并通知
+- 观测：被动模型健康统计 `model-health.json`；筛选模型链超时/熔断/降级；心跳、doctor/status --json、logs -f；`proxy.log` 20MB×5 轮转
 
 未完成 / 下一步：
 
 P0（必须先做）：
 
 - **真实 E2E 固定门禁**：已有只读 `e2e:smoke`（真实飞书+OpenCode）；"审批→执行→测试→diff"完整闭环尚未在真实环境固定回归。
-- **旧数据清理**：旧任务/旧 OpenCode session 自动清理迁移未接入；原始消息 retention 当前配置关闭。
+- **旧数据清理**：启动时可对账失效 session 映射并清理 child session；主/filter 长期空闲 session 仍靠手动脚本；旧任务数据迁移未接入；原始消息 retention 当前配置关闭。
 - **任务分析 late-result / 原 session 续跑增强**：已实现超时收留晚到结果 + 干净 abort；分析中补充触发重跑已复用原进度卡，进一步"只追加 session 消息不重跑"未做。
 - **重启恢复**：待审批卡片与进度/状态卡可恢复并原地更新；正在执行的会话不会自动续跑。
 
 P1：
 
 - 飞书 429 退避与重试抖动；发送限流已做，接收侧退避未做。
-- token 统计：筛选 LLM 已从 OpenCode `step-finish` 读取 input/output token，并累计到批次预算；预算仍在每批结束后检查，回复/分析/摘要 token 尚未计入；每日执行次数未强制。
+- token 统计：筛选 LLM 已从 OpenCode `step-finish` 读取 input/output token，并累计到批次预算；预算仍在每批结束后检查，回复/分析/摘要 token 尚未计入；`budget.maxExecutionsPerDay` 已按自然日持久化强制。
 - 附件/图片/文件解析：OCR、文本提取和任务间引用已接入；视觉深度解析、超大文件 map-reduce 仍按需。
 - 群内结果回写（默认关闭，未实现）。
-- 执行器 worktree 清理策略未接入定时任务。
+- 执行器 worktree TTL 清理已接入每分钟 sweep（默认 `policy.worktreeTtlDays=30`，仅清理 clean 且已合并的终态/归档任务 worktree）。
 - 多审批人、审批超时重新发起 UI。
 - 插件模式在真实 OpenCode 中的加载验证。
-- 集成测试（Mock 飞书服务）与 CI。
-- systemd/pm2 部署单元、日志轮转。
+- 集成测试（Mock 飞书服务）、完整 E2E 固定门禁；systemd 部署单元与日志轮转已提供（`deploy/systemd`），pm2 未提供。
 
 P2：
 

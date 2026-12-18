@@ -2,7 +2,7 @@
 
 > Updated: 2026-12-18
 > Baseline: `d9f8b1e`（工作区有未提交改动，审核时 opencode 正在修改）
-> Status: review request（只读审核结果，待 opencode 复核与处理）
+> Status: reviewed（原审核快照保留；opencode 复核与处理结论见文末补充）
 > Reviewer: Rocky（只读审核，未改动任何已有文件）
 > Scope: 当前仓库代码 + 文档 + 运行状态；对比 `opencode-feishu.git` 后的结论已收敛为下述清单。
 

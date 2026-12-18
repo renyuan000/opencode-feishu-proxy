@@ -1,7 +1,7 @@
 # 配置参考
 
-> Updated: 2026-12-16
-> Baseline: `0e655a1`
+> Updated: 2026-12-18
+> Baseline: `f6b898d`
 > Status: current
 
 包含安装向导、飞书权限、模型配置、关键并发/回复/卡片配置。
@@ -101,6 +101,8 @@ ATME_OPENCODE_URL=http://127.0.0.1:19876
 | `groups[].workspace`                   | 群工作空间：root/projects/docs；优先于 project |
 | `project.worktree`                     | 旧模式主项目代码目录；不填则自动解析      |
 | `repos[]`                              | 旧模式开发执行仓库白名单、测试/lint 命令  |
+| `budget.maxExecutionsPerDay`           | 每日执行次数上限，按自然日计数持久化；超限拒绝执行 |
+| `policy.worktreeTtlDays`               | worktree TTL 清理天数，默认 30；仅清理 clean 且已合并的终态/归档任务 worktree |
 | `context.storeMediaPlaceholders`       | 非 @ 的图片/文件等也存占位符，默认 true   |
 | `evidence.retentionDays`               | 群证据保留天数，默认 720                  |
 | `groupSession.summaryEveryMessages`    | 历史配置；旧群摘要已禁用，当前不再作为上下文来源 |

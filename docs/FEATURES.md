@@ -1,7 +1,7 @@
 # 功能清单
 
-> Updated: 2026-12-16
-> Baseline: `0e655a1`
+> Updated: 2026-12-18
+> Baseline: `f6b898d`
 > Status: current
 
 本文是完整能力索引；快速开始见 [QUICKSTART.md](QUICKSTART.md)。
