@@ -1221,14 +1221,17 @@ export declare const AppConfigSchema: z.ZodObject<{
             batchMs: z.ZodDefault<z.ZodNumber>;
             maxItems: z.ZodDefault<z.ZodNumber>;
             showConfidence: z.ZodDefault<z.ZodBoolean>;
+            progressMs: z.ZodOptional<z.ZodNumber>;
         }, "strip", z.ZodTypeAny, {
             batchMs: number;
             maxItems: number;
             showConfidence: boolean;
+            progressMs?: number | undefined;
         }, {
             batchMs?: number | undefined;
             maxItems?: number | undefined;
             showConfidence?: boolean | undefined;
+            progressMs?: number | undefined;
         }>>;
         acknowledgeLongTasks: z.ZodDefault<z.ZodBoolean>;
         ackDelayMs: z.ZodDefault<z.ZodNumber>;
@@ -1259,6 +1262,7 @@ export declare const AppConfigSchema: z.ZodObject<{
             batchMs: number;
             maxItems: number;
             showConfidence: boolean;
+            progressMs?: number | undefined;
         } | undefined;
         ackReaction?: string | undefined;
     }, {
@@ -1283,6 +1287,7 @@ export declare const AppConfigSchema: z.ZodObject<{
             batchMs?: number | undefined;
             maxItems?: number | undefined;
             showConfidence?: boolean | undefined;
+            progressMs?: number | undefined;
         } | undefined;
         acknowledgeLongTasks?: boolean | undefined;
         ackDelayMs?: number | undefined;
@@ -1703,6 +1708,7 @@ export declare const AppConfigSchema: z.ZodObject<{
             batchMs: number;
             maxItems: number;
             showConfidence: boolean;
+            progressMs?: number | undefined;
         } | undefined;
         ackReaction?: string | undefined;
     };
@@ -2101,6 +2107,7 @@ export declare const AppConfigSchema: z.ZodObject<{
             batchMs?: number | undefined;
             maxItems?: number | undefined;
             showConfidence?: boolean | undefined;
+            progressMs?: number | undefined;
         } | undefined;
         acknowledgeLongTasks?: boolean | undefined;
         ackDelayMs?: number | undefined;

@@ -34,6 +34,13 @@ export interface BotMentionFlowOptions {
         ok: boolean;
         messageId?: string;
     }>;
+    beginAutoReply?(input: {
+        message: IncomingMessage;
+    }): void | Promise<void>;
+    cancelAutoReply?(input: {
+        message: IncomingMessage;
+        reason?: string;
+    }): void | Promise<void>;
     notifyAutoReply?(input: {
         message: IncomingMessage;
         reply: string;

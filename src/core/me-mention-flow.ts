@@ -35,6 +35,16 @@ export interface MeMentionFlowOptions {
   markProcessed(message: IncomingMessage): Promise<void>;
   safeReply(message: IncomingMessage, text: string): Promise<boolean>;
   safeReplyResult?(message: IncomingMessage, text: string): Promise<{ ok: boolean; messageId?: string }>;
+  beginAutoReply?(input: {
+    task: TaskRecord;
+    message: IncomingMessage;
+    confidence?: number;
+  }): void | Promise<void>;
+  cancelAutoReply?(input: {
+    task: TaskRecord;
+    message: IncomingMessage;
+    reason?: string;
+  }): void | Promise<void>;
   notifyAutoReply?(input: {
     task: TaskRecord;
     message: IncomingMessage;
@@ -185,6 +195,16 @@ export class MeMentionFlow {
     });
     const forceAutoReply = hasAttachments;
     if (autoReply || fastReply || forceAutoReply) {
+      const startedAutoReply = depth !== "ack";
+      if (startedAutoReply) {
+        await this.options.beginAutoReply?.({
+          task,
+          message: enriched,
+          ...(classification?.confidence !== undefined
+            ? { confidence: classification.confidence }
+            : {}),
+        });
+      }
       try {
         const reply =
           depth === "ack"
@@ -247,6 +267,13 @@ export class MeMentionFlow {
         for (const followup of burst) await this.options.markProcessed(followup);
         return;
       } catch (error) {
+        if (startedAutoReply) {
+          await this.options.cancelAutoReply?.({
+            task,
+            message: enriched,
+            reason: "已转为审批",
+          });
+        }
         this.options.logger.error("auto reply failed; falling back to approval", {
           taskId: task.id,
           error: toErrorMessage(error),

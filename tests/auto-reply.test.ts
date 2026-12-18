@@ -174,3 +174,79 @@ test("auto reply notifier batches several replies into one card", async () => {
   assert.equal(recall?.action, "auto_reply_recall");
   notifier.dispose();
 });
+
+test("auto reply notifier shows progress then updates same card in place", async () => {
+  const sent: NotificationView[] = [];
+  const updates: Array<{ messageId: string; view: NotificationView }> = [];
+  const notifier = new AutoReplyNotifier({
+    logger: { info() {}, warn() {}, error() {}, child() { return this; } } as any,
+    policy: { batchMs: 5000, maxItems: 5, showConfidence: true, progressMs: 5 },
+    send: async (view) => {
+      sent.push(view);
+      return { ok: true, messageId: "card_progress" };
+    },
+    updateCard: async (messageId, view) => {
+      updates.push({ messageId, view });
+    },
+  });
+  notifier.begin({
+    key: "owner:task_1",
+    chatId: "chat",
+    chatLabel: "产品群",
+    senderLabel: "程燕",
+    sourceText: "这个字段什么意思？",
+    kind: "owner",
+    confidence: 0.86,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(sent.length, 1);
+  assert.match(sent[0]!.title, /机器人正在回复/);
+  assert.match(sent[0]!.sections[0]!.meta ?? "", /生成中/);
+  assert.equal(sent[0]!.sections[0]!.actions, undefined);
+
+  notifier.enqueue({
+    key: "owner:task_1",
+    replyId: "sent_1",
+    sentMessageId: "om_1",
+    chatId: "chat",
+    chatLabel: "产品群",
+    senderLabel: "程燕",
+    sourceText: "这个字段什么意思？",
+    replyText: "这是字段说明。",
+    kind: "owner",
+    confidence: 0.86,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(sent.length, 1);
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0]!.messageId, "card_progress");
+  assert.match(updates[0]!.view.title, /机器人已自动回复/);
+  assert.match(updates[0]!.view.sections[0]!.meta ?? "", /置信度 86%/);
+  assert.equal(updates[0]!.view.sections[0]!.actions?.[0]?.action, "auto_reply_recall");
+  notifier.dispose();
+});
+
+test("auto reply notifier drops a generating item when cancelled before progress shows", async () => {
+  const sent: NotificationView[] = [];
+  const notifier = new AutoReplyNotifier({
+    logger: { info() {}, warn() {}, error() {}, child() { return this; } } as any,
+    policy: { batchMs: 5000, maxItems: 5, showConfidence: true, progressMs: 30 },
+    send: async (view) => {
+      sent.push(view);
+      return { ok: true, messageId: "card_skip" };
+    },
+  });
+  notifier.begin({
+    key: "bot:m1",
+    chatId: "chat",
+    chatLabel: "产品群",
+    senderLabel: "程燕",
+    sourceText: "这个怎么改？",
+    kind: "bot",
+  });
+  notifier.cancel("bot:m1", "需要你判断");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(sent.length, 0);
+  assert.equal(notifier.find("bot:m1"), undefined);
+  notifier.dispose();
+});

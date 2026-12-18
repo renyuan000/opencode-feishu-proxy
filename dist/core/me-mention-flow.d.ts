@@ -25,6 +25,16 @@ export interface MeMentionFlowOptions {
         ok: boolean;
         messageId?: string;
     }>;
+    beginAutoReply?(input: {
+        task: TaskRecord;
+        message: IncomingMessage;
+        confidence?: number;
+    }): void | Promise<void>;
+    cancelAutoReply?(input: {
+        task: TaskRecord;
+        message: IncomingMessage;
+        reason?: string;
+    }): void | Promise<void>;
     notifyAutoReply?(input: {
         task: TaskRecord;
         message: IncomingMessage;

@@ -12,6 +12,7 @@ export interface AutoReplyNotifyPolicy {
     batchMs: number;
     maxItems: number;
     showConfidence: boolean;
+    progressMs?: number;
 }
 export declare const DEFAULT_AUTO_REPLY_NOTIFY: AutoReplyNotifyPolicy;
 export declare function groupAutoReplyPolicy(config: AppConfig): GroupAutoReplyPolicy;

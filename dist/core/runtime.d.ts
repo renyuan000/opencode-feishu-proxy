@@ -138,6 +138,7 @@ export declare class ProxyRuntime {
     private updateAnalysisProgress;
     private clearExecutionProgressCard;
     private updateExecutionProgress;
+    private beginAutoReplyNotice;
     private enqueueAutoReplyNotice;
     private handleAutoReplyRecall;
     private autoReplyToGroupQuestion;

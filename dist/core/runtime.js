@@ -1069,6 +1069,16 @@ export class ProxyRuntime {
             markProcessed: (message) => this.markProcessed(message),
             safeReply: (message, text) => this.safeReply(message, text),
             safeReplyResult: (message, text) => this.safeReplyResult(message, text),
+            beginAutoReply: (input) => this.beginAutoReplyNotice({
+                key: `owner:${input.task.id}`,
+                message: input.message,
+                kind: "owner",
+                taskId: input.task.id,
+                ...(input.confidence !== undefined ? { confidence: input.confidence } : {}),
+            }),
+            cancelAutoReply: (input) => {
+                this.autoReplyNotifier.cancel(`owner:${input.task.id}`, input.reason);
+            },
             notifyAutoReply: (input) => this.notifyAutoReply(input),
             sendToApprover: (text) => this.sendToApprover(text),
         });
@@ -1092,6 +1102,14 @@ export class ProxyRuntime {
             sendDecisionCard: (message, intent, mode, analysis) => this.sendMentionDecision(message, intent, mode, analysis),
             safeReply: (message, text) => this.safeReply(message, text),
             safeReplyResult: (message, text) => this.safeReplyResult(message, text),
+            beginAutoReply: (input) => this.beginAutoReplyNotice({
+                key: `bot:${input.message.messageId}`,
+                message: input.message,
+                kind: "bot",
+            }),
+            cancelAutoReply: (input) => {
+                this.autoReplyNotifier.cancel(`bot:${input.message.messageId}`, input.reason);
+            },
             notifyAutoReply: async (input) => {
                 const record = input.sentMessageId
                     ? this.sentReplies
@@ -1710,12 +1728,36 @@ export class ProxyRuntime {
             this.persistTaskCard(persisted ?? task, "execution_progress", card.messageId, view.title, task.title, isNewCard ? createdAt : undefined);
         }
     }
+    async beginAutoReplyNotice(input) {
+        const configuredName = this.config.platforms.feishu.groups.find((group) => group.chatId === input.message.chat.id)?.name;
+        const resolved = await this.chatLabel(input.message).catch(() => undefined);
+        const group = input.message.chat.name ?? configuredName ?? resolved ?? input.message.chat.id;
+        const senderLabel = input.message.sender.displayName ?? input.message.sender.id;
+        const sourceLink = input.message.messageLink ??
+            `https://applink.feishu.cn/client/chat/open?openChatId=${encodeURIComponent(input.message.chat.id)}`;
+        this.autoReplyNotifier.begin({
+            key: input.key,
+            ...(input.taskId ? { taskId: input.taskId } : {}),
+            chatId: input.message.chat.id,
+            chatLabel: group,
+            senderLabel,
+            sourceText: input.message.text,
+            kind: input.kind,
+            ...(input.confidence !== undefined ? { confidence: input.confidence } : {}),
+            sourceAt: input.message.createdAt,
+            sourceLink,
+        });
+    }
     enqueueAutoReplyNotice(input) {
         const configuredName = this.config.platforms.feishu.groups.find((group) => group.chatId === input.message.chat.id)?.name;
         const group = input.message.chat.name ?? configuredName ?? input.record.chatName ?? input.record.chatId;
         const sourceLink = input.message.messageLink ??
             `https://applink.feishu.cn/client/chat/open?openChatId=${encodeURIComponent(input.message.chat.id)}`;
+        const key = input.kind === "owner" && input.taskId
+            ? `owner:${input.taskId}`
+            : `${input.kind}:${input.message.messageId}`;
         this.autoReplyNotifier.enqueue({
+            key,
             replyId: input.record.id,
             sentMessageId: input.record.sentMessageId,
             ...(input.taskId ? { taskId: input.taskId } : {}),
@@ -1809,17 +1851,26 @@ export class ProxyRuntime {
         parentSignal?.addEventListener("abort", onAbort, { once: true });
         const timer = setTimeout(() => controller.abort(new Error("group auto reply timed out")), this.config.concurrency.replyTimeoutMs ?? 120_000);
         timer.unref?.();
+        const noticeKey = `auto:${message.messageId}`;
         try {
             const style = detectReplyStyle(message, this.replyOptions);
+            await this.beginAutoReplyNotice({
+                key: noticeKey,
+                message,
+                kind: "auto",
+                confidence: classification.confidence,
+            });
             const raw = await this.replyService.draft(message, style, controller.signal, "answer", false, { shallow: true });
             const reply = this.sanitize(raw);
             if (!reply || isUncertainAutoReply(reply)) {
+                this.autoReplyNotifier.cancel(noticeKey, "无可发送内容");
                 this.logger.info("group auto reply skipped by content check", {
                     messageId: message.messageId,
                 });
                 return false;
             }
             if (!isSafeAutoReply(reply)) {
+                this.autoReplyNotifier.cancel(noticeKey, "安全校验未通过");
                 this.logger.warn("group auto reply blocked by safety guard", {
                     messageId: message.messageId,
                 });
@@ -1832,8 +1883,10 @@ export class ProxyRuntime {
                 showConfidence: autoReplyNotifyPolicy(this.config).showConfidence,
             });
             const sent = await this.safeReplyResult(message, body);
-            if (!sent.ok)
+            if (!sent.ok) {
+                this.autoReplyNotifier.cancel(noticeKey, "发送失败");
                 return false;
+            }
             this.autoReplyCooldown.set(cooldownKey, Date.now());
             if (this.autoReplyCooldown.size > 500) {
                 const cutoff = Date.now() - 3600_000;
@@ -1868,6 +1921,7 @@ export class ProxyRuntime {
             return true;
         }
         catch (error) {
+            this.autoReplyNotifier.cancel(noticeKey, "生成失败");
             this.logger.warn("group auto reply failed", {
                 messageId: message.messageId,
                 error: toErrorMessage(error),

@@ -398,6 +398,7 @@ const ReplySchema = z.object({
       batchMs: z.number().int().min(0).max(300_000).default(15_000),
       maxItems: z.number().int().min(1).max(10).default(5),
       showConfidence: z.boolean().default(true),
+      progressMs: z.number().int().min(0).max(60_000).optional(),
     })
     .optional(),
   acknowledgeLongTasks: z.boolean().default(true),

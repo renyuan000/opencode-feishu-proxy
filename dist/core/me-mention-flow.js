@@ -135,6 +135,16 @@ export class MeMentionFlow {
         });
         const forceAutoReply = hasAttachments;
         if (autoReply || fastReply || forceAutoReply) {
+            const startedAutoReply = depth !== "ack";
+            if (startedAutoReply) {
+                await this.options.beginAutoReply?.({
+                    task,
+                    message: enriched,
+                    ...(classification?.confidence !== undefined
+                        ? { confidence: classification.confidence }
+                        : {}),
+                });
+            }
             try {
                 const reply = depth === "ack"
                     ? "收到"
@@ -200,6 +210,13 @@ export class MeMentionFlow {
                 return;
             }
             catch (error) {
+                if (startedAutoReply) {
+                    await this.options.cancelAutoReply?.({
+                        task,
+                        message: enriched,
+                        reason: "已转为审批",
+                    });
+                }
                 this.options.logger.error("auto reply failed; falling back to approval", {
                     taskId: task.id,
                     error: toErrorMessage(error),

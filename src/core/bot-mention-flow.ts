@@ -37,6 +37,13 @@ export interface BotMentionFlowOptions {
   ): Promise<boolean>;
   safeReply(message: IncomingMessage, text: string): Promise<boolean>;
   safeReplyResult?(message: IncomingMessage, text: string): Promise<{ ok: boolean; messageId?: string }>;
+  beginAutoReply?(input: {
+    message: IncomingMessage;
+  }): void | Promise<void>;
+  cancelAutoReply?(input: {
+    message: IncomingMessage;
+    reason?: string;
+  }): void | Promise<void>;
   notifyAutoReply?(input: {
     message: IncomingMessage;
     reply: string;
@@ -64,17 +71,25 @@ export class BotMentionFlow {
         message.messageId,
       );
     }
+    const wantsPrivate = /(私聊|只发我|不要发群|不要群里|私发我|分析给我)/.test(message.text);
+    const trackProgress = message.chat.kind === "group" && !wantsPrivate;
+    if (trackProgress) {
+      await this.options.beginAutoReply?.({ message });
+    }
     let decision;
     try {
       decision = await this.withTimeout(
         signal,
-        /(私聊|只发我|不要发群|不要群里|私发我|分析给我)/.test(message.text)
+        wantsPrivate
           ? 300_000
           : (this.options.config.concurrency.replyTimeoutMs ?? 120_000),
         "decision",
         (child) => this.options.replyService.respond(enriched, child),
       );
     } catch (error) {
+      if (trackProgress) {
+        await this.options.cancelAutoReply?.({ message, reason: "处理失败" });
+      }
       this.options.logger.error("bot decision failed", {
         messageId: message.messageId,
         error: toErrorMessage(error),
@@ -104,8 +119,10 @@ export class BotMentionFlow {
       reason: decision.reason,
     });
 
-    const wantsPrivate = /(私聊|只发我|不要发群|不要群里|私发我|分析给我)/.test(message.text);
     if (wantsPrivate) {
+      if (trackProgress) {
+        await this.options.cancelAutoReply?.({ message, reason: "已私聊分析" });
+      }
       const privateText = decision.analysis?.trim() || decision.reply?.trim();
       const text = privateText
         ? `分析结果：\n${this.sanitize(privateText)}`
@@ -122,6 +139,9 @@ export class BotMentionFlow {
     }
 
     if (decision.action === "no_reply") {
+      if (trackProgress) {
+        await this.options.cancelAutoReply?.({ message, reason: "无需回复" });
+      }
       this.options.logger.info("bot mention skipped by unified decision", {
         messageId: message.messageId,
         reason: decision.reason,
@@ -136,6 +156,12 @@ export class BotMentionFlow {
     }
 
     if (decision.action === "notify_owner" || decision.action === "need_decision") {
+      if (trackProgress) {
+        await this.options.cancelAutoReply?.({
+          message,
+          reason: decision.action === "notify_owner" ? "仅通知你" : "需要你判断",
+        });
+      }
       const mode = decision.action === "notify_owner" ? "notify" : "decision";
       const notified = this.options.sendDecisionCard
         ? await this.options.sendDecisionCard(message, intent, mode, decision.analysis)
@@ -163,6 +189,9 @@ export class BotMentionFlow {
 
     const reply = decision.reply?.trim();
     if (!reply) {
+      if (trackProgress) {
+        await this.options.cancelAutoReply?.({ message, reason: "未生成有效回复" });
+      }
       this.options.logger.warn("bot mention produced empty reply; notifying owner", {
         messageId: message.messageId,
         reason: decision.reason,
@@ -257,6 +286,9 @@ export class BotMentionFlow {
         details: { messageId: message.messageId, style: intent.style, reason: decision.reason },
       });
     } catch (error) {
+      if (trackProgress) {
+        await this.options.cancelAutoReply?.({ message, reason: "回复失败" });
+      }
       this.options.logger.error("bot mention reply failed", {
         messageId: message.messageId,
         error: toErrorMessage(error),

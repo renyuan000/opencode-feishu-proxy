@@ -11,6 +11,7 @@ export const DEFAULT_AUTO_REPLY_NOTIFY = {
     batchMs: 15_000,
     maxItems: 5,
     showConfidence: true,
+    progressMs: 1500,
 };
 export function groupAutoReplyPolicy(config) {
     return { ...DEFAULT_GROUP_AUTO_REPLY, ...(config.reply.groupAutoReply ?? {}) };
