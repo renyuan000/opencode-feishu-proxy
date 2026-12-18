@@ -434,6 +434,7 @@ export class ScanService {
         if (resource.data.length > 8 * 1024 * 1024) continue;
         const preview = await extractDocumentText(resource.data, resource.mime, file.name, {
           maxChars: Math.min(DOCUMENT_STORE_MAX_CHARS, 12_000),
+          ...(this.options.config.ocr ? { ocr: this.options.config.ocr } : {}),
         });
         if (!preview) continue;
         const messageId = file.messageId ?? message.messageId;
@@ -476,6 +477,7 @@ export class ScanService {
           decision === "read"
             ? await extractDocumentText(resource.data, resource.mime, file.name, {
                 maxChars: DOCUMENT_STORE_MAX_CHARS,
+                ...(this.options.config.ocr ? { ocr: this.options.config.ocr } : {}),
               })
             : preview;
         if (!text) continue;

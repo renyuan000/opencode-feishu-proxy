@@ -370,6 +370,7 @@ export class ScanService {
                     continue;
                 const preview = await extractDocumentText(resource.data, resource.mime, file.name, {
                     maxChars: Math.min(DOCUMENT_STORE_MAX_CHARS, 12_000),
+                    ...(this.options.config.ocr ? { ocr: this.options.config.ocr } : {}),
                 });
                 if (!preview)
                     continue;
@@ -410,6 +411,7 @@ export class ScanService {
                 const text = decision === "read"
                     ? await extractDocumentText(resource.data, resource.mime, file.name, {
                         maxChars: DOCUMENT_STORE_MAX_CHARS,
+                        ...(this.options.config.ocr ? { ocr: this.options.config.ocr } : {}),
                     })
                     : preview;
                 if (!text)

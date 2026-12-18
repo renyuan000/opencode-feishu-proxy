@@ -1,11 +1,68 @@
 import { execFile } from "node:child_process";
 import * as XLSX from "xlsx";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { recognizeImage } from "./ocr.js";
 const execFileAsync = promisify(execFile);
 export const DEFAULT_MAX_EXTRACT_CHARS = 20_000;
+const PDF_OCR_MIN_TEXT_CHARS = 80;
+const DEFAULT_MAX_OCR_PAGES = 5;
+function visibleChars(text) {
+    return (text ?? "").replace(/\s+/g, "").length;
+}
+function pageNumber(name) {
+    return Number(name.match(/(\d+)\.png$/i)?.[1] ?? Number.MAX_SAFE_INTEGER);
+}
+async function ocrPdfPages(file, dir, options, maxChars, timeoutMs) {
+    const maxPages = Math.max(1, Math.min(20, options.maxOcrPages ?? DEFAULT_MAX_OCR_PAGES));
+    const prefix = join(dir, "page");
+    try {
+        await execFileAsync("pdftoppm", ["-png", "-r", "150", "-f", "1", "-l", String(maxPages), file, prefix], { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 });
+    }
+    catch {
+        return undefined;
+    }
+    const rendered = (await readdir(dir))
+        .filter((name) => /^page-\d+\.png$/i.test(name))
+        .sort((a, b) => pageNumber(a) - pageNumber(b));
+    if (rendered.length === 0)
+        return undefined;
+    const ocrOptions = {
+        ...(options.ocr ?? {}),
+        timeoutMs: Math.min(options.ocr?.timeoutMs ?? timeoutMs, timeoutMs),
+    };
+    const parts = [];
+    const pages = [];
+    let used = 0;
+    for (const name of rendered) {
+        if (used >= maxChars)
+            break;
+        try {
+            const data = await readFile(join(dir, name));
+            const result = await recognizeImage(data, "image/png", ocrOptions);
+            const text = result?.text.trim();
+            if (!text)
+                continue;
+            const page = pageNumber(name);
+            const header = `[第 ${page} 页]\n`;
+            const remain = Math.max(0, maxChars - used - header.length);
+            if (remain <= 0)
+                break;
+            const value = text.length <= remain ? text : text.slice(0, Math.max(0, remain - 20));
+            parts.push(`${header}${value}`);
+            pages.push(page);
+            used += header.length + value.length;
+        }
+        catch {
+            // skip unreadable page and continue with the remaining pages
+        }
+    }
+    if (parts.length === 0)
+        return undefined;
+    return { text: parts.join("\n\n"), pages };
+}
 function extension(name, mime) {
     const fromName = name?.match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase();
     if (fromName)
@@ -119,7 +176,16 @@ export async function extractDocument(data, mime, name, options = {}) {
     try {
         await writeFile(file, data);
         if (ext === "pdf") {
-            return done(await run("pdftotext", [file, "-"], timeoutMs), "pdftotext");
+            const text = await run("pdftotext", [file, "-"], timeoutMs);
+            if (visibleChars(text) >= PDF_OCR_MIN_TEXT_CHARS) {
+                return done(text, "pdftotext");
+            }
+            const ocr = await ocrPdfPages(file, dir, options, maxChars, timeoutMs);
+            if (ocr && visibleChars(ocr.text) > visibleChars(text)) {
+                const result = done(ocr.text, "pdf-ocr");
+                return { ...result, pagesProcessed: ocr.pages };
+            }
+            return done(text, "pdftotext");
         }
         if (ext === "doc") {
             return done(await run("antiword", [file], timeoutMs), "antiword");

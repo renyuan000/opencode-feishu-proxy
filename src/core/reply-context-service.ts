@@ -413,7 +413,12 @@ export class ReplyContextService {
           "file",
         );
         if (resource.data.length > 8 * 1024 * 1024) continue;
-        const text = await extractDocumentText(resource.data, resource.mime, attachment.name);
+        const text = await extractDocumentText(
+          resource.data,
+          resource.mime,
+          attachment.name,
+          this.options.config.ocr ? { ocr: this.options.config.ocr } : undefined,
+        );
         if (text) loaded.push(`${attachment.name ? `${attachment.name}\n` : ""}${text.slice(0, 8_000)}`);
       } catch (error) {
         this.options.logger.warn("failed to load clustered file", {
@@ -541,6 +546,7 @@ export class ReplyContextService {
                 resource.data,
                 resource.mime,
                 attachment.name,
+                this.options.config.ocr ? { ocr: this.options.config.ocr } : undefined,
               );
               if (text) {
                 lines.push(
@@ -605,7 +611,12 @@ export class ReplyContextService {
       try {
         const resource = await platform.fetchResource(candidate.messageId, candidate.key, "file");
         if (resource.data.length > 8 * 1024 * 1024) continue;
-        const text = await extractDocumentText(resource.data, resource.mime, candidate.name);
+        const text = await extractDocumentText(
+          resource.data,
+          resource.mime,
+          candidate.name,
+          this.options.config.ocr ? { ocr: this.options.config.ocr } : undefined,
+        );
         if (text) {
           loaded.push(`${candidate.name ? `${candidate.name}\n` : ""}${text.slice(0, 8_000)}`);
         }
