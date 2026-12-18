@@ -2,7 +2,7 @@ import { detectReplyDepth, detectReplyStyle } from "./reply-style.js";
 import { toErrorMessage, truncate } from "./util.js";
 import { isFastReplyEligible } from "./fast-reply.js";
 import { checkDirectReplySafety } from "./direct-reply-guard.js";
-import { autoReplyNotifyPolicy, formatAutoReplyBody } from "./auto-reply.js";
+import { autoReplyNotifyPolicy, formatAutoReplyBody, isUncertainAutoReply, } from "./auto-reply.js";
 import { mergeBurst } from "./burst.js";
 const ASSISTANT_LABEL = "（助手代答）";
 export class MeMentionFlow {
@@ -125,6 +125,12 @@ export class MeMentionFlow {
                     ? "收到"
                     : await this.options.replyService.draft(enriched, style, signal, depth);
                 const safeText = this.sanitize(reply);
+                if (message.chat.kind === "group" && isUncertainAutoReply(safeText)) {
+                    this.options.logger.warn("auto reply uncertain; falling back to approval", {
+                        taskId: task.id,
+                    });
+                    throw new Error("direct reply uncertain; needs owner approval");
+                }
                 if (message.chat.kind === "group") {
                     const guard = checkDirectReplySafety(safeText);
                     if (!guard.ok) {

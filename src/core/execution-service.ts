@@ -1089,7 +1089,7 @@ export class ExecutionService {
   ): string {
     return [
       "你已获得用户批准，在群工作空间内执行以下任务。",
-      "只允许修改下面列出的工作树；不要 push，不要合并，不要 force push，不要删除仓库。",
+      "只允许修改下面列出的工作树；不要 push，不要合并，不要打 tag，不要 force push，不要删除仓库。",
       "不同代码项目是平级关系；先判断修改属于哪个项目，再在对应工作树内修改。",
       "完成后检查各项目 diff，并在结果中说明修改了哪些项目。",
       `当前执行目录：${directory}`,
@@ -1136,7 +1136,7 @@ export class ExecutionService {
   ): string {
     return [
       "你已获得用户批准，执行以下任务。",
-      "只允许在指定工作目录内修改；不要 push，不要合并，不要 force push，不要删除仓库。",
+      "只允许在指定工作目录内修改；不要 push，不要合并，不要打 tag，不要 force push，不要删除仓库。",
       "完成后运行测试与 lint（如已配置），并报告 diff 摘要。",
       workspaceProjects?.length ? `当前工作空间：${directory}` : `当前项目目录：${directory}`,
       ...(workspaceProjects?.length

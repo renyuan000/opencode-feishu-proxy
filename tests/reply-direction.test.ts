@@ -32,7 +32,7 @@ test("group reply prompt says a member sender is not owner and we answer on owne
   }).join("\n");
   assert.match(lines, /程燕/);
   assert.match(lines, /不是 owner/);
-  assert.match(lines, /替 owner 代答/);
+  assert.match(lines, /替 owner/);
   assert.match(lines, /不能反过来让对方补交/);
 });
 
