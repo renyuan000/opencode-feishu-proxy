@@ -61,11 +61,12 @@ export function resolveWorkspaceRoot(input) {
         const tmpRoot = join(input.stateDir, DEFAULT_FOLDER);
         return { root: tmpRoot, source: "default", platform, defaultRoot: tmpRoot };
     }
-    const existing = [
+    const candidates = [
         join(input.stateDir, DEFAULT_FOLDER),
         join(home, DEFAULT_FOLDER),
-        LEGACY_ROOT,
-    ].find((candidate) => exists(candidate));
+        ...(platform === "wsl" ? [LEGACY_ROOT] : []),
+    ];
+    const existing = candidates.find((candidate) => exists(candidate));
     if (existing) {
         return { root: existing, source: "existing", platform, defaultRoot: fallback };
     }

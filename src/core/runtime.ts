@@ -4877,6 +4877,12 @@ export class ProxyRuntime {
         const text = await this.ownerTaskAdmin.reanalyzeTasks("failed");
         result = { ok: true, toast: text, deleteMessage: true };
       }
+    } else if (action.action === "model_error_dismiss") {
+      if (!(await this.approvalService.isAuthorizedActor(action.actor))) {
+        result = { ok: false, toast: "无权操作" };
+      } else {
+        result = { ok: true, toast: "已忽略", deleteMessage: true };
+      }
     } else if (
       action.action === "deliver_push" ||
       action.action === "deliver_merge" ||
@@ -5963,23 +5969,32 @@ export class ProxyRuntime {
       const linkedTask = sessionRecord?.taskId
         ? await this.tasks.get(sessionRecord.taskId)
         : undefined;
-      const actions: NotificationAction[] = linkedTask && !linkedTask.archivedAt
-        ? [
-            {
-              label: "充值后重新分析",
-              action: "task_reanalyze",
-              taskId: linkedTask.id,
-              type: "primary",
-            },
-          ]
-        : [
-            {
-              label: "唤醒失败任务",
-              action: "model_retry_failed",
-              taskId: "__failed__",
-              type: "primary",
-            },
-          ];
+      const dismissAction: NotificationAction = {
+        label: "忽略",
+        action: "model_error_dismiss",
+        taskId: (linkedTask && !linkedTask.archivedAt ? linkedTask.id : undefined) ?? "__notice__",
+        type: "default",
+      };
+      const actions: NotificationAction[] =
+        linkedTask && !linkedTask.archivedAt
+          ? [
+              {
+                label: "充值后重新分析",
+                action: "task_reanalyze",
+                taskId: linkedTask.id,
+                type: "primary",
+              },
+              dismissAction,
+            ]
+          : [
+              {
+                label: "唤醒失败任务",
+                action: "model_retry_failed",
+                taskId: "__failed__",
+                type: "primary",
+              },
+              dismissAction,
+            ];
       await this.sendOwnerNotification({
         title: `模型服务异常 · ${info.title}`,
         headerMeta: { right: info.kind },

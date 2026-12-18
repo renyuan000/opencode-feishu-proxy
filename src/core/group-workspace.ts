@@ -54,15 +54,6 @@ export class GroupWorkspaceManager {
     this.logger = logger ?? createLogger({ scope: "group-workspace" });
   }
 
-  setRoot(root: string): void {
-    const next = root.trim();
-    if (next) this.root = next;
-  }
-
-  workspaceRoot(): string {
-    return this.root;
-  }
-
   async ensure(input: GroupWorkspaceInput): Promise<string | undefined> {
     const canonicalName = basename(input.stateGroupDir);
     const dirName = canonicalName || groupDirName(input.chatId, input.name);

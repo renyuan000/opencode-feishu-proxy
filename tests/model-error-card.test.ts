@@ -106,3 +106,67 @@ test("model billing card retry wakes failed tasks", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("model error card dismiss closes the card without waking tasks", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-model-card-"));
+  try {
+    const adapter = new Fake();
+    const runtime = new ProxyRuntime({ platform: adapter, bridge: new Bridge(), loaded: cfg(dir) });
+    await runtime.start();
+    const anyRuntime = runtime as any;
+    let woke = 0;
+    const originalRetry = anyRuntime.ownerTaskAdmin.reanalyzeTasks.bind(anyRuntime.ownerTaskAdmin);
+    anyRuntime.ownerTaskAdmin.reanalyzeTasks = async (...args: unknown[]) => {
+      woke += 1;
+      return originalRetry(...args);
+    };
+    const result = await anyRuntime.onAction({
+      platform: "feishu",
+      actionId: "model-dismiss-test",
+      taskId: "__notice__",
+      action: "model_error_dismiss",
+      chatId: "dm",
+      messageId: "model_card",
+      actor: { platform: "feishu", id: "me" },
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.deleteMessage, true);
+    assert.equal(woke, 0);
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("model error card includes a dismiss action next to the retry action", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-model-card-"));
+  try {
+    const adapter = new Fake();
+    const runtime = new ProxyRuntime({ platform: adapter, bridge: new Bridge(), loaded: cfg(dir) });
+    await runtime.start();
+    const anyRuntime = runtime as any;
+    let view: NotificationView | undefined;
+    anyRuntime.options.platform.send = async (_t: OutboundTarget, m: OutboundMessage) => {
+      adapter.sent.push(m);
+      return { messageId: "s1" };
+    };
+    anyRuntime.sendOwnerNotification = async (input: NotificationView) => {
+      view = input;
+      return true;
+    };
+    anyRuntime.notifyCriticalLlmError(new Error("OpenCode provider error: 没钱了，没钱了"), {
+      model: "big-model/deepseek-v4.1-flash-1017",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.ok(view);
+    assert.match(view.title, /模型服务异常/);
+    assert.deepEqual(
+      view.actions?.map((item) => item.action),
+      ["model_retry_failed", "model_error_dismiss"],
+    );
+    assert.equal(view.actions?.[1]?.label, "忽略");
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

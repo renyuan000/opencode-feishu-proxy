@@ -238,7 +238,7 @@ function fromEnv(existing: Partial<AppConfig>): Answers {
       existing.workspace?.root ??
       resolveWorkspaceRoot({
         stateDir: expandHome(existing.app?.stateDir ?? "~/.local/state/opencode-atme-proxy"),
-      }).defaultRoot,
+      }).root,
     llmSource: "separate",
   };
 }
@@ -362,7 +362,7 @@ async function ask(existing: Partial<AppConfig>): Promise<Answers> {
   const workspaceDefault = resolveWorkspaceRoot({
     configRoot: existing.workspace?.root,
     stateDir: expandHome(existing.app?.stateDir ?? "~/.local/state/opencode-atme-proxy"),
-  }).defaultRoot;
+  }).root;
   output.write(
     "\n关于群工作空间根目录：\n" +
       "  每群一个目录，代码项目放 <root>/<群名__短ID>/worktrees/<项目>，任务产物在 files/ docs/ analysis/ execution/。\n" +

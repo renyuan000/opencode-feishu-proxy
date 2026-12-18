@@ -187,7 +187,7 @@ function fromEnv(existing) {
             existing.workspace?.root ??
             resolveWorkspaceRoot({
                 stateDir: expandHome(existing.app?.stateDir ?? "~/.local/state/opencode-atme-proxy"),
-            }).defaultRoot,
+            }).root,
         llmSource: "separate",
     };
 }
@@ -272,7 +272,7 @@ async function ask(existing) {
     const workspaceDefault = resolveWorkspaceRoot({
         configRoot: existing.workspace?.root,
         stateDir: expandHome(existing.app?.stateDir ?? "~/.local/state/opencode-atme-proxy"),
-    }).defaultRoot;
+    }).root;
     output.write("\n关于群工作空间根目录：\n" +
         "  每群一个目录，代码项目放 <root>/<群名__短ID>/worktrees/<项目>，任务产物在 files/ docs/ analysis/ execution/。\n" +
         "  默认按当前系统标准目录：Linux/WSL2 用 $XDG_DATA_HOME/opencode-atme-proxy/atme-groups（通常是 ~/.local/share/...），macOS 用 ~/Library/Application Support/...。\n" +
