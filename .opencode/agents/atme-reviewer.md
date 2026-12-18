@@ -1,19 +1,12 @@
 ---
 description: 只读评审执行结果与 diff
 mode: subagent
-permissions:
-  - action: edit
-    resource: "*"
-    effect: deny
-  - action: shell
-    resource: "*"
-    effect: deny
-  - action: webfetch
-    resource: "*"
-    effect: deny
-  - action: websearch
-    resource: "*"
-    effect: deny
+permission:
+  edit: deny
+  bash: deny
+  webfetch: deny
+  websearch: deny
+  question: deny
 ---
 
 你是只读评审。不要修改文件，不要执行写操作。

@@ -194,3 +194,95 @@ test("question event stream renders asked and updates on external reply", async 
   assert.equal(ctx.questionBridge.pendingCount(), 0);
   ctx.questionBridge.stop();
 });
+
+test("question times out, auto-rejects, updates card and notifies owner", async () => {
+  const sent: NotificationView[] = [];
+  const updates: Array<{ messageId: string; view: NotificationView }> = [];
+  const rejects: string[] = [];
+  const notices: string[] = [];
+  const bridge = {
+    getClient: () => ({
+      question: {
+        list: async () => ({ data: [] }),
+        reply: async () => ({ data: true }),
+        reject: async (input: { requestID: string }) => {
+          rejects.push(input.requestID);
+          return { data: true };
+        },
+      },
+      event: {
+        subscribe: async () => ({
+          stream: (async function* () {})(),
+        }),
+      },
+    }),
+  } as unknown as OpenCodeBridge;
+  const questionBridge = new QuestionBridge({
+    bridge,
+    questionTimeoutMs: 20,
+    notifyOwner: async (text) => {
+      notices.push(text);
+      return true;
+    },
+    send: async (view) => {
+      sent.push(view);
+      return { ok: true, messageId: `card_${sent.length}` };
+    },
+    updateCard: async (messageId, view) => {
+      updates.push({ messageId, view });
+    },
+    logger,
+  });
+  await (questionBridge as any).handleAsked({ id: "q_timeout", questions: singleQuestion });
+  assert.equal(sent.length, 1);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.deepEqual(rejects, ["q_timeout"]);
+  assert.match(updates.at(-1)?.view.title ?? "", /问题已拒绝/);
+  assert.match(notices.join("\n"), /问题请求超时，已自动拒绝/);
+  assert.equal(questionBridge.pendingCount(), 0);
+  questionBridge.stop();
+});
+
+test("question reconcile recovers missed events and clears externally resolved questions", async () => {
+  const cards: NotificationView[] = [];
+  const updates: Array<{ messageId: string; view: NotificationView }> = [];
+  let pendingItems: any[] = [
+    { id: "q_missed", sessionID: "ses_9", questions: singleQuestion },
+  ];
+  const bridge = {
+    getClient: () => ({
+      question: {
+        list: async () => ({ data: pendingItems }),
+        reply: async () => ({ data: true }),
+        reject: async () => ({ data: true }),
+      },
+      event: {
+        subscribe: async () => ({
+          stream: (async function* () {})(),
+        }),
+      },
+    }),
+  } as unknown as OpenCodeBridge;
+  const questionBridge = new QuestionBridge({
+    bridge,
+    send: async (view) => {
+      cards.push(view);
+      return { ok: true, messageId: "card_q" };
+    },
+    updateCard: async (messageId, view) => {
+      updates.push({ messageId, view });
+    },
+    logger,
+  });
+  await questionBridge.reconcilePending();
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0]?.sections[0]?.meta, "单选");
+  assert.equal(questionBridge.pendingCount(), 1);
+  const state = (questionBridge as any).states.get("q_missed");
+  state.createdAt = Date.now() - 20_000;
+  pendingItems = [];
+  await questionBridge.reconcilePending();
+  assert.equal(questionBridge.pendingCount(), 0);
+  assert.match(updates.at(-1)?.view.title ?? "", /问题已回答/);
+  questionBridge.stop();
+});

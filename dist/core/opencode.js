@@ -60,10 +60,54 @@ async function sessionStatus(client, sessionId, directory) {
     }
     return "unknown";
 }
+class PromptTracker {
+    entries = new Map();
+    start(sessionId) {
+        const existing = this.entries.get(sessionId);
+        if (existing) {
+            existing.count += 1;
+            return;
+        }
+        this.entries.set(sessionId, { startedAt: Date.now(), count: 1 });
+    }
+    end(sessionId) {
+        const existing = this.entries.get(sessionId);
+        if (!existing)
+            return;
+        if (existing.count <= 1)
+            this.entries.delete(sessionId);
+        else
+            existing.count -= 1;
+    }
+    snapshot() {
+        return [...this.entries.entries()].map(([sessionId, entry]) => ({
+            sessionId,
+            startedAt: entry.startedAt,
+        }));
+    }
+}
+async function fetchSessionStatuses(client) {
+    try {
+        const result = await client.session.status(undefined);
+        if (result.error || !result.data)
+            return {};
+        const out = {};
+        for (const [id, value] of Object.entries(result.data)) {
+            const type = value?.type;
+            out[id] =
+                type === "busy" || type === "retry" || type === "idle" ? type : "unknown";
+        }
+        return out;
+    }
+    catch {
+        return {};
+    }
+}
 export class HttpOpenCodeBridge {
     options;
     logger;
     client;
+    promptTracker = new PromptTracker();
     constructor(options) {
         this.options = options;
         this.logger = options.logger ?? createLogger({ scope: "opencode" });
@@ -123,91 +167,103 @@ export class HttpOpenCodeBridge {
         return result.data.id;
     }
     async prompt(sessionId, input) {
-        const result = await this.client.session.prompt({
-            sessionID: sessionId,
-            directory: input.directory,
-            ...(input.agent ? { agent: input.agent } : {}),
-            ...(input.model
-                ? { model: { providerID: input.model.providerID, modelID: input.model.modelID } }
-                : {}),
-            ...(input.tools ? { tools: input.tools } : {}),
-            ...(input.system ? { system: input.system } : {}),
-            parts: [
-                { type: "text", text: input.text },
-                ...(input.attachments ?? []).map((attachment) => ({
-                    type: "file",
-                    mime: attachment.mime,
-                    url: attachment.url,
-                    ...(attachment.filename ? { filename: attachment.filename } : {}),
-                })),
-            ],
-        }, input.signal ? { signal: input.signal } : undefined);
-        if (result.error || !result.data) {
-            throw new Error(`prompt failed: ${formatError(result.error)}`);
+        this.promptTracker.start(sessionId);
+        try {
+            const result = await this.client.session.prompt({
+                sessionID: sessionId,
+                directory: input.directory,
+                ...(input.agent ? { agent: input.agent } : {}),
+                ...(input.model
+                    ? { model: { providerID: input.model.providerID, modelID: input.model.modelID } }
+                    : {}),
+                ...(input.tools ? { tools: input.tools } : {}),
+                ...(input.system ? { system: input.system } : {}),
+                parts: [
+                    { type: "text", text: input.text },
+                    ...(input.attachments ?? []).map((attachment) => ({
+                        type: "file",
+                        mime: attachment.mime,
+                        url: attachment.url,
+                        ...(attachment.filename ? { filename: attachment.filename } : {}),
+                    })),
+                ],
+            }, input.signal ? { signal: input.signal } : undefined);
+            if (result.error || !result.data) {
+                throw new Error(`prompt failed: ${formatError(result.error)}`);
+            }
+            const provider = providerError(result.data);
+            if (provider)
+                throw provider;
+            const parts = result.data.parts ?? [];
+            const text = parts
+                .filter((part) => part.type === "text")
+                .map((part) => part.text)
+                .join("\n")
+                .trim();
+            if (!text)
+                throw new Error("OpenCode returned no text");
+            return text;
         }
-        const provider = providerError(result.data);
-        if (provider)
-            throw provider;
-        const parts = result.data.parts ?? [];
-        const text = parts
-            .filter((part) => part.type === "text")
-            .map((part) => part.text)
-            .join("\n")
-            .trim();
-        if (!text)
-            throw new Error("OpenCode returned no text");
-        return text;
+        finally {
+            this.promptTracker.end(sessionId);
+        }
     }
     async promptWithUsage(sessionId, input) {
-        const result = await this.client.session.prompt({
-            sessionID: sessionId,
-            directory: input.directory,
-            ...(input.agent ? { agent: input.agent } : {}),
-            ...(input.model
-                ? { model: { providerID: input.model.providerID, modelID: input.model.modelID } }
-                : {}),
-            ...(input.tools ? { tools: input.tools } : {}),
-            ...(input.system ? { system: input.system } : {}),
-            parts: [
-                { type: "text", text: input.text },
-                ...(input.attachments ?? []).map((attachment) => ({
-                    type: "file",
-                    mime: attachment.mime,
-                    url: attachment.url,
-                    ...(attachment.filename ? { filename: attachment.filename } : {}),
-                })),
-            ],
-        }, input.signal ? { signal: input.signal } : undefined);
-        if (result.error || !result.data) {
-            throw new Error(`prompt failed: ${formatError(result.error)}`);
+        this.promptTracker.start(sessionId);
+        try {
+            const result = await this.client.session.prompt({
+                sessionID: sessionId,
+                directory: input.directory,
+                ...(input.agent ? { agent: input.agent } : {}),
+                ...(input.model
+                    ? { model: { providerID: input.model.providerID, modelID: input.model.modelID } }
+                    : {}),
+                ...(input.tools ? { tools: input.tools } : {}),
+                ...(input.system ? { system: input.system } : {}),
+                parts: [
+                    { type: "text", text: input.text },
+                    ...(input.attachments ?? []).map((attachment) => ({
+                        type: "file",
+                        mime: attachment.mime,
+                        url: attachment.url,
+                        ...(attachment.filename ? { filename: attachment.filename } : {}),
+                    })),
+                ],
+            }, input.signal ? { signal: input.signal } : undefined);
+            if (result.error || !result.data) {
+                throw new Error(`prompt failed: ${formatError(result.error)}`);
+            }
+            const provider = providerError(result.data);
+            if (provider)
+                throw provider;
+            const text = (result.data.parts ?? [])
+                .filter((part) => part.type === "text")
+                .map((part) => part.text)
+                .join("\n")
+                .trim();
+            if (!text)
+                throw new Error("OpenCode returned no text");
+            const usage = {
+                promptTokens: 0,
+                completionTokens: 0,
+                totalTokens: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+            };
+            for (const part of result.data.parts ?? []) {
+                if (part.type !== "step-finish")
+                    continue;
+                usage.promptTokens += part.tokens.input;
+                usage.completionTokens += part.tokens.output;
+                usage.totalTokens += part.tokens.total ?? part.tokens.input + part.tokens.output + part.tokens.reasoning;
+                usage.cacheRead = (usage.cacheRead ?? 0) + (part.tokens.cache?.read ?? 0);
+                usage.cacheWrite = (usage.cacheWrite ?? 0) + (part.tokens.cache?.write ?? 0);
+            }
+            return { text, usage };
         }
-        const provider = providerError(result.data);
-        if (provider)
-            throw provider;
-        const text = (result.data.parts ?? [])
-            .filter((part) => part.type === "text")
-            .map((part) => part.text)
-            .join("\n")
-            .trim();
-        if (!text)
-            throw new Error("OpenCode returned no text");
-        const usage = {
-            promptTokens: 0,
-            completionTokens: 0,
-            totalTokens: 0,
-            cacheRead: 0,
-            cacheWrite: 0,
-        };
-        for (const part of result.data.parts ?? []) {
-            if (part.type !== "step-finish")
-                continue;
-            usage.promptTokens += part.tokens.input;
-            usage.completionTokens += part.tokens.output;
-            usage.totalTokens += part.tokens.total ?? part.tokens.input + part.tokens.output + part.tokens.reasoning;
-            usage.cacheRead = (usage.cacheRead ?? 0) + (part.tokens.cache?.read ?? 0);
-            usage.cacheWrite = (usage.cacheWrite ?? 0) + (part.tokens.cache?.write ?? 0);
+        finally {
+            this.promptTracker.end(sessionId);
         }
-        return { text, usage };
     }
     async summarizeSession(sessionId, model, directory) {
         const result = await this.client.session.summarize({
@@ -281,6 +337,12 @@ export class HttpOpenCodeBridge {
             });
         }
     }
+    async sessionStatuses() {
+        return fetchSessionStatuses(this.client);
+    }
+    activePrompts() {
+        return this.promptTracker.snapshot();
+    }
     async abort(sessionId, directory) {
         const result = await this.client.session.abort({
             sessionID: sessionId,
@@ -324,6 +386,7 @@ export class HttpOpenCodeBridge {
 export class InjectedOpenCodeBridge {
     client;
     logger;
+    promptTracker = new PromptTracker();
     constructor(client, logger) {
         this.client = client;
         this.logger = logger ?? createLogger({ scope: "opencode" });
@@ -354,84 +417,96 @@ export class InjectedOpenCodeBridge {
         return result.data.id;
     }
     async prompt(sessionId, input) {
-        const result = await this.client.session.prompt({
-            sessionID: sessionId,
-            directory: input.directory,
-            ...(input.model
-                ? { model: { providerID: input.model.providerID, modelID: input.model.modelID } }
-                : {}),
-            parts: [
-                { type: "text", text: input.text },
-                ...(input.attachments ?? []).map((attachment) => ({
-                    type: "file",
-                    mime: attachment.mime,
-                    url: attachment.url,
-                    ...(attachment.filename ? { filename: attachment.filename } : {}),
-                })),
-            ],
-        }, input.signal ? { signal: input.signal } : undefined);
-        if (result.error || !result.data) {
-            throw new Error(`prompt failed: ${formatError(result.error)}`);
+        this.promptTracker.start(sessionId);
+        try {
+            const result = await this.client.session.prompt({
+                sessionID: sessionId,
+                directory: input.directory,
+                ...(input.model
+                    ? { model: { providerID: input.model.providerID, modelID: input.model.modelID } }
+                    : {}),
+                parts: [
+                    { type: "text", text: input.text },
+                    ...(input.attachments ?? []).map((attachment) => ({
+                        type: "file",
+                        mime: attachment.mime,
+                        url: attachment.url,
+                        ...(attachment.filename ? { filename: attachment.filename } : {}),
+                    })),
+                ],
+            }, input.signal ? { signal: input.signal } : undefined);
+            if (result.error || !result.data) {
+                throw new Error(`prompt failed: ${formatError(result.error)}`);
+            }
+            const provider = providerError(result.data);
+            if (provider)
+                throw provider;
+            const text = (result.data.parts ?? [])
+                .filter((part) => part.type === "text")
+                .map((part) => part.text)
+                .join("\n")
+                .trim();
+            if (!text)
+                throw new Error("OpenCode returned no text");
+            return text;
         }
-        const provider = providerError(result.data);
-        if (provider)
-            throw provider;
-        const text = (result.data.parts ?? [])
-            .filter((part) => part.type === "text")
-            .map((part) => part.text)
-            .join("\n")
-            .trim();
-        if (!text)
-            throw new Error("OpenCode returned no text");
-        return text;
+        finally {
+            this.promptTracker.end(sessionId);
+        }
     }
     async promptWithUsage(sessionId, input) {
-        const result = await this.client.session.prompt({
-            sessionID: sessionId,
-            directory: input.directory,
-            ...(input.model
-                ? { model: { providerID: input.model.providerID, modelID: input.model.modelID } }
-                : {}),
-            parts: [
-                { type: "text", text: input.text },
-                ...(input.attachments ?? []).map((attachment) => ({
-                    type: "file",
-                    mime: attachment.mime,
-                    url: attachment.url,
-                    ...(attachment.filename ? { filename: attachment.filename } : {}),
-                })),
-            ],
-        }, input.signal ? { signal: input.signal } : undefined);
-        if (result.error || !result.data) {
-            throw new Error(`prompt failed: ${formatError(result.error)}`);
+        this.promptTracker.start(sessionId);
+        try {
+            const result = await this.client.session.prompt({
+                sessionID: sessionId,
+                directory: input.directory,
+                ...(input.model
+                    ? { model: { providerID: input.model.providerID, modelID: input.model.modelID } }
+                    : {}),
+                parts: [
+                    { type: "text", text: input.text },
+                    ...(input.attachments ?? []).map((attachment) => ({
+                        type: "file",
+                        mime: attachment.mime,
+                        url: attachment.url,
+                        ...(attachment.filename ? { filename: attachment.filename } : {}),
+                    })),
+                ],
+            }, input.signal ? { signal: input.signal } : undefined);
+            if (result.error || !result.data) {
+                throw new Error(`prompt failed: ${formatError(result.error)}`);
+            }
+            const provider = providerError(result.data);
+            if (provider)
+                throw provider;
+            const text = (result.data.parts ?? [])
+                .filter((part) => part.type === "text")
+                .map((part) => part.text)
+                .join("\n")
+                .trim();
+            if (!text)
+                throw new Error("OpenCode returned no text");
+            const usage = {
+                promptTokens: 0,
+                completionTokens: 0,
+                totalTokens: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+            };
+            for (const part of result.data.parts ?? []) {
+                if (part.type !== "step-finish")
+                    continue;
+                usage.promptTokens += part.tokens.input;
+                usage.completionTokens += part.tokens.output;
+                usage.totalTokens += part.tokens.total ?? part.tokens.input + part.tokens.output + part.tokens.reasoning;
+                usage.cacheRead = (usage.cacheRead ?? 0) + (part.tokens.cache?.read ?? 0);
+                usage.cacheWrite = (usage.cacheWrite ?? 0) + (part.tokens.cache?.write ?? 0);
+            }
+            return { text, usage };
         }
-        const provider = providerError(result.data);
-        if (provider)
-            throw provider;
-        const text = (result.data.parts ?? [])
-            .filter((part) => part.type === "text")
-            .map((part) => part.text)
-            .join("\n")
-            .trim();
-        if (!text)
-            throw new Error("OpenCode returned no text");
-        const usage = {
-            promptTokens: 0,
-            completionTokens: 0,
-            totalTokens: 0,
-            cacheRead: 0,
-            cacheWrite: 0,
-        };
-        for (const part of result.data.parts ?? []) {
-            if (part.type !== "step-finish")
-                continue;
-            usage.promptTokens += part.tokens.input;
-            usage.completionTokens += part.tokens.output;
-            usage.totalTokens += part.tokens.total ?? part.tokens.input + part.tokens.output + part.tokens.reasoning;
-            usage.cacheRead = (usage.cacheRead ?? 0) + (part.tokens.cache?.read ?? 0);
-            usage.cacheWrite = (usage.cacheWrite ?? 0) + (part.tokens.cache?.write ?? 0);
+        finally {
+            this.promptTracker.end(sessionId);
         }
-        return { text, usage };
     }
     async updatePermission(sessionId, permission, directory) {
         const result = await this.client.session.update({
@@ -495,6 +570,12 @@ export class InjectedOpenCodeBridge {
                 error: toErrorMessage(error),
             });
         }
+    }
+    async sessionStatuses() {
+        return fetchSessionStatuses(this.client);
+    }
+    activePrompts() {
+        return this.promptTracker.snapshot();
     }
     async abort(sessionId, directory) {
         const result = await this.client.session.abort({

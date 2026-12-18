@@ -182,3 +182,42 @@ test("permission bridge reads SSE properties payload and v2 action/resources fie
   assert.equal(permissionBridge.pendingCount(), 0);
   permissionBridge.stop();
 });
+
+test("permission reconcile recovers missed request and prunes externally resolved one", async () => {
+  const cards: PermissionView[] = [];
+  let items: any[] = [
+    { id: "perm_missed", permission: "external_directory", patterns: ["/repo/*"], sessionID: "ses_1" },
+  ];
+  const bridge = {
+    getClient: () => ({
+      permission: {
+        list: async () => ({ data: items }),
+        reply: async () => ({ data: true }),
+      },
+      event: {
+        subscribe: async () => ({
+          stream: (async function* () {})(),
+        }),
+      },
+    }),
+  } as unknown as OpenCodeBridge;
+  const permissionBridge = new PermissionBridge({
+    bridge,
+    sendToOwner: async () => true,
+    sendPermissionCard: async (view) => {
+      cards.push(view);
+      return true;
+    },
+    logger: { info() {}, warn() {}, debug() {}, error() {}, child() { return this; } } as never,
+  });
+  await permissionBridge.reconcilePending();
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0]?.requestId, "perm_missed");
+  assert.equal(permissionBridge.pendingCount(), 1);
+  const request = (permissionBridge as any).pending.get("perm_missed");
+  request.createdAt = Date.now() - 20_000;
+  items = [];
+  await permissionBridge.reconcilePending();
+  assert.equal(permissionBridge.pendingCount(), 0);
+  permissionBridge.stop();
+});

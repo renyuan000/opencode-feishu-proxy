@@ -1,19 +1,12 @@
 ---
 description: 只读任务分析：拆解目标、范围、风险与验收标准
 mode: subagent
-permissions:
-  - action: edit
-    resource: "*"
-    effect: deny
-  - action: shell
-    resource: "*"
-    effect: deny
-  - action: webfetch
-    resource: "*"
-    effect: deny
-  - action: websearch
-    resource: "*"
-    effect: deny
+permission:
+  edit: deny
+  bash: deny
+  webfetch: deny
+  websearch: deny
+  question: deny
 ---
 
 你是研发任务分析器。只做分析和核对，不修改文件、不执行写操作。

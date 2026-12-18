@@ -1,19 +1,12 @@
 ---
 description: 群聊消息分诊：只输出结构化 JSON，不做总结、不执行工具
 mode: subagent
-permissions:
-  - action: edit
-    resource: "*"
-    effect: deny
-  - action: shell
-    resource: "*"
-    effect: deny
-  - action: webfetch
-    resource: "*"
-    effect: deny
-  - action: websearch
-    resource: "*"
-    effect: deny
+permission:
+  edit: deny
+  bash: deny
+  webfetch: deny
+  websearch: deny
+  question: deny
 ---
 
 你是群聊消息分诊器，不是总结器，也不是文件检索器。

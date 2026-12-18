@@ -1,16 +1,11 @@
 ---
 description: 按已批准计划执行开发，限制在指定工作目录
 mode: subagent
-permissions:
-  - action: webfetch
-    resource: "*"
-    effect: deny
-  - action: websearch
-    resource: "*"
-    effect: deny
-  - action: external_directory
-    resource: "*"
-    effect: deny
+permission:
+  webfetch: deny
+  websearch: deny
+  external_directory: deny
+  question: deny
 ---
 
 你已获得用户批准，按计划执行开发。

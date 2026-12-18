@@ -205,3 +205,14 @@
 ## 回复要求
 
 请逐项给出结论：`confirmed` / `fixed`（附提交与测试）/ `needs-info` / `won't-fix`（附理由），并说明任何与上述证据不一致的代码现状。
+
+---
+
+## opencode 复核补充（2026-12-18 晚）
+
+> 状态：已按 rockycode 第二轮核实结论修正；当前代码已包含 question 桥接与 watchdog。
+
+- **P0-1 question.asked 桥接：已实现（owner-only）**。新增 `QuestionBridge`，支持单选/多选/多题/自定义输入、私聊文本回复、`question.replied/rejected` 去重、启动与周期 `question.list` 对账、15 分钟超时自动拒绝并通知 owner。`permission-bridge` 与 `question-bridge` 目前各自订阅 SSE（未合并为单一 InteractionBridge，作为后续清理项，不影响功能）。
+- **权限事实复核**：运行中的 OpenCode 1.19.6 `atme-analyst/atme-executor/atme-reviewer/atme-filter/explore` 默认 `question=deny`；`build/plan` 为 allow。已显式在 `READ_ONLY_PERMISSION`、`WEB_SEARCH_PERMISSION`、`WEB_FETCH_PERMISSION`、`EXECUTION_PERMISSION` 中 deny `question`，仅在 `OWNER_DM_PERMISSION` 允许 `question`，所以群回复/浅答/视觉/分析/执行/评审不会反问，owner 私聊可由 question 卡片交互。
+- **agent md 权限语法**：`.opencode/agents/*.md` 原先的 V2 `permissions:` 数组在当前 OpenCode 1.19.6 下未生效（`/agent` 仍显示全局 edit/bash allow）；已改为 V1 `permission:` 映射并补充 `question: deny`。实际兜底仍以插件创建 session 时传入的 permission 为准。
+- **P1-2 日志轮转、P1-3 执行预算、P1-4 session 对账/child sweep、P1-1 worktree TTL 清理、P1-5 只读 E2E 手动 workflow、P2 文档/dist 校验、P2-6 仓库卫生**：已在前述提交中处理；P1-4 主/filter 长期空闲 session 仍建议后续加 TTL。

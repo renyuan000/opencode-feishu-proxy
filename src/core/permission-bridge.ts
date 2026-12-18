@@ -8,6 +8,8 @@ interface PermissionRequest {
   patterns: string[];
   sessionID: string;
   metadata?: Record<string, unknown>;
+  createdAt?: number;
+  source?: "legacy" | "v2";
 }
 
 export interface PermissionBridgeOptions {
@@ -130,50 +132,73 @@ export class PermissionBridge {
     }
     this.started = true;
     this.abort = new AbortController();
-    void this.syncPending();
+    void this.reconcilePending();
     void this.reconnect();
   }
 
-  private async syncPending(): Promise<void> {
+  async reconcilePending(): Promise<void> {
+    const client = this.options.bridge.getClient() as unknown as {
+      permission?: { list(input?: Record<string, unknown>): Promise<any> };
+      v2?: { permission?: { request?: { list?: (input?: Record<string, unknown>) => Promise<any> } } };
+    };
+    const collect = (result: any): any[] =>
+      Array.isArray(result?.data) ? result.data : Array.isArray(result) ? result : [];
+    const active = new Set<string>();
+    let legacyOk = false;
+    let v2Ok = false;
     try {
-      const client = this.options.bridge.getClient() as unknown as {
-        permission?: { list(input?: Record<string, unknown>): Promise<any> };
-      };
-      const collect = (result: any): any[] =>
-        Array.isArray(result?.data) ? result.data : Array.isArray(result) ? result : [];
       const legacy = await client.permission?.list().catch(() => undefined);
-      for (const item of collect(legacy)) {
-        await this.handleRequest({
-          type: "permission.asked",
-          data: {
-            id: item.id ?? item.requestID,
-            permission: item.permission ?? item.action,
-            patterns: item.patterns ?? item.resources,
-            sessionID: item.sessionID ?? item.sessionId,
-            metadata: item.metadata,
-          },
-        });
+      if (legacy && !legacy.error) {
+        legacyOk = true;
+        for (const item of collect(legacy)) {
+          const id = String(item?.id ?? item?.requestID ?? "");
+          if (id) active.add(id);
+          await this.handleRequest({
+            type: "permission.asked",
+            data: {
+              id: item.id ?? item.requestID,
+              permission: item.permission ?? item.action,
+              patterns: item.patterns ?? item.resources,
+              sessionID: item.sessionID ?? item.sessionId,
+              metadata: item.metadata,
+            },
+          });
+        }
       }
-      const v2Client = this.options.bridge.getClient() as unknown as {
-        v2?: { permission?: { request?: { list?: (input?: Record<string, unknown>) => Promise<any> } } };
-      };
-      const v2 = await v2Client.v2?.permission?.request?.list?.().catch(() => undefined);
-      for (const item of collect(v2)) {
-        await this.handleRequest({
-          type: "permission.v2.asked",
-          data: {
-            id: item.id ?? item.requestID,
-            action: item.action ?? item.permission,
-            resources: item.resources ?? item.patterns,
-            sessionID: item.sessionID ?? item.sessionId,
-            metadata: item.metadata,
-          },
-        });
+      const v2 = await client.v2?.permission?.request?.list?.().catch(() => undefined);
+      if (v2 && !v2.error) {
+        v2Ok = true;
+        for (const item of collect(v2)) {
+          const id = String(item?.id ?? item?.requestID ?? "");
+          if (id) active.add(id);
+          await this.handleRequest({
+            type: "permission.v2.asked",
+            data: {
+              id: item.id ?? item.requestID,
+              action: item.action ?? item.permission,
+              resources: item.resources ?? item.patterns,
+              sessionID: item.sessionID ?? item.sessionId,
+              metadata: item.metadata,
+            },
+          });
+        }
       }
     } catch (error) {
       this.options.logger.debug("permission pending sync failed", {
         error: error instanceof Error ? error.message : String(error),
       });
+      return;
+    }
+    if (!legacyOk && !v2Ok) return;
+    const now = Date.now();
+    for (const [id, request] of [...this.pending.entries()]) {
+      if (active.has(id)) continue;
+      if (request.source === "v2" && !v2Ok) continue;
+      if (request.source !== "v2" && !legacyOk) continue;
+      if (now - (request.createdAt ?? now) < 15_000) continue;
+      this.pending.delete(id);
+      this.clearTimer(id);
+      this.options.logger.info("permission request resolved externally", { requestID: id });
     }
   }
 
@@ -256,11 +281,13 @@ export class PermissionBridge {
       permission: String(data.permission ?? data.action ?? "unknown"),
       patterns,
       sessionID: String(data.sessionID ?? data.sessionId ?? ""),
+      source: event?.type === "permission.v2.asked" ? "v2" : "legacy",
       ...(data.metadata && typeof data.metadata === "object"
         ? { metadata: data.metadata as Record<string, unknown> }
         : {}),
     };
     if (!request.requestID || this.pending.has(request.requestID)) return;
+    request.createdAt = Date.now();
     this.pending.set(request.requestID, request);
     this.scheduleTimeout(request);
     this.options.logger.info("permission requested", {

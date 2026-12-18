@@ -125,6 +125,7 @@ export function parseQuestionText(text, questions) {
 export class QuestionBridge {
     options;
     states = new Map();
+    timers = new Map();
     abort;
     started = false;
     constructor(options) {
@@ -140,14 +141,64 @@ export class QuestionBridge {
         }
         this.started = true;
         this.abort = new AbortController();
-        void this.syncPending();
+        void this.reconcilePending();
         void this.reconnect();
     }
     stop() {
         this.abort?.abort();
         this.abort = undefined;
         this.started = false;
+        for (const timer of this.timers.values())
+            clearTimeout(timer);
+        this.timers.clear();
         this.states.clear();
+    }
+    scheduleTimeout(state) {
+        const ttl = this.options.questionTimeoutMs ?? 15 * 60_000;
+        if (!Number.isFinite(ttl) || ttl <= 0)
+            return;
+        this.clearTimer(state.requestId);
+        const timer = setTimeout(() => {
+            this.timers.delete(state.requestId);
+            void this.expireQuestion(state.requestId);
+        }, ttl);
+        timer.unref?.();
+        this.timers.set(state.requestId, timer);
+    }
+    clearTimer(requestId) {
+        const timer = this.timers.get(requestId);
+        if (!timer)
+            return;
+        clearTimeout(timer);
+        this.timers.delete(requestId);
+    }
+    async expireQuestion(requestId) {
+        const state = this.states.get(requestId);
+        if (!state || state.resolved)
+            return;
+        try {
+            await this.apiReject(state);
+        }
+        catch (error) {
+            this.options.logger.warn("question auto-reject failed", {
+                requestId,
+                error: toErrorMessage(error),
+            });
+        }
+        state.resolved = "rejected";
+        state.answers = [];
+        await this.refresh(state);
+        this.options.logger.warn("question timed out; auto-rejected", {
+            requestId,
+            sessionId: state.sessionId,
+            questions: state.questions.length,
+        });
+        await this.options.notifyOwner?.([
+            "OpenCode 问题请求超时，已自动拒绝以解除会话阻塞。",
+            `ID：${requestId}`,
+            `session：${state.sessionId ?? "unknown"}`,
+            `问题数：${state.questions.length}`,
+        ].join("\n"));
     }
     pendingCount() {
         return [...this.states.values()].filter((state) => !state.resolved).length;
@@ -219,6 +270,7 @@ export class QuestionBridge {
         }
         state.resolved = "rejected";
         state.answers = [];
+        this.clearTimer(state.requestId);
         await this.refresh(state);
         return { ok: true, message: "已拒绝问题" };
     }
@@ -253,6 +305,7 @@ export class QuestionBridge {
         state.resolved = "answered";
         state.answers = answers;
         state.selections = answers.map((items) => [...items]);
+        this.clearTimer(state.requestId);
         await this.refresh(state);
         return { ok: true, message: "已提交答案" };
     }
@@ -274,22 +327,46 @@ export class QuestionBridge {
             throw new Error(`拒绝问题失败：${JSON.stringify(result.error).slice(0, 300)}`);
         }
     }
-    async syncPending() {
+    async reconcilePending() {
+        const client = this.options.bridge.getClient();
+        if (!client.question?.list)
+            return;
+        let items = [];
         try {
-            const client = this.options.bridge.getClient();
-            const result = await client.question?.list?.();
-            const items = Array.isArray(result?.data) ? result.data : Array.isArray(result) ? result : [];
-            for (const item of items) {
-                await this.handleAsked({
-                    id: item?.id ?? item?.requestID,
-                    sessionID: item?.sessionID,
-                    questions: item?.questions,
-                });
-            }
+            const result = await client.question.list();
+            if (result?.error)
+                return;
+            items = Array.isArray(result?.data) ? result.data : Array.isArray(result) ? result : [];
         }
         catch (error) {
             this.options.logger.debug("question pending sync failed", {
                 error: toErrorMessage(error),
+            });
+            return;
+        }
+        const reconcileStartedAt = Date.now();
+        const active = new Set();
+        for (const item of items) {
+            const id = String(item?.id ?? item?.requestID ?? "");
+            if (id)
+                active.add(id);
+            await this.handleAsked({
+                id: item?.id ?? item?.requestID,
+                sessionID: item?.sessionID,
+                questions: item?.questions,
+            });
+        }
+        for (const state of this.states.values()) {
+            if (state.resolved || active.has(state.requestId))
+                continue;
+            if (reconcileStartedAt - state.createdAt < 15_000)
+                continue;
+            state.resolved = "answered";
+            state.answers = [];
+            this.clearTimer(state.requestId);
+            await this.refresh(state);
+            this.options.logger.info("question resolved externally", {
+                requestId: state.requestId,
             });
         }
     }
@@ -363,6 +440,7 @@ export class QuestionBridge {
             createdAt: Date.now(),
         };
         this.states.set(requestId, state);
+        this.scheduleTimeout(state);
         while (this.states.size > MAX_STATES) {
             const oldest = [...this.states.values()].sort((a, b) => a.createdAt - b.createdAt)[0];
             if (!oldest)
@@ -396,6 +474,7 @@ export class QuestionBridge {
         state.resolved = "answered";
         state.answers = answers;
         state.selections = state.questions.map((_, index) => answers[index] ?? []);
+        this.clearTimer(requestId);
         await this.refresh(state);
     }
     async handleRejected(requestId) {
@@ -404,6 +483,7 @@ export class QuestionBridge {
             return;
         state.resolved = "rejected";
         state.answers = [];
+        this.clearTimer(requestId);
         await this.refresh(state);
     }
     async refresh(state) {

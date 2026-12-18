@@ -1,7 +1,7 @@
 import type { AppConfig } from "./config.js";
 import type { Logger } from "./logger.js";
 import type { AssistantMessageResult, OpenCodeBridge, PromptAttachment } from "./opencode.js";
-import type { SessionStore } from "./session-store.js";
+import type { SessionRecord, SessionStore } from "./session-store.js";
 export interface SessionPermission {
     permission: string;
     pattern: string;
@@ -101,6 +101,11 @@ export declare class SessionManager {
     private resetWorkerSession;
     private abortOnPromptFailure;
     runWorker(input: WorkerInput, promptText: WorkerPrompt, signal?: AbortSignal, attachments?: PromptAttachment[]): Promise<string>;
+    recoverStuckSession(sessionId: string, reason: string): Promise<{
+        key: string;
+        record: SessionRecord;
+        archived: boolean;
+    } | undefined>;
     abortSession(sessionId: string, directory?: string): Promise<void>;
     readLastAssistantMessage(sessionId: string, directory?: string): Promise<AssistantMessageResult | undefined>;
     clearSessionMessages(sessionId: string, directory?: string, keepRecent?: number): Promise<void>;

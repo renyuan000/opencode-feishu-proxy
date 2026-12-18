@@ -173,6 +173,7 @@ const READ_ONLY_PERMISSION: Array<{
   { permission: "webfetch", pattern: "*", action: "deny" },
   { permission: "websearch", pattern: "*", action: "deny" },
   { permission: "external_directory", pattern: "*", action: "deny" },
+  { permission: "question", pattern: "*", action: "deny" },
 ];
 
 const WEB_SEARCH_PERMISSION: typeof READ_ONLY_PERMISSION = [
@@ -181,6 +182,7 @@ const WEB_SEARCH_PERMISSION: typeof READ_ONLY_PERMISSION = [
   { permission: "webfetch", pattern: "*", action: "deny" },
   { permission: "websearch", pattern: "*", action: "allow" },
   { permission: "external_directory", pattern: "*", action: "deny" },
+  { permission: "question", pattern: "*", action: "deny" },
 ];
 
 const WEB_FETCH_PERMISSION: typeof READ_ONLY_PERMISSION = [
@@ -189,6 +191,7 @@ const WEB_FETCH_PERMISSION: typeof READ_ONLY_PERMISSION = [
   { permission: "webfetch", pattern: "*", action: "allow" },
   { permission: "websearch", pattern: "*", action: "allow" },
   { permission: "external_directory", pattern: "*", action: "deny" },
+  { permission: "question", pattern: "*", action: "deny" },
 ];
 
 const EXECUTION_PERMISSION: typeof READ_ONLY_PERMISSION = [
@@ -196,6 +199,7 @@ const EXECUTION_PERMISSION: typeof READ_ONLY_PERMISSION = [
   { permission: "webfetch", pattern: "*", action: "deny" },
   { permission: "websearch", pattern: "*", action: "deny" },
   { permission: "external_directory", pattern: "*", action: "deny" },
+  { permission: "question", pattern: "*", action: "deny" },
   ...dangerousBashRules(),
 ];
 
@@ -205,6 +209,7 @@ const OWNER_DM_PERMISSION: typeof READ_ONLY_PERMISSION = [
   { permission: "webfetch", pattern: "*", action: "allow" },
   { permission: "websearch", pattern: "*", action: "allow" },
   { permission: "external_directory", pattern: "*", action: "ask" },
+  { permission: "question", pattern: "*", action: "allow" },
   ...dangerousBashRules(),
 ];
 
@@ -326,6 +331,12 @@ export class ProxyRuntime {
   private readonly modelHealth: ModelHealthStore;
   private readonly modelHealthNotifiedAt = new Map<string, number>();
   private readonly modelFailureTimes = new Map<string, number[]>();
+  private readonly opencodeStuckSince = new Map<string, number>();
+  private readonly opencodeRecoveryAlertedAt = new Map<string, number>();
+  private opencodeHealthDownSince?: number;
+  private opencodeHealthAlertedAt = 0;
+  private opencodeHealthRecoveredAt = 0;
+  private watchdogInFlight = false;
   private modelAlertCardMessageId?: string;
   private pendingModelSwitch?: PendingModelSwitchNotice;
   private modelSwitchChain: Promise<unknown> = Promise.resolve();
@@ -1218,6 +1229,7 @@ export class ProxyRuntime {
     });
     this.questionBridge = new QuestionBridge({
       bridge: this.options.bridge,
+      notifyOwner: (text) => this.sendToOwner(text),
       send: (view) => this.sendOwnerNotificationResult(view),
       updateCard: async (messageId, view) => {
         const rendered = this.options.platform.renderNotification?.(view);
@@ -2870,6 +2882,7 @@ export class ProxyRuntime {
 
   private sweepTimer?: NodeJS.Timeout;
   private heartbeatTimer?: NodeJS.Timeout;
+  private watchdogTimer?: NodeJS.Timeout;
   private lastTaskArchiveSweep = 0;
   private profileTimer?: NodeJS.Timeout;
   private groupSyncTimer?: NodeJS.Timeout;
@@ -3021,6 +3034,11 @@ export class ProxyRuntime {
     this.heartbeatTimer = heartbeatTimer;
     void this.permissionBridge.start();
     void this.questionBridge.start();
+    void this.sweepOpenCodeWatchdog();
+    this.watchdogTimer = setInterval(() => {
+      void this.sweepOpenCodeWatchdog();
+    }, 60_000);
+    this.watchdogTimer.unref?.();
     if (this.config.recovery.onStartup) {
       setImmediate(() => {
         void this.recoverOnStartup().catch((error) => {
@@ -3287,6 +3305,8 @@ export class ProxyRuntime {
     });
     this.permissionBridge.stop();
     this.questionBridge.stop();
+    if (this.watchdogTimer) clearInterval(this.watchdogTimer);
+    this.watchdogTimer = undefined;
     if (this.sweepTimer) clearInterval(this.sweepTimer);
     this.sweepTimer = undefined;
     if (this.profileTimer) clearInterval(this.profileTimer);
@@ -3857,6 +3877,171 @@ export class ProxyRuntime {
           error: toErrorMessage(error),
         });
       });
+    }
+  }
+
+  private async sweepOpenCodeWatchdog(): Promise<void> {
+    if (this.watchdogInFlight) return;
+    this.watchdogInFlight = true;
+    try {
+      const now = Date.now();
+      const health = this.options.bridge.healthCheck
+        ? await this.options.bridge
+            .healthCheck()
+            .catch((error) => ({ ok: false, detail: toErrorMessage(error) }))
+        : undefined;
+      if (health) {
+        if (!health.ok) {
+          if (!this.opencodeHealthDownSince) this.opencodeHealthDownSince = now;
+          const downFor = now - this.opencodeHealthDownSince;
+          if (downFor >= 60_000 && now - this.opencodeHealthAlertedAt >= 15 * 60_000) {
+            this.opencodeHealthAlertedAt = now;
+            this.logger.warn("opencode health degraded", {
+              downFor,
+              detail: health.detail,
+            });
+            await this.sendOwnerNotification({
+              title: "OpenCode 服务异常",
+              headerMeta: { right: "health" },
+              sections: [
+                {
+                  title: "健康检查连续失败",
+                  detail: [
+                    `已连续异常 ${Math.round(downFor / 1000)} 秒`,
+                    `详情：${health.detail ?? "unknown"}`,
+                    "运行中的会话可能无法回复；watchdog 会继续检查并自动重置卡住的会话。",
+                  ].join("\n"),
+                },
+              ],
+              footer: "恢复后会再次提醒；15 分钟内最多提醒一次。",
+              actions: [
+                { label: "关闭", action: "card_dismiss", taskId: "__notice__", type: "default" },
+              ],
+            }).catch(() => undefined);
+          }
+        } else if (this.opencodeHealthDownSince) {
+          const downFor = now - this.opencodeHealthDownSince;
+          this.opencodeHealthDownSince = undefined;
+          if (
+            this.opencodeHealthAlertedAt > 0 &&
+            this.opencodeHealthRecoveredAt < this.opencodeHealthAlertedAt
+          ) {
+            this.opencodeHealthRecoveredAt = now;
+            this.logger.info("opencode health recovered", {
+              downFor,
+              detail: health.detail,
+            });
+            await this.sendOwnerNotification({
+              title: "OpenCode 服务已恢复",
+              headerMeta: { right: "ok" },
+              sections: [
+                {
+                  title: "健康检查恢复",
+                  detail: [
+                    `异常持续 ${Math.round(downFor / 1000)} 秒`,
+                    `详情：${health.detail ?? "ok"}`,
+                  ].join("\n"),
+                },
+              ],
+              footer: `恢复时间：${formatLocalTime(now)}`,
+              actions: [
+                { label: "关闭", action: "card_dismiss", taskId: "__notice__", type: "default" },
+              ],
+            }).catch(() => undefined);
+          }
+        }
+      }
+      await this.permissionBridge.reconcilePending().catch((error) => {
+        this.logger.debug("permission pending reconcile failed", {
+          error: toErrorMessage(error),
+        });
+      });
+      await this.questionBridge.reconcilePending().catch((error) => {
+        this.logger.debug("question pending reconcile failed", {
+          error: toErrorMessage(error),
+        });
+      });
+      const statuses = await this.options.bridge
+        .sessionStatuses?.()
+        .catch(() => undefined);
+      if (!statuses) return;
+      const active = new Map(
+        (this.options.bridge.activePrompts?.() ?? []).map((item) => [
+          item.sessionId,
+          item.startedAt,
+        ]),
+      );
+      const maxPromptMs = 45 * 60_000;
+      const graceMs = 60_000;
+      for (const [key, record] of this.sessions.list()) {
+        const status = statuses[record.sessionId];
+        if (!status || status === "idle" || status === "unknown") {
+          this.opencodeStuckSince.delete(record.sessionId);
+          continue;
+        }
+        const activeStartedAt = active.get(record.sessionId);
+        if (activeStartedAt && now - activeStartedAt < maxPromptMs) {
+          this.opencodeStuckSince.delete(record.sessionId);
+          continue;
+        }
+        const firstSeen = this.opencodeStuckSince.get(record.sessionId) ?? now;
+        this.opencodeStuckSince.set(record.sessionId, firstSeen);
+        if (now - firstSeen < graceMs) continue;
+        this.opencodeStuckSince.delete(record.sessionId);
+        const reason = activeStartedAt
+          ? `prompt_over_hard_limit:${status}`
+          : `orphaned:${status}`;
+        const recovered = await this.sessionManager
+          .recoverStuckSession(record.sessionId, reason)
+          .catch((error) => {
+            this.logger.warn("stuck session recovery failed", {
+              sessionId: record.sessionId,
+              error: toErrorMessage(error),
+            });
+            return undefined;
+          });
+        if (!recovered) continue;
+        await this.audit
+          .append({
+            actor: { system: true },
+            action: "opencode_session_recovered",
+            ...(record.taskId ? { taskId: record.taskId } : {}),
+            details: {
+              sessionId: record.sessionId,
+              key: recovered.key,
+              kind: record.kind,
+              ...(record.chatId ? { chatId: record.chatId } : {}),
+              status,
+              reason,
+              archived: recovered.archived,
+            },
+          })
+          .catch(() => undefined);
+        const lastAlert = this.opencodeRecoveryAlertedAt.get(record.sessionId) ?? 0;
+        if (now - lastAlert < 10 * 60_000) continue;
+        this.opencodeRecoveryAlertedAt.set(record.sessionId, now);
+        await this.sendOwnerNotification({
+          title: "OpenCode 会话卡住，已自动恢复",
+          headerMeta: { right: status },
+          sections: [
+            {
+              title: `${record.kind} · ${key}`,
+              detail: [
+                `会话：${record.sessionId}`,
+                `原因：${activeStartedAt ? "单次请求超过硬上限" : "无进行中请求但会话仍为忙/重试"}`,
+                `状态：${status}`,
+                `处理：已中止并重置会话映射${recovered.archived ? "（旧会话已归档）" : ""}，下一条消息会使用新会话。`,
+              ].join("\n"),
+            },
+          ],
+          footer: `时间：${formatLocalTime(now)}`,
+          actions: [
+            { label: "关闭", action: "card_dismiss", taskId: "__notice__", type: "default" },
+          ],
+        }).catch(() => undefined);
+      }
+    } finally {
+      this.watchdogInFlight = false;
     }
   }
 

@@ -8,6 +8,8 @@ export interface QuestionBridgeOptions {
         messageId?: string;
     }>;
     updateCard?(messageId: string, view: NotificationView): Promise<void>;
+    notifyOwner?(text: string): Promise<boolean>;
+    questionTimeoutMs?: number;
     logger: Logger;
 }
 export interface QuestionActionResult {
@@ -18,11 +20,15 @@ export declare function parseQuestionText(text: string, questions: QuestionItemV
 export declare class QuestionBridge {
     private readonly options;
     private readonly states;
+    private readonly timers;
     private abort?;
     private started;
     constructor(options: QuestionBridgeOptions);
     start(): Promise<void>;
     stop(): void;
+    private scheduleTimeout;
+    private clearTimer;
+    private expireQuestion;
     pendingCount(): number;
     view(requestId: string): QuestionView | undefined;
     selectOption(requestId: string, choice: string): Promise<QuestionActionResult>;
@@ -35,7 +41,7 @@ export declare class QuestionBridge {
     private submitAnswers;
     private apiReply;
     private apiReject;
-    private syncPending;
+    reconcilePending(): Promise<void>;
     private reconnect;
     private consume;
     private handleEvent;

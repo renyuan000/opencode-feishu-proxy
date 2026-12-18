@@ -22,7 +22,7 @@ export declare class PermissionBridge {
     private expireRequest;
     private resolveRequest;
     start(): Promise<void>;
-    private syncPending;
+    reconcilePending(): Promise<void>;
     private reconnect;
     private consume;
     pendingCount(): number;

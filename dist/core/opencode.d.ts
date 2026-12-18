@@ -87,11 +87,17 @@ export interface OpenCodeBridge {
     abort?(sessionId: string, directory?: string): Promise<void>;
     readLastAssistantMessage?(sessionId: string, directory?: string): Promise<AssistantMessageResult>;
     sessionStatus?(sessionId: string, directory?: string): Promise<"idle" | "busy" | "retry" | "unknown">;
+    sessionStatuses?(): Promise<Record<string, "idle" | "busy" | "retry" | "unknown">>;
+    activePrompts?(): Array<{
+        sessionId: string;
+        startedAt: number;
+    }>;
 }
 export declare class HttpOpenCodeBridge implements OpenCodeBridge {
     private readonly options;
     private readonly logger;
     private readonly client;
+    private readonly promptTracker;
     constructor(options: {
         baseUrl: string;
         password?: string;
@@ -127,6 +133,11 @@ export declare class HttpOpenCodeBridge implements OpenCodeBridge {
     archiveSession(sessionId: string, directory?: string): Promise<void>;
     listChildren(sessionId: string, directory?: string): Promise<SessionInfo[]>;
     deleteSession(sessionId: string): Promise<void>;
+    sessionStatuses(): Promise<Record<string, "idle" | "busy" | "retry" | "unknown">>;
+    activePrompts(): Array<{
+        sessionId: string;
+        startedAt: number;
+    }>;
     abort(sessionId: string, directory?: string): Promise<void>;
     readLastAssistantMessage(sessionId: string, directory?: string): Promise<AssistantMessageResult>;
     sessionStatus(sessionId: string, directory?: string): Promise<"idle" | "busy" | "retry" | "unknown">;
@@ -135,6 +146,7 @@ export declare class HttpOpenCodeBridge implements OpenCodeBridge {
 export declare class InjectedOpenCodeBridge implements OpenCodeBridge {
     private readonly client;
     private readonly logger;
+    private readonly promptTracker;
     constructor(client: OpencodeClient, logger?: Logger);
     getInfo(): {
         baseUrl: string;
@@ -162,6 +174,11 @@ export declare class InjectedOpenCodeBridge implements OpenCodeBridge {
     archiveSession(sessionId: string, directory?: string): Promise<void>;
     listChildren(sessionId: string, directory?: string): Promise<SessionInfo[]>;
     deleteSession(sessionId: string): Promise<void>;
+    sessionStatuses(): Promise<Record<string, "idle" | "busy" | "retry" | "unknown">>;
+    activePrompts(): Array<{
+        sessionId: string;
+        startedAt: number;
+    }>;
     abort(sessionId: string, directory?: string): Promise<void>;
     readLastAssistantMessage(sessionId: string, directory?: string): Promise<AssistantMessageResult>;
     sessionStatus(sessionId: string, directory?: string): Promise<"idle" | "busy" | "retry" | "unknown">;

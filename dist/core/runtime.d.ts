@@ -21,6 +21,12 @@ export declare class ProxyRuntime {
     private readonly modelHealth;
     private readonly modelHealthNotifiedAt;
     private readonly modelFailureTimes;
+    private readonly opencodeStuckSince;
+    private readonly opencodeRecoveryAlertedAt;
+    private opencodeHealthDownSince?;
+    private opencodeHealthAlertedAt;
+    private opencodeHealthRecoveredAt;
+    private watchdogInFlight;
     private modelAlertCardMessageId?;
     private pendingModelSwitch?;
     private modelSwitchChain;
@@ -171,6 +177,7 @@ export declare class ProxyRuntime {
     private drainBackground;
     private sweepTimer?;
     private heartbeatTimer?;
+    private watchdogTimer?;
     private lastTaskArchiveSweep;
     private profileTimer?;
     private groupSyncTimer?;
@@ -206,6 +213,7 @@ export declare class ProxyRuntime {
     private normalizeGroupQuery;
     private matchGroups;
     private sweepTaskRetries;
+    private sweepOpenCodeWatchdog;
     private sweepWorktrees;
     private sweepTaskRuns;
     private sweepMessageRetention;

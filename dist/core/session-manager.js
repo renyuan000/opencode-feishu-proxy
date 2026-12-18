@@ -627,6 +627,49 @@ export class SessionManager {
                 this.workerLocks.delete(key);
         }
     }
+    async recoverStuckSession(sessionId, reason) {
+        const entry = this.options.sessions
+            .list()
+            .find(([, record]) => record.sessionId === sessionId);
+        if (!entry)
+            return undefined;
+        const [key, record] = entry;
+        try {
+            await this.abortSession(sessionId, record.directory);
+        }
+        catch (error) {
+            this.options.logger.warn("stuck session abort failed", {
+                sessionId,
+                reason,
+                error: toErrorMessage(error),
+            });
+        }
+        this.options.sessions.delete(key);
+        await this.options.sessions.flush();
+        let archived = false;
+        if (this.options.bridge.archiveSession) {
+            try {
+                await this.options.bridge.archiveSession(sessionId, record.directory);
+                archived = true;
+            }
+            catch (error) {
+                this.options.logger.warn("stuck session archive failed", {
+                    sessionId,
+                    reason,
+                    error: toErrorMessage(error),
+                });
+            }
+        }
+        this.options.logger.warn("stuck session recovered", {
+            key,
+            sessionId,
+            reason,
+            kind: record.kind,
+            chatId: record.chatId,
+            archived,
+        });
+        return { key, record, archived };
+    }
     async abortSession(sessionId, directory) {
         if (this.options.bridge.abort) {
             await this.options.bridge.abort(sessionId, directory);
