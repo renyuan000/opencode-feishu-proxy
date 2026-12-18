@@ -40,8 +40,10 @@ fixed should not remain as current blockers.** Current behavior reference:
     summarizer/file-search sessions are not reused
 - Still needed:
   - observe real poll latency and provider cache usage after the prompt override
-  - clean up legacy one-off `atme:filter:<timestamp>` sessions
   - avoid concurrent free-provider calls with member/summary jobs
+- Legacy one-off `atme:filter:<timestamp>` sessions are now cleaned in the
+  session sweep (every 6h, skipping stored/active/busy/recent/archived and
+  other-prefix sessions: older than `deleteAfterDays` deleted, otherwise archived).
 
 ### Candidate card actions
 

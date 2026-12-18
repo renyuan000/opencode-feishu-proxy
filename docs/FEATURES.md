@@ -86,7 +86,7 @@ python3 -m venv ~/.local/share/atme-ocr-venv
 - **相关上下文合并**：同一发送人在 @我/@机器人 前后连续、中间无人打断的消息（默认 300 秒/8 条）合并进同一任务；任务分析中追加为补充并原地更新卡片，不再新建重复候选任务；轮询主分类跳过这些已关联消息，只作参考。
 - **代答审批卡直接编辑**：卡片内输入框可修改草稿并「保存草稿」；纯确认/致谢类 @我 消息跳过不建任务；已处理卡片带「关闭」按钮。
 - **代答审批卡状态**：草稿为空时禁用「代答」；批准后原卡标题变为“已经代答”，提供「撤销」「完成」；忽略会原卡消失；卡片对应任务已不存在或计划哈希已过期时，点击任意操作会关闭/退出旧卡片（不再卡在“计划已变更”或“任务不存在”且无法消失）；未授权人员点击不会关闭或修改卡片。
-- **执行预算与清理**：`budget.maxExecutionsPerDay` 超限时拒绝执行并标记失败；`budget.maxTokensPerDay` 统计各链路 token 并在超限后拒绝新调用、私聊告警一次；工作区 worktree 在任务终态/归档超过 `policy.worktreeTtlDays` 后仅清理 clean 且已合并的分支（dirty/未合并/待交付保留）；启动时对账 OpenCode session 映射并清理失效项，长期空闲 filter/coordinator/group/worker session 自动归档并回收（复用时刷新活跃时间，busy/retry 跳过）。
+- **执行预算与清理**：`budget.maxExecutionsPerDay` 超限时拒绝执行并标记失败；`budget.maxTokensPerDay` 统计各链路 token 并在超限后拒绝新调用、私聊告警一次；工作区 worktree 在任务终态/归档超过 `policy.worktreeTtlDays` 后仅清理 clean 且已合并的分支（dirty/未合并/待交付保留）；启动时对账 OpenCode session 映射并清理失效项，长期空闲 filter/coordinator/group/worker session 自动归档并回收（复用时刷新活跃时间，busy/retry 跳过）；历史遗留的一次性 `filter:<timestamp>` session 每 6 小时清理一次（跳过登记/活跃/busy/近期/已归档项，超 `deleteAfterDays` 删除否则归档）。
 - **在线文档按问题选章**：超长在线文档按问题关键词选择相关章节并保留目录；owner 私聊直接读取文档，不再触发群职责确认通知。
 - **执行进度卡取消**：执行阶段进度卡提供「取消任务」按钮，复用 `task_cancel`；取消后中止关联 session、停止后续测试/评审/交付步骤，终态保持为取消而不是失败。
 - **卡片更新重试**：`updateCardOrSend` 对限流/5xx/网络错误退避重试（默认 3 次），仍失败时保留旧卡不重复发新卡；仅卡片失效/不可恢复错误才降级发送新卡。

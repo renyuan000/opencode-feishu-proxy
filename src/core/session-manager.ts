@@ -92,6 +92,7 @@ export class SessionManager {
   private readonly promptCounts = new Map<string, number>();
   private readonly childSlots: Semaphore;
   private readonly visionSlots: Semaphore;
+  private lastLegacyFilterSweepAt = 0;
 
   constructor(private readonly options: SessionManagerOptions) {
     this.childSlots = new Semaphore(options.config.subagents.maxChildrenGlobal);
@@ -1107,8 +1108,87 @@ export class SessionManager {
     return removed;
   }
 
+  private async sweepLegacyFilterSessions(now: number): Promise<number> {
+    if (now - this.lastLegacyFilterSweepAt < 6 * 3600_000) return 0;
+    this.lastLegacyFilterSweepAt = now;
+    const client = this.options.bridge.getClient?.() as unknown as
+      | {
+          experimental?: {
+            session?: {
+              list?: (input?: Record<string, unknown>) => Promise<{
+                data?: unknown;
+                error?: unknown;
+              }>;
+            };
+          };
+        }
+      | undefined;
+    const list = client?.experimental?.session?.list;
+    if (typeof list !== "function") return 0;
+    const prefix = this.options.config.opencode?.sessionTitlePrefix ?? "atme";
+    const search = `${prefix}:filter:`;
+    let result: { data?: unknown; error?: unknown } | undefined;
+    try {
+      result = await list({ search, limit: 200 });
+    } catch (error) {
+      this.options.logger.warn("legacy filter session list failed", {
+        error: toErrorMessage(error),
+      });
+      return 0;
+    }
+    if (result?.error || !Array.isArray(result?.data)) return 0;
+    const stored = new Set(
+      this.options.sessions.list().map(([, record]) => record.sessionId),
+    );
+    const active = new Set(
+      (this.options.bridge.activePrompts?.() ?? []).map((item) => item.sessionId),
+    );
+    const statuses: Record<string, "idle" | "busy" | "retry" | "unknown"> =
+      this.options.bridge.sessionStatuses
+        ? await this.options.bridge.sessionStatuses().catch(() => ({}))
+        : {};
+    const deleteMs = (this.options.config.subagents?.deleteAfterDays ?? 30) * 86_400_000;
+    let archived = 0;
+    let deleted = 0;
+    for (const raw of result.data as Array<{
+      id?: unknown;
+      title?: unknown;
+      directory?: unknown;
+      time?: { created?: number; updated?: number; archived?: number };
+    }>) {
+      if (typeof raw?.id !== "string" || typeof raw?.title !== "string") continue;
+      if (!raw.title.startsWith(search) || !/:\d{10,}$/.test(raw.title)) continue;
+      if (raw.time?.archived) continue;
+      if (stored.has(raw.id) || active.has(raw.id)) continue;
+      const status = statuses[raw.id];
+      if (status === "busy" || status === "retry") continue;
+      const updatedAt = raw.time?.updated ?? raw.time?.created ?? 0;
+      if (!updatedAt || now - updatedAt < 3600_000) continue;
+      const directory = typeof raw.directory === "string" ? raw.directory : undefined;
+      try {
+        if (now - updatedAt >= deleteMs) {
+          await this.options.bridge.deleteSession(raw.id);
+          deleted++;
+        } else if (this.options.bridge.archiveSession) {
+          await this.options.bridge.archiveSession(raw.id, directory);
+          archived++;
+        }
+      } catch (error) {
+        this.options.logger.warn("legacy filter session cleanup failed", {
+          sessionId: raw.id,
+          error: toErrorMessage(error),
+        });
+      }
+    }
+    if (archived > 0 || deleted > 0) {
+      this.options.logger.info("legacy filter sessions cleaned", { archived, deleted });
+    }
+    return archived + deleted;
+  }
+
   async sweepSessions(): Promise<void> {
     const now = Date.now();
+    await this.sweepLegacyFilterSessions(now);
     const archiveMs = this.options.config.subagents.archiveAfterDays * 86_400_000;
     const deleteMs = this.options.config.subagents.deleteAfterDays * 86_400_000;
     for (const [key, record] of this.options.sessions.list()) {

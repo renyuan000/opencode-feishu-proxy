@@ -89,6 +89,7 @@ export declare class SessionManager {
     private readonly promptCounts;
     private readonly childSlots;
     private readonly visionSlots;
+    private lastLegacyFilterSweepAt;
     constructor(options: SessionManagerOptions);
     prompt(sessionId: string, input: SessionPromptInput, meta?: {
         role: string;
@@ -129,6 +130,7 @@ export declare class SessionManager {
     }>;
     archiveTaskChildren(taskId: string): Promise<void>;
     reconcileSessions(): Promise<number>;
+    private sweepLegacyFilterSessions;
     sweepSessions(): Promise<void>;
     finishSession(sessionId: string, title: string, directory: string, purpose: string): Promise<void>;
 }

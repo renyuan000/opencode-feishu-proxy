@@ -314,3 +314,62 @@ test("session store touch refreshes activity timestamp", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("legacy one-off filter sessions are archived or deleted while active ones are kept", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-legacy-filter-"));
+  try {
+    const store = new SessionStore(join(dir, "sessions.json"), logger);
+    await store.load();
+    store.set("filter:keep", "ses_stored", "/repo", { kind: "filter", chatId: "chat" });
+    const now = Date.now();
+    const sessions = [
+      { id: "ses_old_delete", title: "atme:filter:explore:v3:model:1700000000000", directory: "/repo", time: { created: now - 40 * 86400_000, updated: now - 40 * 86400_000 } },
+      { id: "ses_old_archive", title: "atme:filter:explore:v3:model:1700000000001", directory: "/repo", time: { created: now - 2 * 86400_000, updated: now - 2 * 86400_000 } },
+      { id: "ses_recent", title: "atme:filter:explore:v3:model:1700000000002", directory: "/repo", time: { created: now, updated: now } },
+      { id: "ses_busy", title: "atme:filter:explore:v3:model:1700000000003", directory: "/repo", time: { created: now - 2 * 86400_000, updated: now - 2 * 86400_000 } },
+      { id: "ses_stored", title: "atme:filter:explore:v3:model:1700000000004", directory: "/repo", time: { created: now - 2 * 86400_000, updated: now - 2 * 86400_000 } },
+      { id: "ses_other", title: "other:filter:explore:v3:model:1700000000005", directory: "/repo", time: { created: now - 2 * 86400_000, updated: now - 2 * 86400_000 } },
+      { id: "ses_archived", title: "atme:filter:explore:v3:model:1700000000006", directory: "/repo", time: { created: now - 2 * 86400_000, updated: now - 2 * 86400_000, archived: now - 86400_000 } },
+      { id: "ses_no_title_time", title: "atme:filter:explore:v3:model:1700000000007", directory: "/repo", time: {} },
+    ];
+    const archived: string[] = [];
+    const deleted: string[] = [];
+    const bridge = {
+      getClient: () => ({
+        experimental: { session: { list: async () => ({ data: sessions }) } },
+      }),
+      sessionStatuses: async () => ({ ses_busy: "busy" }),
+      activePrompts: () => [{ sessionId: "ses_active", startedAt: now }],
+      archiveSession: async (sessionId: string) => {
+        archived.push(sessionId);
+      },
+      deleteSession: async (sessionId: string) => {
+        deleted.push(sessionId);
+      },
+    } as unknown as OpenCodeBridge;
+    const manager = new SessionManager({
+      bridge,
+      sessions: store,
+      config: {
+        subagents: {
+          enabled: true,
+          analyst: "a",
+          executor: "e",
+          reviewer: "r",
+          maxChildrenPerTask: 3,
+          maxChildrenGlobal: 8,
+          archiveAfterDays: 7,
+          deleteAfterDays: 30,
+        },
+        opencode: { sessionTitlePrefix: "atme" },
+      } as never,
+      logger,
+      readOnlyPermission: [],
+    });
+    await manager.sweepSessions();
+    assert.deepEqual(deleted, ["ses_old_delete"]);
+    assert.deepEqual(archived, ["ses_old_archive"]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

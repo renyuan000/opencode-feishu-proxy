@@ -171,7 +171,7 @@ ATME_OPENCODE_URL=http://127.0.0.1:19876
 - **执行预算**：`budget.maxExecutionsPerDay` 真正生效，按自然日计数持久化在 `stateDir/execution-budget.json`；超限时任务标记失败并说明，不会创建工作区或执行；`budget.maxTokensPerRun` 用于批量筛选单轮 token 上限。
 - **Token 预算**：`budget.maxTokensPerDay`（不填/0 不限）按自然日记录 filter/reply/analysis/review/execution/bot_analysis/dm_summary 的 token 到 `stateDir/token-budget.json`，超限后拒绝新的 OpenCode prompt/筛选调用并私聊 owner 告警一次（次日自动归零）。
 - **Worktree 清理**：`policy.worktreeTtlDays`（默认 30）配合每分钟 sweep，清理终态/归档且超过 TTL 的 worktree；仅当 worktree 无未提交改动且分支已合入主分支才移除，dirty/未合并/待交付（hold/push）一律保留。
-- **Session 对账**：启动时用 `session.get` 对账持久 session 映射，OpenCode 已不存在的映射自动删除；child session 清理不再受 `subagents.enabled` 限制（按 `archiveAfterDays`/`deleteAfterDays` 归档/删除）；长期空闲的 filter session 超过 `archiveAfterDays` 自动归档并移除映射（busy/retry 或近期活跃的保留）。
+- **Session 对账**：启动时用 `session.get` 对账持久 session 映射，OpenCode 已不存在的映射自动删除；child session 清理不再受 `subagents.enabled` 限制（按 `archiveAfterDays`/`deleteAfterDays` 归档/删除）；长期空闲的 filter/coordinator/group/worker session 超过 `archiveAfterDays` 自动归档并移除映射（busy/retry 或近期活跃的保留）；历史一次性 `filter:<timestamp>` session 每 6 小时清理一次（跳过登记/活跃/busy/近期/已归档，按 `deleteAfterDays` 删除或归档）。
 - **日志轮转**：内置按大小轮转（默认 20MB × 5 份）。
 - 模型质量告警：同一模型 10 分钟内失败达到阈值（默认 2 次），且距上次告警超过 15 分钟时，会私聊发送「模型质量告警」卡片，列出当前尝试模型、失败次数、筛选链/分析/扫描/回复模型配置和切换建议；卡片按钮点击后才会修改 `config.json` 对应模型字段（全部/分析+回复/仅筛选），保留其它字段与文件权限，无实际变化时不写盘也不重启；有变化时原地更新同一张卡片并自动重启 `atme-proxy`（仅 systemd 或设置 `ATME_SELF_RESTART=1` 时自动重启，插件/前台模式提示手动重启）；重启完成后原卡片自动更新为“模型切换已生效”并提供「关闭」按钮，更新失败重试最多 3 次并保留 pending（状态持久化在 `model-switch-pending.json`/`model-alert-card.json`）；`/模型` 可随时查看各模型成功率、超时次数与推荐切换。
 - 卡片回调快速响应：`card.action.trigger` 最多等待 1.5 秒，超时先返回「处理中」toast，后台完成后通过 `updateMessage` 原地更新卡片或 `recallMessage` 删除卡片；避免飞书回调超时/重复点击。
