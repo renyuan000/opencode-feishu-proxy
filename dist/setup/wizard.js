@@ -273,7 +273,11 @@ async function ask(existing) {
         configRoot: existing.workspace?.root,
         stateDir: expandHome(existing.app?.stateDir ?? "~/.local/state/opencode-atme-proxy"),
     }).defaultRoot;
-    const workspaceRoot = await askText("群工作空间根目录（代码项目/任务产物，自动创建）", workspaceDefault, true);
+    output.write("\n关于群工作空间根目录：\n" +
+        "  每群一个目录，代码项目放 <root>/<群名__短ID>/worktrees/<项目>，任务产物在 files/ docs/ analysis/ execution/。\n" +
+        "  默认按当前系统标准目录：Linux/WSL2 用 $XDG_DATA_HOME/opencode-atme-proxy/atme-groups（通常是 ~/.local/share/...），macOS 用 ~/Library/Application Support/...。\n" +
+        "  直接回车使用默认；也可以输入自定义绝对路径（WSL2 支持 D:\\Work\\atme-groups）。目录会自动创建。\n\n");
+    const workspaceRoot = await askText("群工作空间根目录（默认即可，自动创建）", workspaceDefault, true);
     const projectWorktree = await askText("主项目代码目录绝对路径（可选，旧模式；回车跳过）", existing.project?.worktree ?? "", false);
     rl.close();
     return {
@@ -596,13 +600,22 @@ export async function runDoctor(configPath) {
     const workspaceExists = await stat(workspaceInfo.root)
         .then((info) => info.isDirectory())
         .catch(() => false);
+    const workspaceSourceLabel = workspaceInfo.source === "config"
+        ? "已配置"
+        : workspaceInfo.source === "existing"
+            ? "复用已有目录"
+            : workspaceExists
+                ? "平台默认（已存在）"
+                : "平台默认（首次启动自动创建）";
     checks.push({
-        ok: workspaceInfo.source === "config" || workspaceExists,
+        ok: workspaceInfo.source === "config" ? workspaceExists : true,
         label: "群工作空间根目录",
-        detail: `${workspaceInfo.root}（${workspaceInfo.source === "config" ? "已配置" : workspaceExists ? "已存在" : "首次使用时会自动创建"}）`,
-        fix: workspaceInfo.source === "config" || workspaceExists
-            ? undefined
-            : "可在私聊回复确认默认路径，或用 /工作空间 <群名> <路径> 设置",
+        detail: `${workspaceInfo.root}（${workspaceSourceLabel}）`,
+        fix: workspaceInfo.source === "config"
+            ? workspaceExists
+                ? undefined
+                : "配置的目录不存在，请检查 workspace.root"
+            : "当前使用平台默认路径（Linux/WSL2 为 ~/.local/share/opencode-atme-proxy/atme-groups，macOS 为 ~/Library/Application Support/opencode-atme-proxy/atme-groups）；如需修改，私聊 /工作空间 <群名> <路径>，或运行 atme-proxy setup / 设置 workspace.root",
     });
     return checks;
 }

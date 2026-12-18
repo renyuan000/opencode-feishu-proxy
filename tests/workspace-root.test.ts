@@ -54,28 +54,17 @@ test("existing home workspace is reused instead of creating a new one", () => {
   assert.equal(resolved.source, "existing");
 });
 
-test("WSL defaults to /mnt/d/Work/atme-groups when it exists", () => {
-  const resolved = resolveWorkspaceRoot({
+test("WSL and Linux default to the XDG data directory", () => {
+  const wsl = resolveWorkspaceRoot({
     stateDir: "/home/u/.local/state/opencode-atme-proxy",
     home: "/home/u",
     env: { WSL_DISTRO_NAME: "Ubuntu" },
     platform: "linux",
-    exists: (path) => path === "/mnt/d/Work",
-  });
-  assert.equal(resolved.root, "/mnt/d/Work/atme-groups");
-  assert.equal(resolved.platform, "wsl");
-  assert.equal(resolved.source, "default");
-});
-
-test("macOS/Linux default to ~/atme-groups", () => {
-  const mac = resolveWorkspaceRoot({
-    stateDir: "/Users/u/.local/state/opencode-atme-proxy",
-    home: "/Users/u",
-    platform: "darwin",
-    env: {},
     exists: () => false,
   });
-  assert.equal(mac.root, "/Users/u/atme-groups");
+  assert.equal(wsl.root, "/home/u/.local/share/opencode-atme-proxy/atme-groups");
+  assert.equal(wsl.platform, "wsl");
+  assert.equal(wsl.source, "default");
   const linux = resolveWorkspaceRoot({
     stateDir: "/home/u/.local/state/opencode-atme-proxy",
     home: "/home/u",
@@ -84,7 +73,47 @@ test("macOS/Linux default to ~/atme-groups", () => {
     procVersion: "",
     exists: () => false,
   });
-  assert.equal(linux.root, "/home/u/atme-groups");
+  assert.equal(linux.root, "/home/u/.local/share/opencode-atme-proxy/atme-groups");
+});
+
+test("XDG_DATA_HOME overrides the Linux/WSL data directory", () => {
+  const resolved = resolveWorkspaceRoot({
+    stateDir: "/home/u/.local/state/opencode-atme-proxy",
+    home: "/home/u",
+    env: { XDG_DATA_HOME: "/data/xdg" },
+    platform: "linux",
+    procVersion: "",
+    exists: () => false,
+  });
+  assert.equal(resolved.root, "/data/xdg/opencode-atme-proxy/atme-groups");
+});
+
+test("legacy /mnt/d/Work/atme-groups is still reused when it exists", () => {
+  const resolved = resolveWorkspaceRoot({
+    stateDir: "/home/u/.local/state/opencode-atme-proxy",
+    home: "/home/u",
+    env: { WSL_DISTRO_NAME: "Ubuntu" },
+    platform: "linux",
+    exists: (path) => path === "/mnt/d/Work/atme-groups",
+  });
+  assert.equal(resolved.root, "/mnt/d/Work/atme-groups");
+  assert.equal(resolved.platform, "wsl");
+  assert.equal(resolved.source, "existing");
+});
+
+test("macOS defaults to Application Support", () => {
+  const mac = resolveWorkspaceRoot({
+    stateDir: "/Users/u/.local/state/opencode-atme-proxy",
+    home: "/Users/u",
+    platform: "darwin",
+    env: {},
+    exists: () => false,
+  });
+  assert.equal(
+    mac.root,
+    "/Users/u/Library/Application Support/opencode-atme-proxy/atme-groups",
+  );
+  assert.equal(mac.platform, "macos");
 });
 
 test("normalizes workspace root input across shells", () => {

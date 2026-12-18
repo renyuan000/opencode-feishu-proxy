@@ -1702,6 +1702,9 @@ export class ProxyRuntime {
                 source: this.workspaceRootInfo.source,
                 platform: this.workspaceRootInfo.platform,
             });
+            if (this.workspaceRootInfo.source === "default") {
+                this.logger.info("using platform default workspace root; set workspace.root or send /工作空间 <群名> <路径> to change", { root: this.workspaceRootInfo.root });
+            }
         }
         catch (error) {
             this.logger.warn("failed to prepare workspace root", {

@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { expandHome } from "./util.js";
 const DEFAULT_FOLDER = "atme-groups";
 const LEGACY_ROOT = "/mnt/d/Work/atme-groups";
@@ -29,11 +29,18 @@ export function defaultWorkspaceRoot(input = {}) {
     const env = input.env ?? process.env;
     const home = input.home ?? env.HOME ?? homedir();
     const platform = detectWorkspacePlatform(env, input.platform ?? process.platform, input.procVersion);
-    const exists = input.exists ?? existsSync;
-    if (platform === "wsl" && exists("/mnt/d/Work")) {
-        return { root: LEGACY_ROOT, platform };
+    if (platform === "macos") {
+        return {
+            root: join(home, "Library", "Application Support", "opencode-atme-proxy", DEFAULT_FOLDER),
+            platform,
+        };
     }
-    return { root: join(home, DEFAULT_FOLDER), platform };
+    const xdgDataHome = env.XDG_DATA_HOME?.trim();
+    const dataHome = xdgDataHome && isAbsolute(xdgDataHome) ? xdgDataHome : join(home, ".local", "share");
+    return {
+        root: join(dataHome, "opencode-atme-proxy", DEFAULT_FOLDER),
+        platform,
+    };
 }
 export function resolveWorkspaceRoot(input) {
     const env = input.env ?? process.env;
