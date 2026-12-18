@@ -188,8 +188,9 @@ fixed should not remain as current blockers.** Current behavior reference:
 - Result: rolling-context refresh aborted and the previous summary remains.
 - `parseJsonLoose` now repairs common malformed JSON; refresh retries once on
   a non-timeout parse/model failure and logs the failed attempt.
-- Remaining: add a dedicated summary eval for repeated malformed output
-  (and consider the same strict repair follow-up for rolling summaries).
+- Malformed output retry now sends a strict JSON repair follow-up with the
+  previous output sample (same as filter classification).
+- Remaining: add a dedicated summary eval for repeated malformed output.
 
 ## P1 Context
 

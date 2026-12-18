@@ -56,39 +56,53 @@ export class RollingContextService {
     try {
       let parsed: Record<string, unknown> | undefined;
       let lastError: unknown;
+      let lastText = "";
+      let needsJsonRepair = false;
       for (let attempt = 1; attempt <= 2; attempt += 1) {
         try {
-          const completion = await this.options.llm.complete(
-            [
-              {
-                role: "system",
-                content: [
-                  "你是群聊上下文记录员。只维护最近一段时间的滚动摘要，不回答问题、不执行操作。",
-                  "只保留：发生了什么、结论、未完成事项、未决问题。",
-                  "不要写寒暄、重复原文、敏感凭据；不要覆盖已有事实。",
-                  "summary 不超过 500 字；decisions/open_items 各最多 8 条。",
-                  '输出严格 JSON：{"summary":"","decisions":[],"open_items":[]}',
-                ].join("\n"),
-              },
-              {
-                role: "user",
-                content: JSON.stringify({
-                  existing: current ?? null,
-                  messages: messages.map((message) => ({
-                    id: message.messageId,
-                    at: message.at,
-                    sender: message.senderName ?? message.senderId,
-                    text: truncateMiddle(message.text, 200),
-                  })),
-                }),
-              },
-            ],
-            controller.signal,
-          );
+          const prompt = [
+            {
+              role: "system" as const,
+              content: [
+                "你是群聊上下文记录员。只维护最近一段时间的滚动摘要，不回答问题、不执行操作。",
+                "只保留：发生了什么、结论、未完成事项、未决问题。",
+                "不要写寒暄、重复原文、敏感凭据；不要覆盖已有事实。",
+                "summary 不超过 500 字；decisions/open_items 各最多 8 条。",
+                '输出严格 JSON：{"summary":"","decisions":[],"open_items":[]}',
+              ].join("\n"),
+            },
+            {
+              role: "user" as const,
+              content: JSON.stringify({
+                existing: current ?? null,
+                messages: messages.map((message) => ({
+                  id: message.messageId,
+                  at: message.at,
+                  sender: message.senderName ?? message.senderId,
+                  text: truncateMiddle(message.text, 200),
+                })),
+              }),
+            },
+          ];
+          if (needsJsonRepair) {
+            prompt.push({
+              role: "user",
+              content: [
+                "上一条输出不是合法 JSON：",
+                truncateMiddle(lastText, 1000),
+                "请只输出合法 JSON，不要 Markdown 代码块或解释；保持 summary/decisions/open_items 字段。",
+              ].join("\n"),
+            });
+          }
+          const completion = await this.options.llm.complete(prompt, controller.signal);
+          lastText = completion.text;
           parsed = parseJsonLoose(completion.text) as Record<string, unknown>;
           break;
         } catch (error) {
           lastError = error;
+          if ((error as { kind?: unknown })?.kind === "output_parse") {
+            needsJsonRepair = true;
+          }
           const messageText = toErrorMessage(error);
           this.options.logger.warn("rolling context model attempt failed", {
             chatId,

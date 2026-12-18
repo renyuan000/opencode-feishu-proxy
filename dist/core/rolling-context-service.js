@@ -47,9 +47,11 @@ export class RollingContextService {
         try {
             let parsed;
             let lastError;
+            let lastText = "";
+            let needsJsonRepair = false;
             for (let attempt = 1; attempt <= 2; attempt += 1) {
                 try {
-                    const completion = await this.options.llm.complete([
+                    const prompt = [
                         {
                             role: "system",
                             content: [
@@ -72,12 +74,27 @@ export class RollingContextService {
                                 })),
                             }),
                         },
-                    ], controller.signal);
+                    ];
+                    if (needsJsonRepair) {
+                        prompt.push({
+                            role: "user",
+                            content: [
+                                "上一条输出不是合法 JSON：",
+                                truncateMiddle(lastText, 1000),
+                                "请只输出合法 JSON，不要 Markdown 代码块或解释；保持 summary/decisions/open_items 字段。",
+                            ].join("\n"),
+                        });
+                    }
+                    const completion = await this.options.llm.complete(prompt, controller.signal);
+                    lastText = completion.text;
                     parsed = parseJsonLoose(completion.text);
                     break;
                 }
                 catch (error) {
                     lastError = error;
+                    if (error?.kind === "output_parse") {
+                        needsJsonRepair = true;
+                    }
                     const messageText = toErrorMessage(error);
                     this.options.logger.warn("rolling context model attempt failed", {
                         chatId,

@@ -75,3 +75,35 @@ test("rolling context retries after cooldown elapses", async () => {
   await service.refresh("chat");
   assert.equal(calls, 2);
 });
+
+test("rolling context retries malformed JSON with a strict repair prompt", async () => {
+  const prompts: string[] = [];
+  let calls = 0;
+  const llm = {
+    complete: async (messages: Array<{ content: string }>) => {
+      calls += 1;
+      prompts.push(messages.map((item) => item.content).join("\n"));
+      return {
+        text:
+          calls === 1
+            ? '{"summary": "坏掉的输出"'
+            : '{"summary":"正常摘要","decisions":["d1"],"open_items":[]}',
+        usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+        model: "t",
+      };
+    },
+  };
+  const data = store();
+  const service = new RollingContextService({
+    archives: archives(25),
+    store: data,
+    llm,
+    audit: { append: async () => {} } as any,
+    logger: logger(),
+  });
+  await service.refresh("chat");
+  assert.equal(calls, 2);
+  assert.match(prompts[1] ?? "", /不是合法 JSON/);
+  assert.match(prompts[1] ?? "", /坏掉的输出/);
+  assert.equal(data.records[0]?.summary, "正常摘要");
+});
