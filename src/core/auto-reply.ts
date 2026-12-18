@@ -39,8 +39,10 @@ export function autoReplyNotifyPolicy(config: AppConfig): AutoReplyNotifyPolicy 
   return { ...DEFAULT_AUTO_REPLY_NOTIFY, ...(config.reply.autoReplyNotify ?? {}) };
 }
 
+// 只拦截"需要深度分析/动手改代码"的问题；普通定位类问题（字段在哪、哪个文件、
+// 什么意思）允许模型在工作空间内做有限的只读查证，不在此处拦截。
 const DEPTH_PATTERN =
-  /(代码|源码|函数|实现|调用链|堆栈|栈|报错|错误|异常|日志|排查|定位|根因|调试|debug|trace|stack|性能|压测|cpu|内存|io|sql|数据库|表结构|行号|哪一行|哪个文件|文件位置|怎么改|改一下|修改|修复|重构|提交|合并|上线|发布|部署|回滚)/i;
+  /(根因|排查|定位问题|深挖|深度分析|调试|debug|调用链|堆栈|trace|stack|性能(问题|瓶颈|优化|调优)?|压测|cpu|内存(泄漏|占用|暴涨)|死锁|并发|锁竞争|io\s*瓶颈|sql\s*优化|索引优化|表结构设计|数据库迁移|重构|架构设计|方案设计|方案对比|怎么设计|如何设计|为什么|怎么改|改一下|修改代码|修复|bug|提交|合并|上线|发布|部署|回滚)/i;
 
 const UNCERTAIN_REPLY_PATTERN =
   /(不确定|无法确认|无法确定|不清楚|需要查看|需要确认|请提供|麻烦提供|我查一下|我确认下|查看代码|检查代码|看下代码|需要看代码)/;

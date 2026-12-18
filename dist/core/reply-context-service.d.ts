@@ -21,7 +21,6 @@ export interface ReplyContextServiceOptions {
     };
     readOnlyPermission: SessionPermission[];
     ownerDmPermission?: SessionPermission[];
-    shallowPermission?: SessionPermission[];
     webSearchPermission?: SessionPermission[];
     webFetchPermission?: SessionPermission[];
     ownerOpenId(): string | undefined;

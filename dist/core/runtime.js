@@ -653,7 +653,6 @@ export class ProxyRuntime {
             ...(this.config.opencode.replyModel ? { model: this.config.opencode.replyModel } : {}),
             readOnlyPermission: this.readOnlyPermission,
             ownerDmPermission: this.ownerDmPermission,
-            shallowPermission: [...READ_ONLY_PERMISSION],
             webSearchPermission: this.webSearchPermission,
             webFetchPermission: this.webFetchPermission,
             ownerOpenId: () => this.ownerOpenId(),

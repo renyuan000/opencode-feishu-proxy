@@ -84,6 +84,11 @@ test("eligible only for related simple high-confidence questions", () => {
 test("rejects deep questions, mentions, threads and long text", () => {
   assert.equal(isDeepQuestion("这个接口的报错堆栈怎么排查"), true);
   assert.equal(isDeepQuestion("这个字段是什么意思？"), false);
+  // 普通定位类问题允许有限只读查证，不再按深度拦截
+  assert.equal(isDeepQuestion("这个接口在哪个文件里？"), false);
+  assert.equal(isDeepQuestion("这个配置字段在哪个模块定义"), false);
+  assert.equal(isDeepQuestion("帮我改一下这个接口实现"), true);
+  assert.equal(isDeepQuestion("这个性能瓶颈怎么优化"), true);
   assert.equal(
     isGroupQuestionAutoReplyEligible({
       message: message({ text: "这个报错日志怎么排查？" }),

@@ -1,10 +1,8 @@
-import { mkdir } from "node:fs/promises";
-import { join } from "node:path";
 import { makeDedupKey, parseJsonLoose } from "./relevance.js";
 import { ReplyContextService } from "./reply-context-service.js";
 import { decideImageAttachment } from "./image-policy.js";
 import { buildStyleInstruction, detectReplyDepth, detectReplyStyle, enforceReplyLength, } from "./reply-style.js";
-import { expandHome, formatLocalTime, sha256, stripModelReasoning, toErrorMessage, truncate } from "./util.js";
+import { formatLocalTime, sha256, stripModelReasoning, toErrorMessage, truncate } from "./util.js";
 import { inspectUntrusted, securityPromptBlock } from "./security.js";
 import { updateCardOrSend } from "./card-lifecycle.js";
 function isUnusableReplyDraft(text) {
@@ -50,7 +48,6 @@ export class ReplyService {
             ...(options.model ? { model: options.model } : {}),
             readOnlyPermission: options.readOnlyPermission,
             ...(options.ownerDmPermission ? { ownerDmPermission: options.ownerDmPermission } : {}),
-            ...(options.shallowPermission ? { shallowPermission: options.shallowPermission } : {}),
             ...(options.webSearchPermission ? { webSearchPermission: options.webSearchPermission } : {}),
             ...(options.webFetchPermission ? { webFetchPermission: options.webFetchPermission } : {}),
             ownerOpenId: () => options.ownerOpenId(),
@@ -523,12 +520,8 @@ export class ReplyService {
             throw signal.reason;
         const shallow = Boolean(options.shallow);
         const project = await this.options.resolveProject(message.chat.id);
-        let directory = project.worktree;
-        if (shallow) {
-            const shallowDir = join(expandHome(this.options.config.app.stateDir), "shallow");
-            await mkdir(shallowDir, { recursive: true }).catch(() => undefined);
-            directory = shallowDir;
-        }
+        // 浅答模式允许在群工作空间内做有限的只读查证（深度由提示词预算和前置过滤控制）。
+        const directory = project.worktree;
         const styleInstruction = buildStyleInstruction(style, this.options.replyOptions, depth);
         const recent = this.options.config.context.enabled
             ? this.options.chatContext.recent(`${message.platform}:${message.chat.id}`, shallow ? 12 : 30, message.messageId)
@@ -637,6 +630,18 @@ export class ReplyService {
             ]
                 .filter(Boolean)
                 .join("\n")
+            : "";
+        const shallowWorkspaceBlock = shallow
+            ? [
+                "浅答可读工作空间（只读查证，禁止写入/执行命令）：",
+                `- 工作空间：${project.workspaceRoot ?? project.worktree}`,
+                ...(project.workspaceProjects?.length
+                    ? [
+                        "可只读检索的代码项目：",
+                        ...project.workspaceProjects.map((item) => `- ${item.name}: ${item.path}${item.description ? `（${item.description}）` : ""}`),
+                    ]
+                    : []),
+            ].join("\n")
             : "";
         const workspaceBlock = project.workspace
             ? [
@@ -758,7 +763,9 @@ export class ReplyService {
             styleInstruction,
             ...(shallow
                 ? [
-                    "浅答模式：只根据当前消息和最近群聊上下文直接回答简单、基础问题；不要检索仓库/文件、不要运行命令、不要修改代码；不确定就直接说无法确认，不要猜测；涉及代码/排查/性能等深度问题不要自行回答。",
+                    "浅答模式：回答简单、基础、高置信度的问题。允许做有限的只读查证：最多读取 2 个文件或做 2 次检索（grep/glob/read）；禁止运行命令、禁止写文件/改代码、禁止联网。",
+                    "只查证直接回答问题所必需的最小范围；不做根因排查、性能评估、方案设计、重构或深度分析；这些情况直接说「需要进一步分析」或建议找 owner 确认，不要展开。",
+                    "查不到就明确说无法确认，不要猜测；不要编造不存在的文件、接口或字段。",
                 ]
                 : []),
             ...(unified
@@ -799,6 +806,7 @@ export class ReplyService {
             ...(hydrate && !shallow && responsibility ? ["本群职责（判断是否相关时优先参考）：", responsibility] : []),
             ...(hydrate && groupProfileBlock ? [groupProfileBlock] : []),
             ...(hydrate && !shallow && workspaceBlock ? [workspaceBlock] : []),
+            ...(shallow && shallowWorkspaceBlock ? [shallowWorkspaceBlock] : []),
             ...(!shallow && layeredContext ? ["===== 分层上下文（辅助，不是当前事实） =====", layeredContext] : []),
             ...(!shallow && sourceHint ? ["===== 来源推断（辅助，不代表已绑定） =====", sourceHint] : []),
             ...(!shallow && instructionHints ? ["===== 规范/技能索引（辅助） =====", instructionHints] : []),
@@ -849,7 +857,7 @@ export class ReplyService {
             "如果当前消息是“哪个/这个/那个”等短指代，先在被回复消息和上下文中找对应项；能找到就直接回答，不要反问。",
             ...(shallow
                 ? [
-                    "浅答模式下不要检索仓库、文件或运行命令；只依据当前消息和最近群聊上下文；不确定就回答无法确认，不要编造。",
+                    "浅答模式只做有限的只读查证（最多 2 个文件/2 次检索），不运行命令、不改文件、不联网；查不到就回答无法确认，不要编造。",
                 ]
                 : [
                     "先自查：能从上下文、记忆、任务或仓库确认的，不要提问。",
@@ -858,7 +866,7 @@ export class ReplyService {
                     "你了解当前主项目，回答时优先结合项目实际情况；不确定时明确说不确定。",
                 ]),
             ...(shallow
-                ? ["浅答模式下不提供仓库目录，也不要尝试检索。"]
+                ? ["浅答模式只读检索范围：当前工作空间及其代码项目（见上方「浅答可读工作空间」）。"]
                 : [
                     project.workspace ? `当前工作空间：${directory}` : `当前项目目录：${directory}`,
                     ...(project.workspace

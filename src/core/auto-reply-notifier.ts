@@ -42,6 +42,11 @@ export class AutoReplyNotifier {
   enqueue(item: AutoReplyNoticeItem): void {
     if (this.itemsByReply.has(item.replyId)) return;
     this.itemsByReply.set(item.replyId, item);
+    while (this.itemsByReply.size > 500) {
+      const oldest = this.itemsByReply.keys().next().value as string | undefined;
+      if (!oldest) break;
+      this.itemsByReply.delete(oldest);
+    }
     this.pending.push(item);
     if (this.options.policy.maxItems > 0 && this.pending.length >= this.options.policy.maxItems) {
       void this.flush();

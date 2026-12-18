@@ -12,6 +12,12 @@ export class AutoReplyNotifier {
         if (this.itemsByReply.has(item.replyId))
             return;
         this.itemsByReply.set(item.replyId, item);
+        while (this.itemsByReply.size > 500) {
+            const oldest = this.itemsByReply.keys().next().value;
+            if (!oldest)
+                break;
+            this.itemsByReply.delete(oldest);
+        }
         this.pending.push(item);
         if (this.options.policy.maxItems > 0 && this.pending.length >= this.options.policy.maxItems) {
             void this.flush();

@@ -67,22 +67,36 @@ export class ReplyContextService {
     }
     async runReplyWorker(message, directory, prompt, contextKey, signal, images, ocrText, options = {}) {
         const shallow = Boolean(options.shallow);
-        const mode = shallow ? "none" : this.webMode(message);
-        const permission = shallow
-            ? (this.options.shallowPermission ?? this.options.readOnlyPermission)
-            : message.chat.kind === "direct" && message.sender.id === this.options.ownerOpenId()
-                ? (this.options.ownerDmPermission ?? this.options.readOnlyPermission)
-                : mode === "fetch"
-                    ? (this.options.webFetchPermission ?? this.options.readOnlyPermission)
-                    : mode === "search"
-                        ? (this.options.webSearchPermission ?? this.options.readOnlyPermission)
-                        : this.options.readOnlyPermission;
+        if (shallow) {
+            // 浅答用一次性会话：不继承持久会话上下文，避免多轮累积和 token 膨胀；
+            // 仍使用只读权限和工作空间目录，允许有限的只读查证。
+            return this.options.sessionManager.runEphemeral({
+                platform: message.platform,
+                chatId: message.chat.id,
+                directory,
+                title: `${this.options.config.opencode.sessionTitlePrefix}:worker:shallow:${message.chat.id}`,
+                role: "shallow",
+                ...(this.options.model ? { model: this.options.model } : {}),
+                permission: this.options.readOnlyPermission,
+                ...(this.options.config.opencode.agent
+                    ? { agent: this.options.config.opencode.agent }
+                    : {}),
+            }, prompt(true), signal);
+        }
+        const mode = this.webMode(message);
+        const permission = message.chat.kind === "direct" && message.sender.id === this.options.ownerOpenId()
+            ? (this.options.ownerDmPermission ?? this.options.readOnlyPermission)
+            : mode === "fetch"
+                ? (this.options.webFetchPermission ?? this.options.readOnlyPermission)
+                : mode === "search"
+                    ? (this.options.webSearchPermission ?? this.options.readOnlyPermission)
+                    : this.options.readOnlyPermission;
         const run = (text, attachments) => this.options.sessionManager.runWorker({
             platform: message.platform,
             chatId: message.chat.id,
             directory,
-            title: `${this.options.config.opencode.sessionTitlePrefix}:worker:${shallow ? "shallow" : "reply"}:${message.chat.id}`,
-            role: shallow ? "shallow" : "reply",
+            title: `${this.options.config.opencode.sessionTitlePrefix}:worker:reply:${message.chat.id}`,
+            role: "reply",
             contextKey,
             ...(this.options.conversationIdFor?.(message)
                 ? { conversationId: this.options.conversationIdFor(message) }
