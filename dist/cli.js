@@ -63,6 +63,13 @@ export async function startDaemon(options = {}) {
         bridge,
         loaded,
         logger: runtimeLogger,
+        ...(process.env.INVOCATION_ID || process.env.ATME_SELF_RESTART === "1"
+            ? {
+                restart: () => {
+                    process.kill(process.pid, "SIGTERM");
+                },
+            }
+            : {}),
     });
     await runtime.start();
     return {

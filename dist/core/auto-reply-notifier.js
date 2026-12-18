@@ -1,6 +1,7 @@
-import { formatLocalTime, toErrorMessage } from "./util.js";
+import { formatLocalTime, readJsonFile, toErrorMessage, writeJsonAtomic } from "./util.js";
 const MAX_ITEMS = 500;
 const MAX_CARDS = 50;
+const DEFAULT_DISMISS_DELAY_MS = 3000;
 export class AutoReplyNotifier {
     options;
     items = new Map();
@@ -8,10 +9,90 @@ export class AutoReplyNotifier {
     pending = new Set();
     progressPending = new Set();
     chatCards = new Map();
+    dismissTimers = new Map();
+    cardChains = new Map();
     flushTimer;
     progressTimer;
+    persistChain = Promise.resolve();
+    loading = false;
     constructor(options) {
         this.options = options;
+    }
+    async load() {
+        const file = this.options.stateFile;
+        if (!file)
+            return;
+        this.loading = true;
+        try {
+            const data = await readJsonFile(file, {
+                version: 1,
+                items: [],
+                cards: [],
+            });
+            this.items.clear();
+            this.byReply.clear();
+            this.chatCards.clear();
+            for (const raw of data.items ?? []) {
+                if (!raw || typeof raw.replyId !== "string" || typeof raw.chatId !== "string")
+                    continue;
+                const item = {
+                    ...raw,
+                    state: raw.state === "generating"
+                        ? "skipped"
+                        : raw.state ?? "sent",
+                    ...(raw.state === "generating"
+                        ? { skipReason: raw.skipReason ?? "服务重启，已中断" }
+                        : {}),
+                };
+                this.store(item);
+            }
+            for (const card of data.cards ?? []) {
+                if (!card || typeof card.messageId !== "string" || typeof card.chatId !== "string")
+                    continue;
+                if (!Array.isArray(card.keys))
+                    continue;
+                this.chatCards.set(card.chatId, {
+                    messageId: card.messageId,
+                    chatId: card.chatId,
+                    keys: card.keys.filter((key) => typeof key === "string"),
+                    createdAt: Number(card.createdAt ?? Date.now()),
+                });
+            }
+            while (this.chatCards.size > MAX_CARDS) {
+                const oldest = this.chatCards.keys().next().value;
+                if (!oldest)
+                    break;
+                this.chatCards.delete(oldest);
+            }
+        }
+        catch (error) {
+            this.options.logger.warn("failed to load auto reply notice state", {
+                error: toErrorMessage(error),
+            });
+        }
+        finally {
+            this.loading = false;
+        }
+    }
+    schedulePersist() {
+        const file = this.options.stateFile;
+        if (!file || this.loading)
+            return;
+        const state = {
+            version: 1,
+            items: [...this.items.values()],
+            cards: [...this.chatCards.values()],
+        };
+        this.persistChain = this.persistChain
+            .catch(() => undefined)
+            .then(async () => {
+            await writeJsonAtomic(file, state);
+        })
+            .catch((error) => {
+            this.options.logger.warn("failed to persist auto reply notice state", {
+                error: toErrorMessage(error),
+            });
+        });
     }
     keyOf(item) {
         return item.key ?? item.replyId;
@@ -39,6 +120,104 @@ export class AutoReplyNotifier {
             this.byReply.delete(item.replyId);
         this.pending.delete(key);
         this.progressPending.delete(key);
+    }
+    cancelDismiss(chatId) {
+        const timer = this.dismissTimers.get(chatId);
+        if (!timer)
+            return;
+        clearTimeout(timer);
+        this.dismissTimers.delete(chatId);
+    }
+    cardItems(card) {
+        return card.keys
+            .map((key) => this.items.get(key))
+            .filter((item) => Boolean(item));
+    }
+    hasUnresolved(items) {
+        return items.some((item) => {
+            const state = item.state ?? "sent";
+            return state === "generating" || (state === "sent" && !item.recalled);
+        });
+    }
+    async dismissCard(chatId, attempt = 1) {
+        const card = this.chatCards.get(chatId);
+        if (!card)
+            return;
+        if (!this.options.recallCard) {
+            this.chatCards.delete(chatId);
+            this.schedulePersist();
+            return;
+        }
+        try {
+            await this.options.recallCard(card.messageId);
+            this.chatCards.delete(chatId);
+            this.schedulePersist();
+        }
+        catch (error) {
+            this.options.logger.warn("failed to recall resolved auto reply notice card", {
+                messageId: card.messageId,
+                attempt,
+                error: toErrorMessage(error),
+            });
+            if (attempt >= 3) {
+                this.chatCards.delete(chatId);
+                this.schedulePersist();
+                return;
+            }
+            const delay = Math.max(50, (this.options.dismissDelayMs ?? DEFAULT_DISMISS_DELAY_MS) * attempt);
+            const timer = setTimeout(() => {
+                this.dismissTimers.delete(chatId);
+                void this.dismissCard(chatId, attempt + 1);
+            }, delay);
+            timer.unref?.();
+            this.dismissTimers.set(chatId, timer);
+        }
+    }
+    scheduleDismissIfResolved(chatId) {
+        const card = this.chatCards.get(chatId);
+        if (!card)
+            return;
+        const items = this.cardItems(card);
+        if (this.hasUnresolved(items)) {
+            this.cancelDismiss(chatId);
+            return;
+        }
+        if (!items.some((item) => item.recalled) || !this.options.recallCard)
+            return;
+        if (this.dismissTimers.has(chatId))
+            return;
+        const delay = this.options.dismissDelayMs ?? DEFAULT_DISMISS_DELAY_MS;
+        const timer = setTimeout(() => {
+            this.dismissTimers.delete(chatId);
+            void this.dismissCard(chatId);
+        }, Math.max(0, delay));
+        timer.unref?.();
+        this.dismissTimers.set(chatId, timer);
+    }
+    forgetCardByMessageId(messageId) {
+        for (const [chatId, card] of this.chatCards) {
+            if (card.messageId !== messageId)
+                continue;
+            this.cancelDismiss(chatId);
+            this.chatCards.delete(chatId);
+            this.schedulePersist();
+        }
+    }
+    enqueueCardUpdate(card) {
+        const chatId = card.chatId;
+        const previous = this.cardChains.get(chatId) ?? Promise.resolve();
+        const next = previous
+            .catch(() => undefined)
+            .then(() => this.updateCardView(card));
+        this.cardChains.set(chatId, next);
+        void next.finally(() => {
+            if (this.cardChains.get(chatId) === next)
+                this.cardChains.delete(chatId);
+        });
+        return next;
+    }
+    async flushPersist() {
+        await this.persistChain.catch(() => undefined);
     }
     scheduleFlush() {
         if (this.flushTimer)
@@ -90,11 +269,13 @@ export class AutoReplyNotifier {
             this.byReply.set(existing.replyId, existing);
             this.progressPending.delete(key);
             this.pending.delete(key);
+            this.cancelDismiss(existing.chatId);
+            this.schedulePersist();
             const card = this.chatCards.get(existing.chatId);
             if (card) {
                 if (!card.keys.includes(key))
                     card.keys.push(key);
-                void this.updateCardView(card);
+                void this.enqueueCardUpdate(card);
                 return;
             }
             this.pending.add(key);
@@ -108,11 +289,13 @@ export class AutoReplyNotifier {
         const stored = { ...item, state: item.state ?? "sent" };
         if (!this.store(stored))
             return;
+        this.cancelDismiss(stored.chatId);
+        this.schedulePersist();
         const card = this.chatCards.get(stored.chatId);
         if (card) {
             if (!card.keys.includes(key))
                 card.keys.push(key);
-            void this.updateCardView(card);
+            void this.enqueueCardUpdate(card);
             return;
         }
         this.pending.add(key);
@@ -134,11 +317,13 @@ export class AutoReplyNotifier {
         };
         if (!this.store(item))
             return;
+        this.cancelDismiss(item.chatId);
+        this.schedulePersist();
         const card = this.chatCards.get(item.chatId);
         if (card) {
             if (!card.keys.includes(input.key))
                 card.keys.push(input.key);
-            void this.updateCardView(card);
+            void this.enqueueCardUpdate(card);
             return;
         }
         this.progressPending.add(input.key);
@@ -154,10 +339,12 @@ export class AutoReplyNotifier {
         if (card && card.keys.includes(key)) {
             item.state = "skipped";
             item.skipReason = reason;
-            void this.updateCardView(card);
+            this.schedulePersist();
+            void this.enqueueCardUpdate(card);
             return;
         }
         this.removeItem(key);
+        this.schedulePersist();
     }
     find(replyId) {
         return this.byReply.get(replyId) ?? this.items.get(replyId);
@@ -188,7 +375,7 @@ export class AutoReplyNotifier {
                     if (!card.keys.includes(key))
                         card.keys.push(key);
                 }
-                await this.updateCardView(card);
+                await this.enqueueCardUpdate(card);
                 continue;
             }
             await this.sendNewCard(chatId, list);
@@ -219,7 +406,7 @@ export class AutoReplyNotifier {
                     if (!card.keys.includes(key))
                         card.keys.push(key);
                 }
-                await this.updateCardView(card);
+                await this.enqueueCardUpdate(card);
                 continue;
             }
             await this.sendNewCard(chatId, list);
@@ -257,26 +444,36 @@ export class AutoReplyNotifier {
                     break;
                 this.chatCards.delete(oldest);
             }
+            this.schedulePersist();
         }
     }
     async updateCardView(card) {
-        const items = card.keys
-            .map((key) => this.items.get(key))
-            .filter((item) => Boolean(item));
+        if (this.chatCards.get(card.chatId) !== card)
+            return;
+        const items = this.cardItems(card);
         if (items.length === 0)
             return;
+        this.schedulePersist();
         const view = this.buildView(items);
         if (!this.options.updateCard)
             return;
         try {
             await this.options.updateCard(card.messageId, view);
+            this.scheduleDismissIfResolved(card.chatId);
         }
         catch (error) {
-            this.options.logger.warn("failed to update auto reply notice card; sending a new card", {
+            const resolved = !this.hasUnresolved(items);
+            this.options.logger.warn("failed to update auto reply notice card", {
                 messageId: card.messageId,
+                resolved,
                 error: toErrorMessage(error),
             });
             this.chatCards.delete(card.chatId);
+            this.schedulePersist();
+            if (resolved && this.options.recallCard) {
+                await this.options.recallCard(card.messageId).catch(() => undefined);
+                return;
+            }
             await this.sendNewCard(card.chatId, card.keys);
         }
     }
@@ -285,9 +482,15 @@ export class AutoReplyNotifier {
         if (!item)
             return undefined;
         item.recalled = true;
+        this.schedulePersist();
         const card = this.chatCards.get(item.chatId);
-        if (card && this.options.updateCard) {
-            await this.updateCardView(card);
+        if (card) {
+            if (this.options.updateCard) {
+                await this.enqueueCardUpdate(card);
+            }
+            else {
+                this.scheduleDismissIfResolved(item.chatId);
+            }
         }
         return item;
     }
@@ -300,13 +503,18 @@ export class AutoReplyNotifier {
             clearTimeout(this.progressTimer);
             this.progressTimer = undefined;
         }
+        for (const timer of this.dismissTimers.values())
+            clearTimeout(timer);
+        this.dismissTimers.clear();
     }
     buildView(items) {
         const groups = [...new Set(items.map((item) => item.chatLabel))];
         const groupLabel = groups.length === 1 ? groups[0] : `${groups.length} 个群`;
         const showConfidence = this.options.policy.showConfidence;
         const generating = items.some((item) => (item.state ?? "sent") === "generating");
-        const anySent = items.some((item) => (item.state ?? "sent") === "sent");
+        const activeItems = items.filter((item) => (item.state ?? "sent") === "sent" && !item.recalled);
+        const anySent = activeItems.length > 0;
+        const anyRecalled = items.some((item) => item.recalled);
         const sections = items.map((item) => {
             const kindLabel = item.kind === "owner" ? "代答" : "自动回复";
             const confidence = showConfidence && typeof item.confidence === "number"
@@ -348,23 +556,51 @@ export class AutoReplyNotifier {
             };
         });
         return {
+            noticeType: "auto_reply",
             title: generating
                 ? `机器人正在回复 · ${groupLabel}`
                 : anySent
                     ? `机器人已自动回复 · ${groupLabel}`
-                    : `机器人未发送 · ${groupLabel}`,
+                    : anyRecalled
+                        ? `机器人已撤回回复 · ${groupLabel}`
+                        : `机器人未发送 · ${groupLabel}`,
             headerMeta: {
-                right: generating ? "生成中" : anySent ? `${items.length} 条` : "未发送",
+                right: generating
+                    ? "生成中"
+                    : anySent
+                        ? `${activeItems.length} 条`
+                        : anyRecalled
+                            ? "已撤回"
+                            : "未发送",
             },
             sections,
             footer: generating
                 ? "生成完成后会原地更新这张卡片；点击「撤回」会直接从群里撤回。"
                 : anySent
                     ? "确认无误点「接受」；不合适点「撤回」会直接从群里撤回。"
-                    : "本轮没有回复发送到群里；需要时请自行回复。",
-            actions: generating || !anySent
+                    : anyRecalled
+                        ? "回复已撤回；卡片即将自动关闭。"
+                        : "本轮没有回复发送到群里；需要时请自行回复。",
+            actions: generating
                 ? []
-                : [{ label: "接受", action: "auto_reply_accept", taskId: "__notice__", type: "primary" }],
+                : [
+                    ...(anySent
+                        ? [
+                            {
+                                label: "接受",
+                                action: "auto_reply_accept",
+                                taskId: "__notice__",
+                                type: "primary",
+                            },
+                        ]
+                        : []),
+                    {
+                        label: "关闭",
+                        action: "card_dismiss",
+                        taskId: "__notice__",
+                        type: "default",
+                    },
+                ],
         };
     }
 }

@@ -318,6 +318,27 @@ export interface AuditEvent {
   details: Record<string, unknown>;
 }
 
+export interface QuestionOptionView {
+  label: string;
+  description?: string;
+}
+
+export interface QuestionItemView {
+  question: string;
+  header?: string;
+  options: QuestionOptionView[];
+  multiple?: boolean;
+  custom?: boolean;
+}
+
+export interface QuestionView {
+  requestId: string;
+  sessionId?: string;
+  questions: QuestionItemView[];
+  resolution?: "answered" | "rejected";
+  answers?: string[][];
+}
+
 export interface PermissionView {
   requestId: string;
   sessionId?: string;
@@ -336,6 +357,8 @@ export interface PlatformAction {
   chatId?: string;
   messageId?: string;
   replyId?: string;
+  model?: string;
+  choice?: string;
   formValue?: Record<string, string>;
   actor: ActorRef;
   raw?: unknown;
@@ -344,6 +367,7 @@ export interface PlatformAction {
 export interface PlatformActionResult {
   ok: boolean;
   toast?: string;
+  suppressToast?: boolean;
   card?: unknown;
   deleteMessage?: boolean;
 }
@@ -368,11 +392,14 @@ export interface NotificationAction {
   taskId?: string;
   planHash?: string;
   replyId?: string;
+  model?: string;
+  choice?: string;
   type?: "primary" | "default" | "danger";
 }
 
 export interface NotificationView {
   title: string;
+  noticeType?: "auto_reply" | "model";
   subtitle?: string;
   headerMeta?: NotificationHeaderMeta;
   sections: NotificationSection[];
@@ -401,9 +428,15 @@ export interface SentReplySummary {
   status: "sent" | "recalled";
 }
 
+export interface ReplyManagementNotice {
+  text: string;
+  tone?: "success" | "error";
+}
+
 export interface ReplyManagementView {
   pending: PendingReplySummary[];
   sent: SentReplySummary[];
+  notice?: ReplyManagementNotice;
 }
 
 export interface ApprovalView {

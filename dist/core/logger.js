@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { dirname } from "node:path";
 import { expandHome, localTimestamp, toErrorMessage } from "./util.js";
 const levels = {
@@ -7,6 +7,43 @@ const levels = {
     warn: 30,
     error: 40,
 };
+const DEFAULT_LOG_MAX_BYTES = 20 * 1024 * 1024;
+const DEFAULT_LOG_MAX_FILES = 5;
+const logSizes = new Map();
+function rotateLogFile(file, maxBytes, maxFiles) {
+    let size = logSizes.get(file);
+    if (size === undefined) {
+        try {
+            size = existsSync(file) ? statSync(file).size : 0;
+        }
+        catch {
+            size = 0;
+        }
+    }
+    if (size <= maxBytes || maxFiles <= 0)
+        return;
+    try {
+        for (let index = maxFiles - 1; index >= 1; index -= 1) {
+            const source = `${file}.${index}`;
+            const target = `${file}.${index + 1}`;
+            if (!existsSync(source))
+                continue;
+            if (index === maxFiles - 1) {
+                if (existsSync(target))
+                    unlinkSync(target);
+            }
+            renameSync(source, target);
+        }
+        if (existsSync(`${file}.${maxFiles}`))
+            unlinkSync(`${file}.${maxFiles}`);
+        if (existsSync(file))
+            renameSync(file, `${file}.1`);
+        logSizes.set(file, 0);
+    }
+    catch {
+        // Rotation failure must not crash logging.
+    }
+}
 const secretKeyPattern = /secret|token|authorization|api[-_]?key|password|passwd|credential|private[-_]?key/i;
 const nonSecretMetricKeys = new Set([
     "tokens",
@@ -65,7 +102,13 @@ export function createLogger(options) {
         process.stderr.write(line);
         if (file) {
             try {
+                const maxBytes = options.maxFileBytes ?? DEFAULT_LOG_MAX_BYTES;
+                const maxFiles = options.maxFiles ?? DEFAULT_LOG_MAX_FILES;
+                rotateLogFile(file, maxBytes, maxFiles);
                 appendFileSync(file, line, { encoding: "utf8", mode: 0o600 });
+                const bytes = Buffer.byteLength(line, "utf8");
+                const current = logSizes.get(file);
+                logSizes.set(file, (current === undefined ? 0 : current) + bytes);
             }
             catch {
                 // Ignore file logging failures.
@@ -81,6 +124,8 @@ export function createLogger(options) {
             scope: `${options.scope}:${scope}`,
             level: options.level,
             file: options.file,
+            maxFileBytes: options.maxFileBytes,
+            maxFiles: options.maxFiles,
         }),
     };
 }

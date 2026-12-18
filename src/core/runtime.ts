@@ -70,6 +70,7 @@ import { ExecutionService } from "./execution-service.js";
 import { OwnerCommandService } from "./owner-command-service.js";
 import { TaskAdminService } from "./task-admin.js";
 import { parsePermissionReply, PermissionBridge } from "./permission-bridge.js";
+import { QuestionBridge } from "./question-bridge.js";
 import { ScopedTaskLinks } from "./task-links.js";
 import { ScopedTaskEvents } from "./task-events.js";
 import { ReplyService } from "./reply-service.js";
@@ -298,6 +299,7 @@ export interface RuntimeOptions {
   loaded: LoadedConfig;
   logger?: Logger;
   llm?: LlmClient;
+  restart?: () => void;
 }
 
 interface MentionDecision {
@@ -308,6 +310,14 @@ interface MentionDecision {
   mode: "decision" | "notify";
 }
 
+interface PendingModelSwitchNotice {
+  messageId: string;
+  targetKey: string;
+  scopeLabel: string;
+  changes: string[];
+  requestedAt: number;
+}
+
 
 export class ProxyRuntime {
   private readonly logger: Logger;
@@ -316,6 +326,10 @@ export class ProxyRuntime {
   private readonly modelHealth: ModelHealthStore;
   private readonly modelHealthNotifiedAt = new Map<string, number>();
   private readonly modelFailureTimes = new Map<string, number[]>();
+  private modelAlertCardMessageId?: string;
+  private pendingModelSwitch?: PendingModelSwitchNotice;
+  private modelSwitchChain: Promise<unknown> = Promise.resolve();
+  private modelSwitchReadyAttempts = 0;
   private readonly dedup: ScopedDedup;
   private readonly historyMentions: ScopedDedup;
   private readonly outbound: ScopedDedup;
@@ -361,6 +375,7 @@ export class ProxyRuntime {
   private readonly executionService: ExecutionService;
   private readonly ownerCommandService: OwnerCommandService;
   private readonly permissionBridge: PermissionBridge;
+  private readonly questionBridge: QuestionBridge;
   private readonly taskAdmin: TaskAdminService;
   private readonly replyService: ReplyService;
   private readonly taskService: TaskService;
@@ -1160,6 +1175,14 @@ export class ProxyRuntime {
     this.autoReplyNotifier = new AutoReplyNotifier({
       logger: this.logger.child("auto-reply-notify"),
       policy: autoReplyNotifyPolicy(this.config),
+      stateFile: join(this.stateDir, "auto-reply-notices.json"),
+      dismissDelayMs: this.config.cards?.noticeTtlMs ?? 3000,
+      recallCard: async (messageId) => {
+        if (!this.options.platform.recallMessage) return;
+        const ownerId = this.ownerOpenId() ?? "";
+        await this.options.platform.recallMessage(`user:${ownerId}`, messageId);
+        this.notificationService.removeNotificationView(messageId);
+      },
       send: (view) => this.sendOwnerNotificationResult(view),
       updateCard: async (messageId, view) => {
         const rendered = this.options.platform.renderNotification?.(view);
@@ -1193,6 +1216,18 @@ export class ProxyRuntime {
       },
       logger: this.logger.child("permission-bridge"),
     });
+    this.questionBridge = new QuestionBridge({
+      bridge: this.options.bridge,
+      send: (view) => this.sendOwnerNotificationResult(view),
+      updateCard: async (messageId, view) => {
+        const rendered = this.options.platform.renderNotification?.(view);
+        if (rendered?.kind === "card" && this.options.platform.updateMessage) {
+          await this.options.platform.updateMessage(messageId, rendered);
+        }
+        this.notificationService.setNotificationView(messageId, view);
+      },
+      logger: this.logger.child("question-bridge"),
+    });
     this.recoveryService = new RecoveryService({
       config: this.config,
       logger: this.logger.child("recovery"),
@@ -1223,7 +1258,9 @@ export class ProxyRuntime {
       enabled: this.config.polling.enabled,
       platform: options.platform,
       cursors: this.cursors as unknown as CursorStore,
-      groups: this.config.platforms.feishu.groups,
+      groups: this.config.platforms.feishu.groups.filter(
+        (group) => group.mode !== "silent",
+      ),
       intervalMs: Math.max(60_000, this.config.polling.intervalSeconds * 1000),
       overlapMs: this.config.polling.overlapSeconds * 1000,
       lookbackMs: this.config.polling.lookbackSeconds * 1000,
@@ -1442,6 +1479,7 @@ export class ProxyRuntime {
       dedup: this.dedup,
       activeMessageIds: this.activeMessageIds,
       isMention: (message) => this.isMention(message),
+      groupModeFor: (chatId) => this.groupMode(chatId),
       isFileRelevant: (message, fileName, content) =>
         this.isFileRelevant(message, fileName, content),
       fileDecisionFor: (input) => this.decideFileRead(input),
@@ -2058,6 +2096,9 @@ export class ProxyRuntime {
         },
       ],
       footer: `任务ID：${task.id}`,
+      actions: [
+        { label: "取消任务", action: "task_cancel", taskId: task.id, type: "danger" },
+      ],
     };
     const persisted = await this.tasks.get(task.id).catch(() => undefined);
     const existing = this.resolveTaskCard(task.id, persisted ?? task);
@@ -2162,6 +2203,97 @@ export class ProxyRuntime {
     });
   }
 
+  private isAutoReplyNoticeCard(view: NotificationView): boolean {
+    if (view.noticeType === "auto_reply") return true;
+    return !view.noticeType && /^机器人(?:已自动回复|未发送|已撤回回复|正在回复)/.test(view.title);
+  }
+
+  private async cleanupStaleAutoReplyCards(): Promise<void> {
+    if (!this.options.platform.recallMessage) return;
+    for (const { messageId, view } of this.notificationService.listNotificationViews()) {
+      if (!this.isAutoReplyNoticeCard(view)) continue;
+      const hasActiveRecall = view.sections.some((section) =>
+        section.actions?.some((item) => item.action === "auto_reply_recall"),
+      );
+      if (hasActiveRecall) continue;
+      try {
+        await this.options.platform.recallMessage("", messageId);
+        this.notificationService.removeNotificationView(messageId);
+      } catch (error) {
+        this.logger.warn("failed to dismiss stale auto reply notice card", {
+          messageId,
+          error: toErrorMessage(error),
+        });
+      }
+    }
+  }
+
+  private async updateLegacyAutoReplyCard(replyId: string): Promise<void> {
+    if (!this.options.platform.updateMessage || !this.options.platform.renderNotification) return;
+    const entry = this.notificationService
+      .listNotificationViews()
+      .find(({ view }) =>
+        view.sections.some((section) =>
+          section.actions?.some(
+            (item) => item.action === "auto_reply_recall" && item.replyId === replyId,
+          ),
+        ),
+      );
+    if (!entry) return;
+    const sections = entry.view.sections.map((section) => {
+      const hit = section.actions?.some(
+        (item) => item.action === "auto_reply_recall" && item.replyId === replyId,
+      );
+      if (!hit) return section;
+      const copied = { ...section };
+      delete copied.actions;
+      const meta = copied.meta ?? "";
+      return {
+        ...copied,
+        meta: /已撤回/.test(meta) ? meta : `${meta}${meta ? " · " : ""}已撤回`,
+      };
+    });
+    const anyActive = sections.some((section) =>
+      section.actions?.some((item) => item.action === "auto_reply_recall"),
+    );
+    const suffix = entry.view.title.includes(" · ")
+      ? entry.view.title.slice(entry.view.title.indexOf(" · "))
+      : "";
+    const updated: NotificationView = {
+      ...entry.view,
+      title: anyActive ? entry.view.title : `机器人已撤回回复${suffix}`,
+      sections,
+      footer: anyActive ? entry.view.footer : "回复已撤回；卡片即将自动关闭。",
+      actions: anyActive ? entry.view.actions : [],
+    };
+    try {
+      const rendered = this.options.platform.renderNotification(updated);
+      await this.options.platform.updateMessage(entry.messageId, rendered);
+      this.notificationService.setNotificationView(entry.messageId, updated);
+    } catch (error) {
+      this.logger.warn("failed to update legacy auto reply notice card", {
+        messageId: entry.messageId,
+        error: toErrorMessage(error),
+      });
+      return;
+    }
+    if (!anyActive) {
+      const messageId = entry.messageId;
+      const delay = this.config.cards?.noticeTtlMs ?? 3000;
+      const timer = setTimeout(() => {
+        void (async () => {
+          await this.recallCardMessage(messageId);
+        })().catch((error) => {
+          this.logger.warn("failed to dismiss legacy auto reply notice card", {
+            messageId,
+            error: toErrorMessage(error),
+          });
+        });
+      }, delay);
+      timer.unref?.();
+    }
+  }
+
   private async handleAutoReplyRecall(input: {
     replyId: string;
     actorId: string;
@@ -2177,6 +2309,7 @@ export class ProxyRuntime {
       const shouldReopen = !notice || notice.kind === "owner";
       if (record.status === "recalled") {
         await this.autoReplyNotifier.markRecalled(record.id);
+        if (!notice) await this.updateLegacyAutoReplyCard(record.id);
         const reopened = shouldReopen
           ? await this.approvalService.reopenRecalledReply(record.id)
           : { restored: false };
@@ -2192,6 +2325,7 @@ export class ProxyRuntime {
       }
       await this.sentReplies.markRecalled(record.id);
       await this.autoReplyNotifier.markRecalled(record.id);
+      if (!notice) await this.updateLegacyAutoReplyCard(record.id);
       const reopened = shouldReopen
         ? await this.approvalService.reopenRecalledReply(record.id)
         : { restored: false };
@@ -2793,14 +2927,23 @@ export class ProxyRuntime {
     await this.sentReplies.load();
     await this.cursors.load();
     await this.sessions.load();
+    await this.sessionManager.reconcileSessions().catch((error) => {
+      this.logger.warn("session mapping reconcile failed", { error: toErrorMessage(error) });
+      return 0;
+    });
     await this.sessions.flush();
     await this.taskLinks.load();
     await this.tasks.load();
     await this.pending.load();
+    await this.approvalService.pruneStalePending();
     await this.loadPendingDeleteViews();
     await this.notificationService.loadViews();
+    await this.autoReplyNotifier.load();
+    await this.cleanupStaleAutoReplyCards();
     await this.loadLlmErrorNotified();
     await this.loadModelHealthNotified();
+    await this.loadModelCardState();
+    await this.sweepLegacyModelCards();
     await this.projectStore.load();
     await this.chatContext.load();
     await this.memory.load();
@@ -2847,6 +2990,7 @@ export class ProxyRuntime {
       void this.sweepTaskRuns();
       void this.sweepTaskRetries();
       void this.sweepSessions();
+      void this.sweepWorktrees();
       void this.sweepMessageRetention();
       void this.chatContext.flush();
       void this.memory.flush();
@@ -2864,6 +3008,7 @@ export class ProxyRuntime {
     void this.sweepExpiredApprovals();
     void this.sweepTaskArchive();
     void this.sweepTaskRuns();
+    void this.sweepWorktrees();
     void this.sweepMessageRetention();
     this.started = true;
     await this.writeHeartbeat("running");
@@ -2875,6 +3020,7 @@ export class ProxyRuntime {
     heartbeatTimer.unref?.();
     this.heartbeatTimer = heartbeatTimer;
     void this.permissionBridge.start();
+    void this.questionBridge.start();
     if (this.config.recovery.onStartup) {
       setImmediate(() => {
         void this.recoverOnStartup().catch((error) => {
@@ -2882,6 +3028,12 @@ export class ProxyRuntime {
         });
       });
     }
+    this.modelSwitchReadyAttempts = 0;
+    void this.finishPendingModelSwitch().catch((error) => {
+      this.logger.warn("failed to finalize pending model switch card", {
+        error: toErrorMessage(error),
+      });
+    });
     this.logger.info("runtime started", {
       platform: this.options.platform.platform,
       groups: [...this.groupIds],
@@ -2892,9 +3044,240 @@ export class ProxyRuntime {
     });
   }
 
+  private async loadModelCardState(): Promise<void> {
+    try {
+      const alert = await readJsonFile<{ version?: number; messageId?: string }>(
+        join(this.stateDir, "model-alert-card.json"),
+        {},
+      );
+      if (typeof alert.messageId === "string" && alert.messageId) {
+        this.modelAlertCardMessageId = alert.messageId;
+      }
+    } catch (error) {
+      this.logger.warn("failed to load model alert card state", { error: toErrorMessage(error) });
+    }
+    try {
+      const pending = await readJsonFile<{
+        version?: number;
+        pending?: PendingModelSwitchNotice;
+      }>(join(this.stateDir, "model-switch-pending.json"), {});
+      if (pending.pending && typeof pending.pending.messageId === "string") {
+        this.pendingModelSwitch = pending.pending;
+      }
+    } catch (error) {
+      this.logger.warn("failed to load pending model switch", { error: toErrorMessage(error) });
+    }
+  }
+
+  private async persistModelAlertCard(): Promise<void> {
+    await writeJsonAtomic(join(this.stateDir, "model-alert-card.json"), {
+      version: 1,
+      ...(this.modelAlertCardMessageId ? { messageId: this.modelAlertCardMessageId } : {}),
+    }).catch((error) => {
+      this.logger.warn("failed to persist model alert card state", {
+        error: toErrorMessage(error),
+      });
+    });
+  }
+
+  private async persistPendingModelSwitch(): Promise<void> {
+    await writeJsonAtomic(join(this.stateDir, "model-switch-pending.json"), {
+      version: 1,
+      ...(this.pendingModelSwitch ? { pending: this.pendingModelSwitch } : {}),
+    }).catch((error) => {
+      this.logger.warn("failed to persist pending model switch", {
+        error: toErrorMessage(error),
+      });
+    });
+  }
+
+  private modelConfigLines(source: Record<string, any> = this.config): string[] {
+    const opencode = source.opencode ?? {};
+    const analysis = source.analysis ?? {};
+    const filter = source.filter ?? {};
+    const mode = filter.mode ?? this.config.filter.mode;
+    const filterPrimary =
+      this.modelKey(opencode.filterModel ?? analysis.model) ?? "opencode 默认";
+    const fallbackModels = (opencode.filterFallbackModels ?? [])
+      .filter((item: { enabled?: boolean }) => item?.enabled !== false)
+      .map((item: { providerID?: string; modelID?: string }) =>
+        item?.providerID && item?.modelID
+          ? `${item.providerID}/${item.modelID}`
+          : undefined,
+      )
+      .filter((item: string | undefined): item is string => Boolean(item));
+    const filterChain =
+      mode === "opencode"
+        ? [filterPrimary, ...fallbackModels]
+            .filter((item, index, all) => all.indexOf(item) === index)
+            .join(" → ")
+        : `external: ${filter.baseUrl ?? "未配置"} / ${filter.model ?? "未配置"}`;
+    return [
+      `筛选主模型：${filterPrimary}`,
+      `筛选降级链：${filterChain}`,
+      `分析模型：${this.modelKey(analysis.model) ?? "OpenCode 默认"}`,
+      `扫描模型：${this.modelKey(opencode.scanModel) ?? "OpenCode 默认"}`,
+      `回复模型：${this.modelKey(opencode.replyModel) ?? this.modelKey(analysis.model) ?? "OpenCode 默认"}`,
+    ];
+  }
+
+  private isModelNoticeCard(view: NotificationView): boolean {
+    if (view.noticeType === "model") return true;
+    return !view.noticeType && /^模型(?:质量告警|已切换|切换已生效|切换完成)/.test(view.title);
+  }
+
+  private async recallCardMessage(messageId: string): Promise<void> {
+    if (!this.options.platform.recallMessage) return;
+    const ownerId = this.ownerOpenId() ?? "";
+    await this.options.platform.recallMessage(`user:${ownerId}`, messageId);
+    this.notificationService.removeNotificationView(messageId);
+  }
+
+  private async cleanupOtherModelCards(keepMessageId: string): Promise<void> {
+    for (const { messageId, view } of this.notificationService.listNotificationViews()) {
+      if (messageId === keepMessageId) continue;
+      if (!this.isModelNoticeCard(view)) continue;
+      try {
+        await this.recallCardMessage(messageId);
+      } catch (error) {
+        this.logger.warn("failed to recall stale model notice card", {
+          messageId,
+          error: toErrorMessage(error),
+        });
+      }
+    }
+  }
+
+  private async sendOrUpdateModelCard(view: NotificationView): Promise<string | undefined> {
+    const normalized: NotificationView = { noticeType: "model", ...view };
+    const rendered = this.options.platform.renderNotification?.(normalized);
+    const existingId = this.modelAlertCardMessageId;
+    if (existingId && this.options.platform.updateMessage && rendered?.kind === "card") {
+      try {
+        await this.options.platform.updateMessage(existingId, rendered);
+        this.notificationService.setNotificationView(existingId, normalized);
+        await this.cleanupOtherModelCards(existingId);
+        return existingId;
+      } catch (error) {
+        this.logger.warn("failed to update model notice card; sending a new one", {
+          messageId: existingId,
+          error: toErrorMessage(error),
+        });
+      }
+    }
+    const sent = await this.sendOwnerNotificationResult(normalized);
+    if (!sent.ok || !sent.messageId) return undefined;
+    this.modelAlertCardMessageId = sent.messageId;
+    await this.persistModelAlertCard();
+    await this.cleanupOtherModelCards(sent.messageId);
+    return sent.messageId;
+  }
+
+  private async sweepLegacyModelCards(): Promise<void> {
+    if (!this.options.platform.recallMessage) return;
+    for (const { messageId, view } of this.notificationService.listNotificationViews()) {
+      if (!this.isModelNoticeCard(view)) continue;
+      const hasClose = [
+        ...(view.actions ?? []),
+        ...view.sections.flatMap((section) => section.actions ?? []),
+      ].some((item) => item.action === "card_dismiss" || item.action === "model_error_dismiss");
+      if (hasClose) continue;
+      try {
+        await this.recallCardMessage(messageId);
+      } catch (error) {
+        this.logger.warn("failed to recall legacy model notice card", {
+          messageId,
+          error: toErrorMessage(error),
+        });
+      }
+      if (this.modelAlertCardMessageId === messageId) {
+        this.modelAlertCardMessageId = undefined;
+        await this.persistModelAlertCard();
+      }
+    }
+  }
+
+  private async finishPendingModelSwitch(): Promise<void> {
+    const pending = this.pendingModelSwitch;
+    if (!pending) return;
+    if (!pending.messageId) {
+      this.pendingModelSwitch = undefined;
+      await this.persistPendingModelSwitch();
+      return;
+    }
+    const view: NotificationView = {
+      noticeType: "model",
+      title: `模型切换已生效 · ${pending.targetKey}`,
+      headerMeta: { right: "已重启" },
+      sections: [
+        {
+          title: "切换结果",
+          detail: [
+            `已切换${pending.scopeLabel}到 ${pending.targetKey}。`,
+            pending.changes.length > 0 ? pending.changes.join("；") : "当前配置已是该模型。",
+          ].join("\n"),
+        },
+        {
+          title: "当前模型配置",
+          detail: this.modelConfigLines().join("\n"),
+        },
+      ],
+      footer: `切换请求于 ${formatLocalTime(pending.requestedAt)}；atme-proxy 已于 ${formatLocalTime(Date.now())} 启动完成，新配置已生效。`,
+      actions: [
+        { label: "关闭", action: "card_dismiss", taskId: "__notice__", type: "default" },
+      ],
+    };
+    const rendered = this.options.platform.renderNotification?.(view);
+    if (rendered?.kind === "card" && this.options.platform.updateMessage) {
+      try {
+        await this.options.platform.updateMessage(pending.messageId, rendered);
+        this.notificationService.setNotificationView(pending.messageId, view);
+        this.modelAlertCardMessageId = pending.messageId;
+        await this.persistModelAlertCard();
+        await this.cleanupOtherModelCards(pending.messageId);
+        this.logger.info("model switch card marked ready", {
+          messageId: pending.messageId,
+          targetKey: pending.targetKey,
+        });
+        this.modelSwitchReadyAttempts = 0;
+        this.pendingModelSwitch = undefined;
+        await this.persistPendingModelSwitch();
+        return;
+      } catch (error) {
+        this.modelSwitchReadyAttempts += 1;
+        this.logger.warn("failed to update model switch card after restart", {
+          messageId: pending.messageId,
+          attempt: this.modelSwitchReadyAttempts,
+          error: toErrorMessage(error),
+        });
+        if (this.modelSwitchReadyAttempts >= 3) {
+          this.logger.warn("abandoning model switch card ready update after retries", {
+            messageId: pending.messageId,
+          });
+          this.modelSwitchReadyAttempts = 0;
+          this.pendingModelSwitch = undefined;
+          await this.persistPendingModelSwitch();
+          return;
+        }
+        const timer = setTimeout(() => {
+          void this.finishPendingModelSwitch().catch((retryError) => {
+            this.logger.warn("model switch card ready retry failed", {
+              error: toErrorMessage(retryError),
+            });
+          });
+        }, 10_000);
+        timer.unref?.();
+        return;
+      }
+    }
+    this.pendingModelSwitch = undefined;
+    await this.persistPendingModelSwitch();
+  }
+
   async stop(): Promise<void> {
     if (!this.started) return;
     await this.autoReplyNotifier.flush().catch(() => undefined);
+    await this.autoReplyNotifier.flushPersist().catch(() => undefined);
     this.autoReplyNotifier.dispose();
     this.started = false;
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
@@ -2903,6 +3286,7 @@ export class ProxyRuntime {
       this.logger.warn("failed to write stopped heartbeat", { error: toErrorMessage(error) });
     });
     this.permissionBridge.stop();
+    this.questionBridge.stop();
     if (this.sweepTimer) clearInterval(this.sweepTimer);
     this.sweepTimer = undefined;
     if (this.profileTimer) clearInterval(this.profileTimer);
@@ -2980,6 +3364,29 @@ export class ProxyRuntime {
         messageId: message.messageId,
       });
       return;
+    }
+    if (message.chat.kind === "group") {
+      const mode = this.groupMode(message.chat.id);
+      if (mode === "silent") {
+        this.logger.info("ignoring message from silent group", {
+          chatId: message.chat.id,
+          chatName,
+          messageId: message.messageId,
+        });
+        return;
+      }
+      if (
+        mode === "mention_only" &&
+        !this.isMentionMe(message) &&
+        !this.isMentionBot(message)
+      ) {
+        this.logger.info("ignoring non-mention message in mention_only group", {
+          chatId: message.chat.id,
+          chatName,
+          messageId: message.messageId,
+        });
+        return;
+      }
     }
     await this.ensureGroupWorkspace(
       message.chat.id,
@@ -3151,6 +3558,10 @@ export class ProxyRuntime {
     return this.isMentionMe(message) || this.isMentionBot(message);
   }
 
+  private groupMode(chatId: string): "work" | "mention_only" | "silent" {
+    return this.config.platforms.feishu.groups.find((group) => group.chatId === chatId)?.mode ?? "work";
+  }
+
   private isMentionMe(message: IncomingMessage): boolean {
     const me = this.ownerOpenId();
     const ownerName = this.config.platforms.feishu.me.name;
@@ -3213,7 +3624,9 @@ export class ProxyRuntime {
     }
   }
 
-  private async persistGroups(groups: Array<{ chatId: string; name?: string }>): Promise<void> {
+  private async persistGroups(
+    groups: Array<{ chatId: string; name?: string; mode?: "work" | "mention_only" | "silent" }>,
+  ): Promise<void> {
     const path = this.options.loaded.path;
     if (!path) return;
     try {
@@ -3231,6 +3644,7 @@ export class ProxyRuntime {
             chatId: group.chatId,
             ...(group.name ? { name: group.name } : {}),
             enabled: true,
+            mode: group.mode ?? "mention_only",
             project: { secondary: [] },
           });
         }
@@ -3280,7 +3694,7 @@ export class ProxyRuntime {
     const name = (await this.fetchChatName(event.chatId)) ?? event.chatId;
     this.notificationService.rememberChatName(event.chatId, name);
     this.groupIds.add(event.chatId);
-    await this.persistGroups([{ chatId: event.chatId, name }]);
+    await this.persistGroups([{ chatId: event.chatId, name, mode: "mention_only" }]);
     this.logger.info("bot added to chat", {
       chatId: event.chatId,
       chatName: name,
@@ -3290,7 +3704,7 @@ export class ProxyRuntime {
     await this.sendToOwner(
       [
         `机器人已被加入群：${name}`,
-        "已自动加入处理白名单；后续启动会自动同步群列表。",
+        "已按「仅 @ 触发」模式加入白名单（不扫描普通群消息）；需要完整参与请私聊配置群模式为 work。",
         "",
         `群名候选：${name}`,
         "如果确认这是项目/产品群，请私聊回复：",
@@ -3442,6 +3856,22 @@ export class ProxyRuntime {
           taskId: task.id,
           error: toErrorMessage(error),
         });
+      });
+    }
+  }
+
+  private async sweepWorktrees(): Promise<void> {
+    const ttlMs = (this.config.policy.worktreeTtlDays ?? 30) * 86_400_000;
+    if (ttlMs <= 0) return;
+    const tasks = await this.tasks.list().catch(() => []);
+    const result = await this.executionService.sweepWorktrees({ tasks, ttlMs }).catch((error) => {
+      this.logger.warn("worktree sweep failed", { error: toErrorMessage(error) });
+      return undefined;
+    });
+    if (result && result.removed > 0) {
+      this.logger.info("stale worktrees cleaned", {
+        removed: result.removed,
+        ...(Object.keys(result.skipped).length > 0 ? { skipped: result.skipped } : {}),
       });
     }
   }
@@ -3677,6 +4107,15 @@ export class ProxyRuntime {
       .replace(/(帮我|请你|麻烦|去|在|到|从|上|群里|群消息|群|里|找一下|查一下|搜一下|找|查|搜|看一下|看看|看|最近|昨天|今天|前天|消息|内容|记录|关于|相关|的|一下)/g, " ")
       .replace(/\s+/g, " ")
       .trim();
+  }
+
+  private async handleQuestionReply(message: IncomingMessage): Promise<string | undefined> {
+    if (message.chat.kind !== "direct" || message.sender.id !== this.ownerOpenId()) return undefined;
+    if (message.text.trim().startsWith("/")) return undefined;
+    if (!this.questionBridge.pendingCount()) return undefined;
+    const result = await this.questionBridge.answerText(message.text);
+    if (!result.handled) return undefined;
+    return result.message ?? "已提交答案";
   }
 
   private async handlePermissionReply(message: IncomingMessage): Promise<string | undefined> {
@@ -4576,6 +5015,13 @@ export class ProxyRuntime {
     if (this.dedup.has(dedupKey, message.chat.id) || this.activeMessageIds.has(dedupKey)) return;
     this.activeMessageIds.add(dedupKey);
     void this.acknowledge(message);
+    const questionReply = await this.handleQuestionReply(message);
+    if (questionReply) {
+      await this.safeReply(message, questionReply);
+      await this.markProcessed(message);
+      this.activeMessageIds.delete(dedupKey);
+      return;
+    }
     if (await this.fileDownloadService.handle(message)) {
       this.activeMessageIds.delete(dedupKey);
       return;
@@ -5719,22 +6165,72 @@ export class ProxyRuntime {
           replyId: action.replyId,
           actorId: action.actor.id,
         });
-        result = { ok: recalled.ok, toast: recalled.text };
+        result = {
+          ok: recalled.ok,
+          toast: recalled.text,
+          ...(recalled.ok ? { suppressToast: true } : {}),
+        };
       }
     } else if (action.action === "reply_edit_save") {
       result = await this.onReplyEditSave(action);
+    } else if (
+      action.action === "question_option" ||
+      action.action === "question_submit" ||
+      action.action === "question_reject"
+    ) {
+      if (!(await this.approvalService.isAuthorizedActor(action.actor))) {
+        result = { ok: false, toast: "无权操作" };
+      } else {
+        const outcome =
+          action.action === "question_option"
+            ? await this.questionBridge.selectOption(action.taskId, action.choice ?? "")
+            : action.action === "question_submit"
+              ? await this.questionBridge.submit(action.taskId)
+              : await this.questionBridge.reject(action.taskId);
+        result = {
+          ok: outcome.ok,
+          toast: outcome.message,
+          ...(outcome.ok ? { suppressToast: true } : {}),
+        };
+      }
     } else if (action.action === "card_dismiss") {
-      result = (await this.approvalService.isAuthorizedActor(action.actor))
-        ? { ok: true, toast: "已关闭", deleteMessage: true }
-        : { ok: false, toast: "无权操作" };
+      if (!(await this.approvalService.isAuthorizedActor(action.actor))) {
+        result = { ok: false, toast: "无权操作" };
+      } else {
+        if (action.messageId) {
+          this.autoReplyNotifier.forgetCardByMessageId(action.messageId);
+          if (action.messageId === this.modelAlertCardMessageId) {
+            this.modelAlertCardMessageId = undefined;
+            await this.persistModelAlertCard();
+          }
+          const view = this.notificationService.getNotificationView(action.messageId);
+          if (view && this.isAutoReplyNoticeCard(view)) {
+            this.notificationService.removeNotificationView(action.messageId);
+          }
+        }
+        result = { ok: true, toast: "已关闭", deleteMessage: true };
+      }
     } else if (action.action === "auto_reply_accept") {
-      result = (await this.approvalService.isAuthorizedActor(action.actor))
-        ? { ok: true, toast: "已确认保留", deleteMessage: true }
-        : { ok: false, toast: "无权操作" };
+      if (!(await this.approvalService.isAuthorizedActor(action.actor))) {
+        result = { ok: false, toast: "无权操作" };
+      } else {
+        if (action.messageId) this.autoReplyNotifier.forgetCardByMessageId(action.messageId);
+        result = { ok: true, toast: "已确认保留", deleteMessage: true };
+      }
+    } else if (
+      action.action === "model_switch_all" ||
+      action.action === "model_switch_answer" ||
+      action.action === "model_switch_filter"
+    ) {
+      result = await this.handleModelSwitchAction(action);
     } else if (action.action === "model_error_dismiss") {
       if (!(await this.approvalService.isAuthorizedActor(action.actor))) {
         result = { ok: false, toast: "无权操作" };
       } else {
+        if (action.messageId && action.messageId === this.modelAlertCardMessageId) {
+          this.modelAlertCardMessageId = undefined;
+          await this.persistModelAlertCard();
+        }
         result = { ok: true, toast: "已忽略", deleteMessage: true };
       }
     } else if (
@@ -6943,7 +7439,7 @@ export class ProxyRuntime {
     });
   }
 
-  private modelKey(model?: { providerID: string; modelID: string }): string | undefined {
+  private modelKey(model?: { providerID?: string; modelID?: string }): string | undefined {
     return model?.providerID && model.modelID ? `${model.providerID}/${model.modelID}` : undefined;
   }
 
@@ -6999,6 +7495,246 @@ export class ProxyRuntime {
     return { model: next, reason: "当前模型链中的下一个可用模型" };
   }
 
+  private shortModelLabel(model: string): string {
+    const modelID = model.includes("/") ? model.slice(model.indexOf("/") + 1) : model;
+    if (/free/i.test(modelID)) return "Free";
+    return modelID.length > 18 ? `${modelID.slice(0, 16)}…` : modelID;
+  }
+
+  private modelSwitchActions(model: string): NotificationAction[] {
+    const label = this.shortModelLabel(model);
+    return [
+      {
+        label: `全部切到 ${label}`,
+        action: "model_switch_all",
+        taskId: "__notice__",
+        model,
+        type: "primary",
+      },
+      {
+        label: `分析/回复切到 ${label}`,
+        action: "model_switch_answer",
+        taskId: "__notice__",
+        model,
+        type: "default",
+      },
+      {
+        label: `仅筛选切到 ${label}`,
+        action: "model_switch_filter",
+        taskId: "__notice__",
+        model,
+        type: "default",
+      },
+    ];
+  }
+
+  private parseModelKey(model: string): { providerID: string; modelID: string } | undefined {
+    const index = model.indexOf("/");
+    if (index <= 0 || index === model.length - 1) return undefined;
+    const providerID = model.slice(0, index);
+    const modelID = model.slice(index + 1);
+    if (!providerID || !modelID) return undefined;
+    return { providerID, modelID };
+  }
+
+  private handleModelSwitchAction(action: PlatformAction): Promise<PlatformActionResult> {
+    const task = this.modelSwitchChain
+      .catch(() => undefined)
+      .then(() => this.performModelSwitch(action));
+    this.modelSwitchChain = task.catch(() => undefined);
+    return task;
+  }
+
+  private async performModelSwitch(action: PlatformAction): Promise<PlatformActionResult> {
+    if (!(await this.approvalService.isAuthorizedActor(action.actor))) {
+      return { ok: false, toast: "无权操作" };
+    }
+    const scope: "all" | "filter" | "answer" =
+      action.action === "model_switch_all"
+        ? "all"
+        : action.action === "model_switch_filter"
+          ? "filter"
+          : "answer";
+    const model = action.model?.trim() ?? "";
+    const target = this.parseModelKey(model);
+    if (!target) return { ok: false, toast: "无效模型标识" };
+    const targetKey = `${target.providerID}/${target.modelID}`;
+    if (!this.modelChainModels().includes(targetKey)) {
+      return { ok: false, toast: `模型不在当前模型链中：${targetKey}` };
+    }
+    const configPath = this.options.loaded.path;
+    if (!configPath) return { ok: false, toast: "未找到配置文件路径" };
+    let raw: Record<string, any> | undefined;
+    try {
+      raw = await readJsonFile<Record<string, any> | undefined>(configPath, undefined);
+    } catch (error) {
+      return { ok: false, toast: `读取配置失败：${toErrorMessage(error)}` };
+    }
+    if (!raw || typeof raw !== "object") {
+      return { ok: false, toast: "配置文件不存在，无法持久化切换" };
+    }
+    const opencode = (raw.opencode ??= {});
+    const analysis = (raw.analysis ??= {});
+    const existingFallbacks = Array.isArray(opencode.filterFallbackModels)
+      ? (opencode.filterFallbackModels as Array<{ providerID?: string; modelID?: string; enabled?: boolean }>)
+      : [];
+    const previousPrimary = opencode.filterModel ?? analysis.model ?? this.config.opencode.filterModel;
+    const previousPrimaryKey = this.modelKey(previousPrimary);
+    const currentFallbackKeys = existingFallbacks
+      .filter((item) => item?.providerID && item?.modelID)
+      .map((item) => `${item.providerID}/${item.modelID}`);
+    const nextFallbacks = existingFallbacks.filter(
+      (item) =>
+        item?.providerID &&
+        item?.modelID &&
+        `${item.providerID}/${item.modelID}` !== targetKey,
+    );
+    if (
+      previousPrimary &&
+      previousPrimaryKey &&
+      previousPrimaryKey !== targetKey &&
+      !currentFallbackKeys.includes(previousPrimaryKey)
+    ) {
+      nextFallbacks.unshift({
+        providerID: previousPrimary.providerID,
+        modelID: previousPrimary.modelID,
+        enabled: true,
+      });
+    }
+    const changes: string[] = [];
+    if (scope === "all" || scope === "filter") {
+      if (this.modelKey(opencode.filterModel ?? analysis.model) !== targetKey) {
+        changes.push(`筛选主模型 → ${targetKey}`);
+      }
+      opencode.filterModel = { ...target, enabled: true };
+      if (currentFallbackKeys.includes(targetKey)) {
+        opencode.filterFallbackModels = nextFallbacks;
+        changes.push(`筛选降级链移除 ${targetKey}`);
+      } else {
+        opencode.filterFallbackModels = nextFallbacks;
+      }
+    }
+    if (scope === "all" || scope === "answer") {
+      const currentReply = opencode.replyModel ?? analysis.model;
+      if (this.modelKey(analysis.model) !== targetKey) {
+        changes.push(`分析模型 → ${targetKey}`);
+      }
+      analysis.model = { ...target };
+      raw.analysis = analysis;
+      if (this.modelKey(currentReply) !== targetKey) {
+        changes.push(`回复模型 → ${targetKey}`);
+      }
+      opencode.replyModel = { ...target };
+    }
+    if (scope === "all") {
+      if (this.modelKey(opencode.scanModel) !== targetKey) {
+        changes.push(`扫描模型 → ${targetKey}`);
+      }
+      opencode.scanModel = { ...target, enabled: true };
+    }
+    const scopeLabel =
+      scope === "all" ? "全部角色" : scope === "filter" ? "筛选" : "分析/回复";
+    if (changes.length > 0) {
+      try {
+        const mode = (await stat(configPath).catch(() => undefined))?.mode ?? 0o600;
+        await writeJsonAtomic(configPath, raw, { mode: mode & 0o777 });
+      } catch (error) {
+        return { ok: false, toast: `写入配置失败：${toErrorMessage(error)}` };
+      }
+      await this.audit.append({
+        actor: action.actor,
+        action: "model_switched",
+        details: { model: targetKey, scope, changes },
+      });
+    }
+    const changed = changes.length > 0;
+    const restart = changed ? this.options.restart : undefined;
+    const toast = changed
+      ? `已切换${scopeLabel}到 ${targetKey}`
+      : `${scopeLabel}已经是 ${targetKey}，无需切换`;
+    const result: PlatformActionResult = {
+      ok: true,
+      toast: restart
+        ? `${toast}，服务即将重启生效`
+        : changed
+          ? `${toast}，重启 atme-proxy 后生效`
+          : toast,
+    };
+    const displayConfig = raw as Record<string, any>;
+    if (action.messageId) {
+      const updated: NotificationView = {
+        noticeType: "model",
+        title: changed ? `模型已切换 · ${targetKey}` : `模型配置未变 · ${targetKey}`,
+        headerMeta: { right: restart ? "重启中" : changed ? "待重启" : "无需切换" },
+        sections: [
+          {
+            title: "切换结果",
+            detail: [
+              changed ? `已切换${scopeLabel}到 ${targetKey}。` : `${scopeLabel}已经是 ${targetKey}，无需修改。`,
+              ...(changes.length > 0 ? changes : []),
+              ...(changed
+                ? [
+                    restart
+                      ? "配置已写入 config.json，服务正在重启，完成后本卡片会自动更新。"
+                      : "配置已写入 config.json，重启 atme-proxy 后生效。",
+                  ]
+                : []),
+            ].join("\n"),
+          },
+          {
+            title: "当前模型配置",
+            detail: this.modelConfigLines(displayConfig).join("\n"),
+          },
+        ],
+        footer: restart
+          ? `atme-proxy 正在重启（${formatLocalTime(Date.now())}）；重启完成后本卡片会更新为已生效。`
+          : changed
+            ? `配置已写入 config.json（${formatLocalTime(Date.now())}）；重启后生效。`
+            : `未修改配置（${formatLocalTime(Date.now())}）。`,
+        actions: [
+          { label: "关闭", action: "card_dismiss", taskId: "__notice__", type: "default" },
+        ],
+      };
+      this.modelAlertCardMessageId = action.messageId;
+      await this.persistModelAlertCard();
+      this.notificationService.setNotificationView(action.messageId, updated);
+      await this.cleanupOtherModelCards(action.messageId);
+      const rendered = this.options.platform.renderNotification?.(updated);
+      if (rendered?.kind === "card" && this.options.platform.updateMessage) {
+        try {
+          await this.options.platform.updateMessage(action.messageId, rendered);
+        } catch (error) {
+          this.logger.warn("failed to update model switch card in place", {
+            messageId: action.messageId,
+            error: toErrorMessage(error),
+          });
+          result.card = rendered.card;
+        }
+      } else if (rendered?.kind === "card") {
+        result.card = rendered.card;
+      }
+    }
+    if (restart) {
+      this.pendingModelSwitch = {
+        messageId: action.messageId ?? this.modelAlertCardMessageId ?? "",
+        targetKey,
+        scopeLabel,
+        changes,
+        requestedAt: Date.now(),
+      };
+      await this.persistPendingModelSwitch();
+      const timer = setTimeout(() => {
+        try {
+          restart();
+        } catch (error) {
+          this.logger.warn("model switch restart failed", { error: toErrorMessage(error) });
+        }
+      }, 1500);
+      timer.unref?.();
+    }
+    return result;
+  }
+
   private observeModelAttempt(attempt: ModelAttempt): void {
     this.modelHealth.record(attempt);
     if (attempt.ok) return;
@@ -7026,19 +7762,9 @@ export class ProxyRuntime {
     if (!this.notificationService) return;
     const recommendation = this.recommendModel(attempt.model);
     const chain = this.modelChainModels();
-    const filterPrimary =
-      this.modelKey(this.config.opencode.filterModel ?? this.config.analysis.model) ??
-      "opencode 默认";
-    const fallbackModels = (this.config.opencode.filterFallbackModels ?? [])
-      .filter((item) => (item as { enabled?: boolean }).enabled !== false)
-      .map((item) => this.modelKey(item))
-      .filter((item): item is string => Boolean(item));
-    const filterChain =
-      this.config.filter.mode === "opencode"
-        ? [filterPrimary, ...fallbackModels].filter((item, index, all) => all.indexOf(item) === index).join(" → ")
-        : `external: ${this.config.filter.baseUrl ?? "未配置"} / ${this.config.filter.model ?? "未配置"}`;
     const health = this.modelHealth.snapshot().find((item) => item.model === attempt.model);
-    await this.sendOwnerNotification({
+    await this.sendOrUpdateModelCard({
+      noticeType: "model",
       title: `模型质量告警 · ${attempt.model}`,
       headerMeta: { right: attempt.kind ?? "failure" },
       sections: [
@@ -7054,26 +7780,22 @@ export class ProxyRuntime {
         },
         {
           title: "当前模型配置",
-          detail: [
-            `筛选主模型：${filterPrimary}`,
-            `筛选降级链：${filterChain}`,
-            `分析模型：${this.modelKey(this.config.analysis.model) ?? "OpenCode 默认"}`,
-            `扫描模型：${this.modelKey(this.config.opencode.scanModel) ?? "OpenCode 默认"}`,
-            `回复模型：${this.modelKey(this.config.opencode.replyModel) ?? this.modelKey(this.config.analysis.model) ?? "OpenCode 默认"}`,
-            `当前链：#${chain.join(" / ")}`,
-          ].join("\n"),
+          detail: [...this.modelConfigLines(), `当前链：#${chain.join(" / ")}`].join("\n"),
         },
         {
           title: "切换建议",
           detail: [
             `建议切换到 ${recommendation.model}（${recommendation.reason}）。`,
-            "修改 config.json 的 opencode.filterModel / filterFallbackModels 后重启 atme-proxy 生效。",
+            "点击下方按钮可直接写入 config.json 并自动重启 atme-proxy 生效。",
             "发送 /模型 可查看各模型健康和当前配置。",
           ].join("\n"),
+          actions: this.modelSwitchActions(recommendation.model),
         },
       ],
-      footer: "同一模型 10 分钟内多次失败才提醒，15 分钟内最多一次；不会自动修改配置。",
-      actions: [{ label: "忽略", action: "model_error_dismiss", taskId: "__notice__" }],
+      footer: "同一模型 10 分钟内多次失败才提醒，15 分钟内最多一次；点击按钮才会修改配置。",
+      actions: [
+        { label: "关闭", action: "card_dismiss", taskId: "__notice__", type: "default" },
+      ],
     });
   }
 

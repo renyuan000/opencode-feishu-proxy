@@ -93,3 +93,51 @@ test("prepares sibling project worktrees under one task workspace", async () => 
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("cleanupClean protects dirty and unmerged worktrees, removes merged clean one", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-cleanup-"));
+  try {
+    const repoPath = join(dir, "repo");
+    await repo(repoPath);
+    const executor = new GitExecutor({ worktreeRoot: join(dir, "global"), timeoutMs: 10_000 });
+    const worktree = await executor.prepare(
+      {
+        id: "repo",
+        path: repoPath,
+        defaultBranch: "HEAD",
+        testCommand: [],
+        lintCommand: [],
+        allowPush: false,
+        allowMerge: false,
+      },
+      "task-clean",
+      { root: join(dir, "worktrees"), name: "repo" },
+    );
+    await writeFile(join(worktree.path, "dirty.txt"), "dirty\n");
+    assert.equal(
+      await executor.cleanupClean(worktree, repoPath, "HEAD"),
+      "dirty",
+    );
+    await rm(join(worktree.path, "dirty.txt"));
+    await writeFile(join(worktree.path, "README.md"), "changed\n");
+    await executor.commitAll(worktree, "test change");
+    assert.equal(
+      await executor.cleanupClean(worktree, repoPath, "HEAD"),
+      "unmerged",
+    );
+    const branch = (await run("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd: repoPath })).stdout.trim();
+    await run("git", ["merge", "--no-ff", "-m", "merge test", worktree.branch], { cwd: repoPath });
+    assert.equal(
+      await executor.cleanupClean(worktree, repoPath, branch),
+      "removed",
+    );
+    const dirExists = await stat(worktree.path).then(() => true, () => false);
+    assert.equal(dirExists, false);
+    const branches = (await run("git", ["branch", "--list", worktree.branch], { cwd: repoPath })).stdout.trim();
+    assert.equal(branches, "");
+    // second cleanup of missing worktree is a no-op
+    assert.equal(await executor.cleanupClean(worktree, repoPath, branch), "missing");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

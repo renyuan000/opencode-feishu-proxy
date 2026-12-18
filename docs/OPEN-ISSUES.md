@@ -1,7 +1,7 @@
 # Open Issues
 
-Updated: 2026-12-17
-Baseline: `a91a14b`
+Updated: 2026-12-18
+Baseline: `d9f8b1e`
 Status: current (issues / gaps only)
 
 This file tracks known open issues and current gaps. **Historical issues already
@@ -261,7 +261,7 @@ fixed should not remain as current blockers.** Current behavior reference:
 
 ## P2 Operations / E2E
 
-- Real Feishu + OpenCode E2E is still incomplete.
+- Real Feishu + OpenCode E2E: manual read-only workflow added (`.github/workflows/e2e-smoke.yml`); full "approval→execution→test→diff" still needs a dedicated regression harness.
 - Existing old candidate/`needs_info` tasks are not automatically cleaned; owner actions are still needed.
 - `.opencode/MEMORY.md` and `.opencode/memory/` are local-only and intentionally untracked.
 - API keys are not committed; real config lives outside the repository.
@@ -312,8 +312,8 @@ Conclusions:
 
 ### P0 / Harness reliability（仍未完成）
 
-- Real Feishu + real OpenCode 完整 E2E 仍未成为强制 CI 门禁（已有只读 `e2e:smoke` 脚本；"审批→执行→测试→diff"完整链路未固定回归）。
-- 旧任务（`needs_info/group_scan`）与旧 OpenCode session 缺少自动清理/迁移；已有任务 TTL 归档、needs_info 90 天、tombstone 720 天；原始消息 retention 当前配置 `enabled=false`。
+- Real Feishu + real OpenCode 完整 E2E 仍未成为强制 CI 门禁（已有只读 `e2e:smoke` 脚本与手动 `E2E Smoke (read-only)` workflow；"审批→执行→测试→diff"完整链路仍需专用回归）。
+- 旧任务（`needs_info/group_scan`）与旧 OpenCode session 缺少自动清理/迁移；启动时已对账失效 session 映射并清理 child session；主/filter 长期空闲 session 仍靠手动脚本；原始消息 retention 当前配置 `enabled=false`。
 - 旧筛选失败批次（无 `cardMessageId`）的兼容迁移：基本已 moot（`loadFailedBatches` 超过 1 小时即丢弃，旧批次早已过期）。
 
 ### 已完成（2026-12-18 校准）
@@ -347,6 +347,6 @@ Conclusions:
 - 文档 map-reduce 摘要、无目录大文档选章、扫描件 OCR/视觉兜底未完成。
 - 跨聊天来源元数据与 owner-only 隐私门控仍部分实现。
 - token 硬预算、每日执行次数上限未强制。
-- worktree TTL 清理、日志轮转、Mock 飞书集成、插件模式真实加载验证未完成。
+- worktree TTL 清理、日志轮转已实现；Mock 飞书集成、插件模式真实加载验证仍未完成（插件 smoke 步骤见 docs/OPS.md）。
 - `docs/INDEX.md` 已建，但历史快照（`BACKLOG`/`HANDOFF`/旧审计）仍需定期归档清理。
 - i18n 仍为外部化债务（见 `docs/I18N-BACKLOG.md`）。

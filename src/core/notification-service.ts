@@ -75,6 +75,15 @@ export class NotificationService {
     return this.views.get(messageId);
   }
 
+  listNotificationViews(): Array<{ messageId: string; view: NotificationView }> {
+    return [...this.views.entries()].map(([messageId, view]) => ({ messageId, view }));
+  }
+
+  removeNotificationView(messageId: string): void {
+    if (!this.views.delete(messageId)) return;
+    this.persistViews();
+  }
+
   setNotificationView(messageId: string, view: NotificationView): void {
     this.views.set(messageId, view);
     while (this.views.size > MAX_VIEWS) {

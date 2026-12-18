@@ -1,0 +1,196 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { QuestionBridge, parseQuestionText } from "../src/core/question-bridge.js";
+import type { OpenCodeBridge } from "../src/core/opencode.js";
+import type { NotificationView } from "../src/core/types.js";
+
+const logger = { info() {}, warn() {}, debug() {}, error() {}, child() { return this; } } as never;
+
+function setup(options: { events?: any[] } = {}) {
+  const sent: NotificationView[] = [];
+  const updates: Array<{ messageId: string; view: NotificationView }> = [];
+  const replies: Array<{ requestID: string; answers: string[][] }> = [];
+  const rejects: string[] = [];
+  let releaseStreamed: (() => void) | undefined;
+  const streamGate = new Promise<void>((resolve) => {
+    releaseStreamed = resolve;
+  });
+  const bridge = {
+    getClient: () => ({
+      question: {
+        list: async () => ({ data: [] }),
+        reply: async (input: { requestID: string; answers: string[][] }) => {
+          replies.push(input);
+          return { data: true };
+        },
+        reject: async (input: { requestID: string }) => {
+          rejects.push(input.requestID);
+          return { data: true };
+        },
+      },
+      event: {
+        subscribe: async () => ({
+          stream: (async function* () {
+            await streamGate;
+            for (const event of options.events ?? []) yield event;
+            await new Promise(() => {});
+          })(),
+        }),
+      },
+    }),
+  } as unknown as OpenCodeBridge;
+  const questionBridge = new QuestionBridge({
+    bridge,
+    send: async (view) => {
+      sent.push(view);
+      return { ok: true, messageId: `card_${sent.length}` };
+    },
+    updateCard: async (messageId, view) => {
+      updates.push({ messageId, view });
+    },
+    logger,
+  });
+  return { questionBridge, sent, updates, replies, rejects, releaseStreamed };
+}
+
+const singleQuestion = [
+  {
+    question: "要用哪个环境？",
+    header: "环境",
+    options: [
+      { label: "测试", description: "test env" },
+      { label: "生产", description: "prod env" },
+    ],
+  },
+];
+
+const multiQuestions = [
+  {
+    question: "选择部署目标",
+    header: "目标",
+    multiple: true,
+    options: [{ label: "118" }, { label: "122" }],
+  },
+  {
+    question: "是否重启服务？",
+    header: "重启",
+    options: [{ label: "是" }, { label: "否" }],
+  },
+];
+
+test("question asked event shows card and option click replies once", async () => {
+  const ctx = setup();
+  await ctx.questionBridge.start();
+  ctx.releaseStreamed?.();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  // Simulate asked via direct event path through sync not available; use private handler through text flow is not exposed.
+  const anyBridge = ctx.questionBridge as any;
+  await anyBridge.handleAsked({
+    id: "q1",
+    sessionID: "ses_1",
+    questions: singleQuestion,
+  });
+  assert.equal(ctx.sent.length, 1);
+  assert.equal(ctx.sent[0]?.title, "OpenCode 需要你确认");
+  assert.match(JSON.stringify(ctx.sent[0]), /question_option/);
+  assert.equal(ctx.questionBridge.pendingCount(), 1);
+
+  const result = await ctx.questionBridge.selectOption("q1", "0:1");
+  assert.equal(result.ok, true);
+  assert.deepEqual(ctx.replies, [{ requestID: "q1", answers: [["生产"]] }]);
+  assert.equal(ctx.updates.at(-1)?.messageId, "card_1");
+  assert.match(ctx.updates.at(-1)?.view.title ?? "", /问题已回答/);
+  assert.equal(ctx.questionBridge.pendingCount(), 0);
+
+  const duplicate = await ctx.questionBridge.selectOption("q1", "0:0");
+  assert.equal(duplicate.ok, true);
+  assert.equal(ctx.replies.length, 1);
+  ctx.questionBridge.stop();
+});
+
+test("multi question selection requires submit and rejects incomplete", async () => {
+  const ctx = setup();
+  const anyBridge = ctx.questionBridge as any;
+  await anyBridge.handleAsked({
+    id: "q2",
+    sessionID: "ses_2",
+    questions: multiQuestions,
+  });
+  await ctx.questionBridge.selectOption("q2", "0:0");
+  await ctx.questionBridge.selectOption("q2", "0:1");
+  await ctx.questionBridge.selectOption("q2", "0:1");
+  assert.equal(ctx.replies.length, 0);
+  const incomplete = await ctx.questionBridge.submit("q2");
+  assert.equal(incomplete.ok, false);
+  assert.match(incomplete.message, /第 2 题/);
+  await ctx.questionBridge.selectOption("q2", "1:0");
+  const done = await ctx.questionBridge.submit("q2");
+  assert.equal(done.ok, true);
+  assert.deepEqual(ctx.replies, [
+    { requestID: "q2", answers: [["118"], ["是"]] },
+  ]);
+  const view = ctx.updates.at(-1)?.view;
+  assert.match(view?.title ?? "", /问题已回答/);
+  assert.deepEqual(
+    view?.actions?.map((item) => item.action),
+    ["card_dismiss"],
+  );
+  ctx.questionBridge.stop();
+});
+
+test("owner text reply parses numbers, labels and custom answers", async () => {
+  assert.deepEqual(parseQuestionText("2", singleQuestion), [["生产"]]);
+  assert.deepEqual(parseQuestionText("测试", singleQuestion), [["测试"]]);
+  assert.deepEqual(parseQuestionText("1,2", multiQuestions), undefined);
+  assert.deepEqual(parseQuestionText("1,2\n1", multiQuestions), [["118", "122"], ["是"]]);
+  assert.deepEqual(
+    parseQuestionText("我自己的说明", [
+      { question: "备注", options: [], custom: true },
+    ]),
+    [["我自己的说明"]],
+  );
+
+  const ctx = setup();
+  const anyBridge = ctx.questionBridge as any;
+  await anyBridge.handleAsked({ id: "q3", questions: singleQuestion });
+  const result = await ctx.questionBridge.answerText("2");
+  assert.equal(result.handled, true);
+  assert.match(result.message ?? "", /已提交答案/);
+  assert.deepEqual(ctx.replies, [{ requestID: "q3", answers: [["生产"]] }]);
+  ctx.questionBridge.stop();
+});
+
+test("question reject calls API and updates card", async () => {
+  const ctx = setup();
+  const anyBridge = ctx.questionBridge as any;
+  await anyBridge.handleAsked({ id: "q4", questions: singleQuestion });
+  const result = await ctx.questionBridge.reject("q4");
+  assert.equal(result.ok, true);
+  assert.deepEqual(ctx.rejects, ["q4"]);
+  assert.match(ctx.updates.at(-1)?.view.title ?? "", /问题已拒绝/);
+  assert.equal(ctx.questionBridge.pendingCount(), 0);
+  ctx.questionBridge.stop();
+});
+
+test("question event stream renders asked and updates on external reply", async () => {
+  const ctx = setup({
+    events: [
+      { type: "question.asked", data: { id: "q5", sessionID: "ses_5", questions: singleQuestion } },
+      {
+        type: "question.replied",
+        data: { sessionID: "ses_5", requestID: "q5", answers: [["测试"]] },
+      },
+    ],
+  });
+  await ctx.questionBridge.start();
+  ctx.releaseStreamed?.();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(ctx.sent.length, 1);
+  assert.equal(ctx.sent[0]?.title, "OpenCode 需要你确认");
+  assert.equal(ctx.updates.length, 1);
+  const view = ctx.updates[0]?.view;
+  assert.match(view?.title ?? "", /问题已回答/);
+  assert.match(JSON.stringify(view), /测试/);
+  assert.equal(ctx.questionBridge.pendingCount(), 0);
+  ctx.questionBridge.stop();
+});

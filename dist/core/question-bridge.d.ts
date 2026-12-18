@@ -1,0 +1,47 @@
+import type { Logger } from "./logger.js";
+import type { OpenCodeBridge } from "./opencode.js";
+import type { NotificationView, QuestionItemView, QuestionView } from "./types.js";
+export interface QuestionBridgeOptions {
+    bridge: OpenCodeBridge;
+    send(view: NotificationView): Promise<{
+        ok: boolean;
+        messageId?: string;
+    }>;
+    updateCard?(messageId: string, view: NotificationView): Promise<void>;
+    logger: Logger;
+}
+export interface QuestionActionResult {
+    ok: boolean;
+    message: string;
+}
+export declare function parseQuestionText(text: string, questions: QuestionItemView[]): string[][] | undefined;
+export declare class QuestionBridge {
+    private readonly options;
+    private readonly states;
+    private abort?;
+    private started;
+    constructor(options: QuestionBridgeOptions);
+    start(): Promise<void>;
+    stop(): void;
+    pendingCount(): number;
+    view(requestId: string): QuestionView | undefined;
+    selectOption(requestId: string, choice: string): Promise<QuestionActionResult>;
+    submit(requestId: string): Promise<QuestionActionResult>;
+    reject(requestId: string): Promise<QuestionActionResult>;
+    answerText(text: string): Promise<{
+        handled: boolean;
+        message?: string;
+    }>;
+    private submitAnswers;
+    private apiReply;
+    private apiReject;
+    private syncPending;
+    private reconnect;
+    private consume;
+    private handleEvent;
+    private handleAsked;
+    private handleReplied;
+    private handleRejected;
+    private refresh;
+    private buildView;
+}

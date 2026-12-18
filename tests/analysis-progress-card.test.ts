@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { resetCardUpdateThrottle } from "../src/core/card-lifecycle.js";
 import { ProxyRuntime } from "../src/core/runtime.js";
 import type { LoadedConfig } from "../src/core/config.js";
 import type { PlatformAdapter } from "../src/core/ports.js";
@@ -84,6 +85,7 @@ function task(): TaskRecord {
 }
 
 test("analysis progress card updates and is cleared before final card", async () => {
+  resetCardUpdateThrottle();
   const dir = await mkdtemp(join(tmpdir(), "atme-analysis-progress-"));
   try {
     const adapter = new Fake();
@@ -97,7 +99,7 @@ test("analysis progress card updates and is cleared before final card", async ()
     const first = adapter.sent[0]?.message;
     assert.equal(first?.kind, "card");
     assert.match(JSON.stringify(first), /正在分析/);
-    await new Promise((resolve) => setTimeout(resolve, 5_100));
+    resetCardUpdateThrottle();
     await anyRuntime.updateAnalysisProgress(record, "核实分析", "正在核实分析");
     assert.equal(adapter.updates.length, 1);
     assert.equal(adapter.updates[0]?.messageId, "s");

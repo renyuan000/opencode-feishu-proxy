@@ -34,6 +34,7 @@ export declare class ApprovalService {
     constructor(options: ApprovalServiceOptions);
     private readonly inflight;
     private readonly nameCache;
+    private readonly replyNoticeTimers;
     sweepExpiredApprovals(): Promise<void>;
     isAuthorizedActor(actor: {
         platform: string;
@@ -41,19 +42,25 @@ export declare class ApprovalService {
     }): Promise<boolean>;
     onAction(action: PlatformAction): Promise<PlatformActionResult>;
     private handleAction;
+    private closedApprovalResult;
     private resolvedCardFor;
     private cancelPendingNow;
     private pendingApprovalCard;
     sendReplyManagementCard(withNames?: boolean): Promise<boolean>;
     private groupLabel;
+    private replyNoticeTtlMs;
+    private replyNoticeTtlText;
+    private cancelReplyNoticeTimer;
     private replyManagementResult;
     private resolveSenderLabel;
+    private isStaleTask;
+    private isReapprovableTask;
+    pruneStalePending(): Promise<number>;
     private restorePendingDraft;
     reopenRecalledReply(replyId: string): Promise<{
         restored: boolean;
         taskId?: string;
     }>;
-    private restoreRecalledDrafts;
     private replyManagementView;
     private approveTask;
     private rejectTask;

@@ -240,6 +240,11 @@ export class ScanService {
                 if (!this.options.groupIds.has(message.chat.id))
                     return false;
             }
+            const mode = this.options.groupModeFor?.(message.chat.id) ?? "work";
+            if (mode === "silent")
+                return false;
+            if (mode === "mention_only" && !this.options.isMention(message))
+                return false;
             return true;
         });
         if (candidates.length === 0)

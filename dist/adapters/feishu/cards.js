@@ -81,6 +81,8 @@ function notificationActionElement(actions) {
                 ...(item.taskId ? { t: item.taskId } : {}),
                 ...(item.planHash ? { h: item.planHash } : {}),
                 ...(item.replyId ? { r: item.replyId } : {}),
+                ...(item.model ? { m: item.model } : {}),
+                ...(item.choice ? { q: item.choice } : {}),
             },
         })),
     };
@@ -353,6 +355,17 @@ export function renderReplyManagementCard(view) {
         return value;
     };
     const elements = [];
+    if (view.notice?.text) {
+        const color = view.notice.tone === "error" ? "red" : "green";
+        elements.push({
+            tag: "div",
+            text: {
+                tag: "lark_md",
+                content: `<font color='${color}'>**${view.notice.text}**</font>`,
+            },
+        });
+        elements.push({ tag: "hr" });
+    }
     const groupHeader = (label) => {
         elements.push({
             tag: "div",
@@ -622,6 +635,8 @@ export function parseCardAction(raw) {
         taskId,
         ...(typeof value.h === "string" ? { planHash: value.h } : {}),
         ...(typeof value.r === "string" ? { replyId: value.r } : {}),
+        ...(typeof value.m === "string" ? { model: value.m } : {}),
+        ...(typeof value.q === "string" ? { choice: value.q } : {}),
         ...(formValue && Object.keys(formValue).length > 0 ? { formValue } : {}),
         action,
         ...(chatId ? { chatId } : {}),

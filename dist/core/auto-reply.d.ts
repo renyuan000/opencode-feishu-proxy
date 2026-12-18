@@ -18,6 +18,9 @@ export declare const DEFAULT_AUTO_REPLY_NOTIFY: AutoReplyNotifyPolicy;
 export declare function groupAutoReplyPolicy(config: AppConfig): GroupAutoReplyPolicy;
 export declare function autoReplyNotifyPolicy(config: AppConfig): AutoReplyNotifyPolicy;
 export declare function isDeepQuestion(text: string): boolean;
+export declare function isCasualChatter(input: string | {
+    text: string;
+}): boolean;
 export declare function isGroupQuestionAutoReplyEligible(input: {
     message: IncomingMessage;
     classification: Classification | undefined;

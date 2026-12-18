@@ -79,6 +79,7 @@ export declare const AppConfigSchema: z.ZodObject<{
                 chatId: z.ZodString;
                 name: z.ZodOptional<z.ZodString>;
                 enabled: z.ZodDefault<z.ZodBoolean>;
+                mode: z.ZodOptional<z.ZodEnum<["work", "mention_only", "silent"]>>;
                 project: z.ZodOptional<z.ZodEffects<z.ZodObject<{
                     primary: z.ZodOptional<z.ZodUnion<[z.ZodString, z.ZodArray<z.ZodString, "many">]>>;
                     core: z.ZodDefault<z.ZodArray<z.ZodString, "many">>;
@@ -203,6 +204,7 @@ export declare const AppConfigSchema: z.ZodObject<{
             }, "strip", z.ZodTypeAny, {
                 chatId: string;
                 enabled: boolean;
+                mode?: "work" | "mention_only" | "silent" | undefined;
                 name?: string | undefined;
                 project?: {
                     primary: string[];
@@ -239,6 +241,7 @@ export declare const AppConfigSchema: z.ZodObject<{
                 } | undefined;
             }, {
                 chatId: string;
+                mode?: "work" | "mention_only" | "silent" | undefined;
                 name?: string | undefined;
                 enabled?: boolean | undefined;
                 project?: {
@@ -309,6 +312,7 @@ export declare const AppConfigSchema: z.ZodObject<{
             groups: {
                 chatId: string;
                 enabled: boolean;
+                mode?: "work" | "mention_only" | "silent" | undefined;
                 name?: string | undefined;
                 project?: {
                     primary: string[];
@@ -375,6 +379,7 @@ export declare const AppConfigSchema: z.ZodObject<{
             } | undefined;
             groups?: {
                 chatId: string;
+                mode?: "work" | "mention_only" | "silent" | undefined;
                 name?: string | undefined;
                 enabled?: boolean | undefined;
                 project?: {
@@ -441,6 +446,7 @@ export declare const AppConfigSchema: z.ZodObject<{
             groups: {
                 chatId: string;
                 enabled: boolean;
+                mode?: "work" | "mention_only" | "silent" | undefined;
                 name?: string | undefined;
                 project?: {
                     primary: string[];
@@ -509,6 +515,7 @@ export declare const AppConfigSchema: z.ZodObject<{
             } | undefined;
             groups?: {
                 chatId: string;
+                mode?: "work" | "mention_only" | "silent" | undefined;
                 name?: string | undefined;
                 enabled?: boolean | undefined;
                 project?: {
@@ -1296,10 +1303,13 @@ export declare const AppConfigSchema: z.ZodObject<{
     }>>;
     cards: z.ZodOptional<z.ZodDefault<z.ZodObject<{
         deleteAfterAction: z.ZodDefault<z.ZodArray<z.ZodEnum<["candidate", "attention", "filter", "mention", "reminder"]>, "many">>;
+        noticeTtlMs: z.ZodOptional<z.ZodNumber>;
     }, "strip", z.ZodTypeAny, {
         deleteAfterAction: ("filter" | "candidate" | "attention" | "mention" | "reminder")[];
+        noticeTtlMs?: number | undefined;
     }, {
         deleteAfterAction?: ("filter" | "candidate" | "attention" | "mention" | "reminder")[] | undefined;
+        noticeTtlMs?: number | undefined;
     }>>>;
     ocr: z.ZodOptional<z.ZodDefault<z.ZodObject<{
         provider: z.ZodDefault<z.ZodEnum<["auto", "tesseract", "rapidocr"]>>;
@@ -1408,6 +1418,7 @@ export declare const AppConfigSchema: z.ZodObject<{
         approvalTimeoutHours: z.ZodDefault<z.ZodNumber>;
         executionTimeoutMinutes: z.ZodDefault<z.ZodNumber>;
         maxExecutionRetries: z.ZodDefault<z.ZodNumber>;
+        worktreeTtlDays: z.ZodOptional<z.ZodNumber>;
     }, "strip", z.ZodTypeAny, {
         defaultDenyGroups: boolean;
         autoReplyOnMention: boolean;
@@ -1419,6 +1430,7 @@ export declare const AppConfigSchema: z.ZodObject<{
         approvalTimeoutHours: number;
         executionTimeoutMinutes: number;
         maxExecutionRetries: number;
+        worktreeTtlDays?: number | undefined;
     }, {
         defaultDenyGroups?: boolean | undefined;
         autoReplyOnMention?: boolean | undefined;
@@ -1430,6 +1442,7 @@ export declare const AppConfigSchema: z.ZodObject<{
         approvalTimeoutHours?: number | undefined;
         executionTimeoutMinutes?: number | undefined;
         maxExecutionRetries?: number | undefined;
+        worktreeTtlDays?: number | undefined;
     }>>;
     budget: z.ZodDefault<z.ZodObject<{
         maxMessagesPerRun: z.ZodDefault<z.ZodNumber>;
@@ -1545,6 +1558,7 @@ export declare const AppConfigSchema: z.ZodObject<{
             groups: {
                 chatId: string;
                 enabled: boolean;
+                mode?: "work" | "mention_only" | "silent" | undefined;
                 name?: string | undefined;
                 project?: {
                     primary: string[];
@@ -1752,6 +1766,7 @@ export declare const AppConfigSchema: z.ZodObject<{
         approvalTimeoutHours: number;
         executionTimeoutMinutes: number;
         maxExecutionRetries: number;
+        worktreeTtlDays?: number | undefined;
     };
     budget: {
         maxTokensPerRun: number;
@@ -1799,6 +1814,7 @@ export declare const AppConfigSchema: z.ZodObject<{
     } | undefined;
     cards?: {
         deleteAfterAction: ("filter" | "candidate" | "attention" | "mention" | "reminder")[];
+        noticeTtlMs?: number | undefined;
     } | undefined;
     ocr?: {
         timeoutMs: number;
@@ -1833,6 +1849,7 @@ export declare const AppConfigSchema: z.ZodObject<{
             } | undefined;
             groups?: {
                 chatId: string;
+                mode?: "work" | "mention_only" | "silent" | undefined;
                 name?: string | undefined;
                 enabled?: boolean | undefined;
                 project?: {
@@ -2120,6 +2137,7 @@ export declare const AppConfigSchema: z.ZodObject<{
     } | undefined;
     cards?: {
         deleteAfterAction?: ("filter" | "candidate" | "attention" | "mention" | "reminder")[] | undefined;
+        noticeTtlMs?: number | undefined;
     } | undefined;
     ocr?: {
         timeoutMs?: number | undefined;
@@ -2166,6 +2184,7 @@ export declare const AppConfigSchema: z.ZodObject<{
         approvalTimeoutHours?: number | undefined;
         executionTimeoutMinutes?: number | undefined;
         maxExecutionRetries?: number | undefined;
+        worktreeTtlDays?: number | undefined;
     } | undefined;
     budget?: {
         maxTokensPerRun?: number | undefined;

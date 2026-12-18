@@ -82,6 +82,14 @@ export declare class ExecutionService {
     private executionPath;
     private readExecution;
     private writeExecution;
+    sweepWorktrees(input: {
+        tasks: TaskRecord[];
+        ttlMs: number;
+        now?: number;
+    }): Promise<{
+        removed: number;
+        skipped: Record<string, number>;
+    }>;
     deliverTask(task: TaskRecord, kind: "push" | "merge" | "tag" | "hold", actor: ActorRef): Promise<{
         ok: boolean;
         text: string;
@@ -90,7 +98,11 @@ export declare class ExecutionService {
     private attachRun;
     private finishRun;
     private promptWithTimeout;
+    private reserveExecutionBudget;
+    private ensureExecutionBudget;
     executeTask(task: TaskRecord, planHash: string): Promise<void>;
+    private isTaskCanceled;
+    private finishCanceledExecution;
     private executeInWorkspace;
     private executeInWorktree;
     private reviewExecution;

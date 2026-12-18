@@ -34,6 +34,7 @@ export interface ScanServiceOptions {
   ownerOpenId(): string | undefined;
   conversationIdFor?(message: IncomingMessage): string;
   isMention(message: IncomingMessage): boolean;
+  groupModeFor?(chatId: string): "work" | "mention_only" | "silent";
   isFileRelevant?(message: IncomingMessage, fileName: string, content?: string): boolean | undefined;
   fileDecisionFor?(input: {
     message: IncomingMessage;
@@ -299,6 +300,9 @@ export class ScanService {
       if (this.options.config.policy.defaultDenyGroups) {
         if (!this.options.groupIds.has(message.chat.id)) return false;
       }
+      const mode = this.options.groupModeFor?.(message.chat.id) ?? "work";
+      if (mode === "silent") return false;
+      if (mode === "mention_only" && !this.options.isMention(message)) return false;
       return true;
     });
     if (candidates.length === 0) return;

@@ -11,6 +11,7 @@ export interface RuntimeOptions {
     loaded: LoadedConfig;
     logger?: Logger;
     llm?: LlmClient;
+    restart?: () => void;
 }
 export declare class ProxyRuntime {
     private readonly options;
@@ -20,6 +21,10 @@ export declare class ProxyRuntime {
     private readonly modelHealth;
     private readonly modelHealthNotifiedAt;
     private readonly modelFailureTimes;
+    private modelAlertCardMessageId?;
+    private pendingModelSwitch?;
+    private modelSwitchChain;
+    private modelSwitchReadyAttempts;
     private readonly dedup;
     private readonly historyMentions;
     private readonly outbound;
@@ -65,6 +70,7 @@ export declare class ProxyRuntime {
     private readonly executionService;
     private readonly ownerCommandService;
     private readonly permissionBridge;
+    private readonly questionBridge;
     private readonly taskAdmin;
     private readonly replyService;
     private readonly taskService;
@@ -142,6 +148,9 @@ export declare class ProxyRuntime {
     private updateExecutionProgress;
     private beginAutoReplyNotice;
     private enqueueAutoReplyNotice;
+    private isAutoReplyNoticeCard;
+    private cleanupStaleAutoReplyCards;
+    private updateLegacyAutoReplyCard;
     private handleAutoReplyRecall;
     private autoReplyToGroupQuestion;
     private notifyAutoReply;
@@ -167,12 +176,23 @@ export declare class ProxyRuntime {
     private groupSyncTimer?;
     private writeHeartbeat;
     start(): Promise<void>;
+    private loadModelCardState;
+    private persistModelAlertCard;
+    private persistPendingModelSwitch;
+    private modelConfigLines;
+    private isModelNoticeCard;
+    private recallCardMessage;
+    private cleanupOtherModelCards;
+    private sendOrUpdateModelCard;
+    private sweepLegacyModelCards;
+    private finishPendingModelSwitch;
     stop(): Promise<void>;
     private onMessage;
     private dispatchGroupMessage;
     ingest(message: IncomingMessage, force?: boolean): Promise<void>;
     ingestBatch(messages: IncomingMessage[]): Promise<void>;
     private isMention;
+    private groupMode;
     private isMentionMe;
     private isMentionBot;
     private syncGroups;
@@ -186,12 +206,14 @@ export declare class ProxyRuntime {
     private normalizeGroupQuery;
     private matchGroups;
     private sweepTaskRetries;
+    private sweepWorktrees;
     private sweepTaskRuns;
     private sweepMessageRetention;
     private sweepTaskArchive;
     private findGroupMentionedIn;
     private handleGroupLookupIntent;
     private groupLookupQuery;
+    private handleQuestionReply;
     private handlePermissionReply;
     private handleTaskAdminIntent;
     private handleOwnerCommand;
@@ -282,6 +304,11 @@ export declare class ProxyRuntime {
     private modelChainModels;
     private formatModelHealthLine;
     private recommendModel;
+    private shortModelLabel;
+    private modelSwitchActions;
+    private parseModelKey;
+    private handleModelSwitchAction;
+    private performModelSwitch;
     private observeModelAttempt;
     private notifyModelDegraded;
     modelReport(): Promise<string>;

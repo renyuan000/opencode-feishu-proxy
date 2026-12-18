@@ -1,0 +1,28 @@
+name: E2E Smoke (read-only)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Write config from secret
+        env:
+          ATME_CONFIG_JSON: ${{ secrets.ATME_CONFIG_JSON }}
+        run: |
+          mkdir -p "$HOME/.config/opencode-atme-proxy"
+          printf '%s' "$ATME_CONFIG_JSON" > "$HOME/.config/opencode-atme-proxy/config.json"
+          chmod 600 "$HOME/.config/opencode-atme-proxy/config.json"
+      - name: Run read-only smoke
+        env:
+          FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+          ATME_OPENCODE_PASSWORD: ${{ secrets.ATME_OPENCODE_PASSWORD }}
+        run: npm run e2e:smoke --silent

@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { repoById } from "./opencode.js";
 import { Semaphore } from "./rate-limit.js";
-import { toErrorMessage, truncate, writeJsonAtomic } from "./util.js";
+import { localTimestamp, readJsonFile, toErrorMessage, truncate, writeJsonAtomic } from "./util.js";
 export class ExecutionService {
     options;
     slots;
@@ -125,6 +125,36 @@ export class ExecutionService {
         if (workspaceDir) {
             await writeJsonAtomic(join(workspaceDir, "execution", `${task.id}.json`), execution);
         }
+    }
+    async sweepWorktrees(input) {
+        const now = input.now ?? Date.now();
+        const ttlMs = Math.max(0, input.ttlMs);
+        const skipped = {};
+        let removed = 0;
+        for (const task of input.tasks) {
+            const terminal = Boolean(task.archivedAt) ||
+                ["done", "failed", "canceled", "rejected", "expired"].includes(task.state);
+            if (!terminal)
+                continue;
+            if (!task.archivedAt && now - (task.updatedAt || task.createdAt) < ttlMs)
+                continue;
+            const execution = await this.readExecution(task);
+            const deliveries = execution?.deliveries ?? [];
+            if (!deliveries.length)
+                continue;
+            for (const target of deliveries) {
+                const status = await this.options.executor.cleanupClean({
+                    path: target.worktree,
+                    branch: target.branch,
+                    baseCommit: target.baseCommit,
+                }, target.repoPath, target.defaultBranch);
+                if (status === "removed")
+                    removed += 1;
+                else
+                    skipped[status] = (skipped[status] ?? 0) + 1;
+            }
+        }
+        return { removed, skipped };
     }
     async deliverTask(task, kind, actor) {
         if (task.state !== "awaiting_merge") {
@@ -303,6 +333,49 @@ export class ExecutionService {
             clearTimeout(timer);
         }
     }
+    async reserveExecutionBudget() {
+        const limit = this.options.config.budget.maxExecutionsPerDay;
+        if (!Number.isFinite(limit) || limit <= 0) {
+            return { ok: true, used: 0, limit };
+        }
+        const file = join(this.options.stateDir, "execution-budget.json");
+        const today = localTimestamp(new Date()).slice(0, 10);
+        const data = await readJsonFile(file, { version: 1, date: today, count: 0 }).catch(() => ({ version: 1, date: today, count: 0 }));
+        const used = data.date === today && Number.isFinite(data.count) ? Math.max(0, data.count) : 0;
+        if (used >= limit)
+            return { ok: false, used, limit };
+        await writeJsonAtomic(file, {
+            version: 1,
+            date: today,
+            count: used + 1,
+        });
+        return { ok: true, used: used + 1, limit };
+    }
+    async ensureExecutionBudget(task) {
+        const budget = await this.reserveExecutionBudget();
+        if (budget.ok)
+            return true;
+        task.state = "failed";
+        task.updatedAt = Date.now();
+        await this.options.tasks.save(task);
+        await this.notifyTaskAction({
+            title: "任务执行失败",
+            task,
+            detail: `今日执行次数已达上限（${budget.used}/${budget.limit}），任务未开始；可在明天重试或调整 budget.maxExecutionsPerDay。`,
+            footer: "任务不会自动重试；可重新分析或归档。",
+            actions: [
+                { label: "重新分析", action: "task_reanalyze", taskId: task.id },
+                { label: "归档/不再提醒", action: "task_archive", taskId: task.id },
+            ],
+        });
+        await this.options.audit.append({
+            actor: { system: true },
+            action: "execution_budget_exceeded",
+            taskId: task.id,
+            details: { used: budget.used, limit: budget.limit },
+        });
+        return false;
+    }
     async executeTask(task, planHash) {
         const analysis = await this.options.latestAnalysis(task.id);
         if (!analysis)
@@ -312,6 +385,8 @@ export class ExecutionService {
             const project = await this.options.resolveProject(task.chatId);
             if (!project.resolved)
                 throw new Error("no workspace resolved; refusing to execute");
+            if (!(await this.ensureExecutionBudget(task)))
+                return;
             return this.executeInWorkspace(task, analysis, project.worktree, planHash, project.workspaceProjects, project.workspaceDocs, project.referenceProjects);
         }
         const repo = repoById(this.options.config.repos, analysis.repos[0] ?? "");
@@ -319,6 +394,8 @@ export class ExecutionService {
             const project = await this.options.resolveProject(task.chatId);
             if (!project.resolved)
                 throw new Error("no project resolved; refusing to execute");
+            if (!(await this.ensureExecutionBudget(task)))
+                return;
             const writable = (project.writableProjects ?? [project.worktree]).map((path) => ({
                 name: basename(path).replace(/\.git$/, ""),
                 path,
@@ -329,6 +406,8 @@ export class ExecutionService {
         if (!approved || approved.decision !== "approved" || approved.planHash !== planHash) {
             throw new Error("approval missing or stale");
         }
+        if (!(await this.ensureExecutionBudget(task)))
+            return;
         const release = await this.slots.acquire();
         try {
             task.state = "executing";
@@ -398,6 +477,20 @@ export class ExecutionService {
             release();
         }
     }
+    async isTaskCanceled(task) {
+        const latest = await this.options.tasks.get(task.id).catch(() => undefined);
+        return latest?.state === "canceled";
+    }
+    async finishCanceledExecution(task, run) {
+        await this.finishRun(run, task, "canceled");
+        await this.options.audit.append({
+            actor: { system: true },
+            action: "execution_canceled",
+            taskId: task.id,
+            details: { actor: "owner" },
+        });
+        await this.options.sessionManager.archiveTaskChildren(task.id);
+    }
     async executeInWorkspace(task, analysis, workspaceRoot, planHash, workspaceProjects, workspaceDocs, readonlyProjects) {
         const approved = await this.options.approvals.latest(task.id, "develop");
         if (!approved || approved.decision !== "approved" || approved.planHash !== planHash) {
@@ -466,6 +559,10 @@ export class ExecutionService {
             finally {
                 releaseChild();
                 await this.options.sessionManager.finishSession(sessionId, `${this.options.config.opencode.sessionTitlePrefix}:exec:${task.id}`, taskWorkspace, "workspace_execution");
+            }
+            if (await this.isTaskCanceled(task)) {
+                await this.finishCanceledExecution(task, run);
+                return;
             }
             await this.options.onExecutionStage?.(task, "运行测试", "正在运行项目 test/lint 命令");
             const checks = await Promise.all(worktrees.map(async (item) => {
@@ -577,6 +674,10 @@ export class ExecutionService {
             await this.options.sessionManager.archiveTaskChildren(task.id);
         }
         catch (error) {
+            if (await this.isTaskCanceled(task)) {
+                await this.finishCanceledExecution(task, run);
+                return;
+            }
             await this.finishRun(run, task, "failed");
             task.state = "failed";
             task.updatedAt = Date.now();
@@ -651,6 +752,10 @@ export class ExecutionService {
                 finishedAt: Date.now(),
             };
             await writeJsonAtomic(join(this.options.stateDirFor?.(task.chatId) ?? this.options.stateDir, "executions", `${task.id}.json`), execution);
+            if (await this.isTaskCanceled(task)) {
+                await this.finishCanceledExecution(task, run);
+                return;
+            }
             await this.finishRun(run, task, "done");
             await this.options.onExecutionStage?.(task, "评审执行", "正在进行只读评审");
             const review = await this.reviewExecution({
@@ -696,6 +801,10 @@ export class ExecutionService {
             await this.options.sessionManager.archiveTaskChildren(task.id);
         }
         catch (error) {
+            if (await this.isTaskCanceled(task)) {
+                await this.finishCanceledExecution(task, run);
+                return;
+            }
             await this.finishRun(run, task, "failed");
             task.state = "failed";
             task.updatedAt = Date.now();

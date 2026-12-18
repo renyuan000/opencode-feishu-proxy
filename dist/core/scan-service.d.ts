@@ -26,6 +26,7 @@ export interface ScanServiceOptions {
     ownerOpenId(): string | undefined;
     conversationIdFor?(message: IncomingMessage): string;
     isMention(message: IncomingMessage): boolean;
+    groupModeFor?(chatId: string): "work" | "mention_only" | "silent";
     isFileRelevant?(message: IncomingMessage, fileName: string, content?: string): boolean | undefined;
     fileDecisionFor?(input: {
         message: IncomingMessage;

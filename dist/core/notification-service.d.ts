@@ -40,6 +40,11 @@ export declare class NotificationService {
     constructor(options: NotificationServiceOptions);
     loadViews(): Promise<void>;
     getNotificationView(messageId: string): NotificationView | undefined;
+    listNotificationViews(): Array<{
+        messageId: string;
+        view: NotificationView;
+    }>;
+    removeNotificationView(messageId: string): void;
     setNotificationView(messageId: string, view: NotificationView): void;
     private persistViews;
     sendToOwner(text: string, sourceMessageId?: string): Promise<boolean>;

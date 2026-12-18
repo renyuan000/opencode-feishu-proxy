@@ -1,5 +1,6 @@
 import { checkDirectReplySafety } from "./direct-reply-guard.js";
 import { hasCommitmentWord } from "./fast-reply.js";
+import { isAcknowledgementOnly } from "./reply-style.js";
 export const DEFAULT_GROUP_AUTO_REPLY = {
     enabled: true,
     maxPerBatch: 1,
@@ -25,6 +26,20 @@ const DEPTH_PATTERN = /(根因|排查|定位问题|深挖|深度分析|调试|de
 const UNCERTAIN_REPLY_PATTERN = /(不确定|无法确认|无法确定|不清楚|需要查看|需要确认|请提供|麻烦提供|我查一下|我确认下|查看代码|检查代码|看下代码|需要看代码)/;
 export function isDeepQuestion(text) {
     return DEPTH_PATTERN.test(text);
+}
+const SOCIAL_ONLY_PATTERN = /^(?:在吗|在不在|早安?|早上好|上午好|中午好|下午好|晚上好|晚安|哈+|嘿+|嗨+|hi|hello|你好|辛苦了?|谢谢|感谢|多谢|拜拜|再见|周末愉快|节日快乐|😂|🤣|👍|🙏|❤️|\[[^\]]+\])+$/i;
+export function isCasualChatter(input) {
+    const raw = typeof input === "string" ? input : input.text;
+    if (isAcknowledgementOnly(raw))
+        return true;
+    const compact = raw
+        .replace(/@[^\s@]+/g, " ")
+        .replace(/[\s,，。.!！?？~～、;；:：'"“”‘’()（）\[\]【】]/g, "");
+    if (!compact)
+        return true;
+    if (compact.length <= 24 && SOCIAL_ONLY_PATTERN.test(compact))
+        return true;
+    return false;
 }
 export function isGroupQuestionAutoReplyEligible(input) {
     const policy = groupAutoReplyPolicy(input.config);
@@ -54,6 +69,8 @@ export function isGroupQuestionAutoReplyEligible(input) {
         return { ok: false, reason: "thread_reply" };
     if ((message.mentions?.length ?? 0) > 0)
         return { ok: false, reason: "mentions_other" };
+    if (isCasualChatter(text))
+        return { ok: false, reason: "chatter" };
     if (isDeepQuestion(text))
         return { ok: false, reason: "depth" };
     if (hasCommitmentWord(text))

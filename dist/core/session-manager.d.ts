@@ -109,6 +109,7 @@ export declare class SessionManager {
         release: () => void;
     }>;
     archiveTaskChildren(taskId: string): Promise<void>;
+    reconcileSessions(): Promise<number>;
     sweepSessions(): Promise<void>;
     finishSession(sessionId: string, title: string, directory: string, purpose: string): Promise<void>;
 }

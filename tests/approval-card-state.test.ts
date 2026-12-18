@@ -249,3 +249,48 @@ test("reused approval card highlights new message", () => {
   assert.match(card.header.title.content, /有新消息/);
   assert.equal(card.header.template, "orange");
 });
+
+test("reply management card renders success notice at top", () => {
+  const out = renderReplyManagementCard({
+    pending: [],
+    sent: [],
+    notice: { text: "已撤回此回复，草稿已放回待审批（3 秒后消失）", tone: "success" },
+  });
+  const card = (out as { card: any }).card;
+  const firstDiv = card.elements.find((element: any) => element.tag === "div");
+  assert.match(firstDiv.text.content, /已撤回此回复/);
+  assert.match(firstDiv.text.content, /green/);
+});
+
+test("notification card carries model switch action value and parses it", () => {
+  const out = renderNotificationCard({
+    title: "模型质量告警",
+    sections: [
+      {
+        title: "切换建议",
+        actions: [
+          {
+            label: "全部切到 Free",
+            action: "model_switch_all",
+            taskId: "__notice__",
+            model: "opencode/deepseek-v4.1-flash-free",
+            type: "primary",
+          },
+        ],
+      },
+    ],
+  });
+  const card = (out as { card: any }).card;
+  const action = card.elements.find((element: any) => element.tag === "action");
+  assert.equal(action.actions[0].value.a, "model_switch_all");
+  assert.equal(action.actions[0].value.m, "opencode/deepseek-v4.1-flash-free");
+  const parsed = parseCardAction({
+    event: {
+      context: { open_message_id: "om_1", open_chat_id: "oc_1" },
+      operator: { open_id: "owner" },
+      action: { value: action.actions[0].value },
+    },
+  });
+  assert.equal(parsed?.action, "model_switch_all");
+  assert.equal(parsed?.model, "opencode/deepseek-v4.1-flash-free");
+});

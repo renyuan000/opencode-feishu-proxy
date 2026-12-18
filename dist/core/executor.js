@@ -177,6 +177,44 @@ export class GitExecutor {
             return false;
         }
     }
+    async cleanupClean(worktree, repoPath, defaultBranch) {
+        try {
+            await stat(worktree.path);
+        }
+        catch {
+            return "missing";
+        }
+        try {
+            const dirty = (await this.git(worktree.path, ["status", "--porcelain"])).trim();
+            if (dirty)
+                return "dirty";
+            const target = !defaultBranch || defaultBranch === "HEAD"
+                ? (await this.git(repoPath, ["rev-parse", "--abbrev-ref", "HEAD"])).trim()
+                : defaultBranch;
+            if (target && target !== "HEAD") {
+                try {
+                    await this.git(repoPath, ["merge-base", "--is-ancestor", worktree.branch, target]);
+                }
+                catch {
+                    return "unmerged";
+                }
+            }
+            await this.git(repoPath, ["worktree", "remove", worktree.path]).catch(async () => {
+                await this.git(dirname(worktree.path), ["worktree", "remove", worktree.path]);
+            });
+            await this.git(repoPath, ["branch", "-D", worktree.branch]).catch(() => undefined);
+            await this.git(repoPath, ["worktree", "prune"]).catch(() => undefined);
+            return "removed";
+        }
+        catch (error) {
+            this.logger.warn("worktree cleanup skipped/failed", {
+                worktree: worktree.path,
+                branch: worktree.branch,
+                error: toErrorMessage(error),
+            });
+            return "failed";
+        }
+    }
     async cleanup(worktree) {
         try {
             await this.git(dirname(worktree.path), ["worktree", "remove", "--force", worktree.path]);

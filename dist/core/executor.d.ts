@@ -38,6 +38,7 @@ export declare class GitExecutor {
     }>;
     tag(worktree: Worktree, name: string): Promise<string>;
     pushTag(worktree: Worktree, name: string): Promise<boolean>;
+    cleanupClean(worktree: Worktree, repoPath: string, defaultBranch: string): Promise<"removed" | "dirty" | "unmerged" | "missing" | "failed">;
     cleanup(worktree: Worktree): Promise<void>;
     private git;
 }

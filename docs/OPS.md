@@ -15,7 +15,9 @@ npm run e2e:smoke --silent
 
 输出结构化 JSON：`ok`、`checks`（配置/凭据/权限/owner/群/模型/项目）和 `groups`（每个群的近 5 分钟历史拉取结果）。任一失败返回非零退出码。
 
-> 依赖真实凭据，不入 CI；用于发版前的本地固定验收。
+> 依赖真实凭据，不随常规 CI 自动运行；用于发版前的本地固定验收。
+> 需要远程门禁时，在 GitHub 仓库 Secrets 配置 `ATME_CONFIG_JSON`（完整 config.json）、`FEISHU_APP_SECRET`（及可选 `ATME_OPENCODE_PASSWORD`），然后在 Actions 手动触发 `E2E Smoke (read-only)` 工作流（`.github/workflows/e2e-smoke.yml`）。
+> 插件模式手动 smoke：将 `ATME_CONFIG` 指向配置后，以 plugin 方式加载 `dist/index.js`，确认日志出现 `plugin started`，私聊 `/状态` 或 `/模型` 有响应，再确认 `instance.lock` 能正常获取/释放。
 
 ### Session 清理脚本
 
@@ -58,3 +60,13 @@ node scripts/session-cleanup.mjs interactive \
 ```
 
 操作：`↑/↓` 选择，`Enter` 打开详情/确认，`y` 或再次 `Enter` 删除候选，`Esc`/`n` 返回列表，`q`/`Ctrl+C` 退出。非候选 session 只能查看，不能从交互界面删除。列表包含标题、条数、字节数、首条 20 字和后续 user 20 字。
+
+## 自动清理与预算
+
+- `execution-budget.json`：按天记录 `maxExecutionsPerDay` 已用次数，跨天自动归零。
+- `policy.worktreeTtlDays`（默认 30）：每分钟 sweep 清理终态/归档任务中 clean 且已合并的 worktree；dirty、未合并、待交付分支保留。
+- 启动时对账 session 映射（`session.get` 不存在则删除）；child session 按 `archiveAfterDays`/`deleteAfterDays` 归档/删除。
+
+## 日志轮转
+
+- 内置按大小轮转：默认单文件 20MB、最多保留 5 份（`proxy.log.1`…`proxy.log.5`），超过阈值自动滚动，不影响 `atme-proxy logs -f`。

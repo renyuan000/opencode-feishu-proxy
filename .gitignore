@@ -10,3 +10,6 @@ coverage/
 .DS_Store
 /tmp/
 *.tgz
+.rockycode/
+.opencode/MEMORY.md
+.opencode/memory/

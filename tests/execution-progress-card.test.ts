@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { resetCardUpdateThrottle } from "../src/core/card-lifecycle.js";
 import { ProxyRuntime } from "../src/core/runtime.js";
 import type { LoadedConfig } from "../src/core/config.js";
 import type { PlatformAdapter } from "../src/core/ports.js";
@@ -84,6 +85,7 @@ function task(): TaskRecord {
 }
 
 test("execution progress card updates and is cleared", async () => {
+  resetCardUpdateThrottle();
   const dir = await mkdtemp(join(tmpdir(), "atme-exec-progress-"));
   try {
     const adapter = new Fake();
@@ -95,9 +97,10 @@ test("execution progress card updates and is cleared", async () => {
     await anyRuntime.updateExecutionProgress(record, "评审执行", "正在进行只读评审");
     assert.equal(adapter.sent.length, 1);
     assert.match(JSON.stringify(adapter.sent[0]?.message), /正在执行/);
+    assert.match(JSON.stringify(adapter.sent[0]?.message), /task_cancel/);
     await anyRuntime.updateExecutionProgress(record, "评审执行", "等待评审结果");
     assert.equal(adapter.updates.length, 0);
-    await new Promise((resolve) => setTimeout(resolve, 5_100));
+    resetCardUpdateThrottle();
     await anyRuntime.updateExecutionProgress(record, "评审执行", "等待评审结果");
     assert.equal(adapter.updates.length, 1);
     assert.equal(adapter.updates[0]?.messageId, "s");

@@ -55,6 +55,7 @@ const GroupSchema = z.object({
     chatId: z.string().min(1),
     name: z.string().optional(),
     enabled: z.boolean().default(true),
+    mode: z.enum(["work", "mention_only", "silent"]).optional(),
     project: GroupProjectSchema.optional(),
     workspace: GroupWorkspaceSchema.optional(),
     ownerFocus: GroupOwnerFocusSchema,
@@ -385,6 +386,7 @@ const CardsSchema = z
     deleteAfterAction: z
         .array(z.enum(["candidate", "attention", "filter", "mention", "reminder"]))
         .default(["candidate", "attention", "filter", "reminder"]),
+    noticeTtlMs: z.number().int().min(10).max(60_000).optional(),
 })
     .default({});
 const ConcurrencySchema = z.object({
@@ -424,6 +426,7 @@ const PolicySchema = z.object({
     approvalTimeoutHours: z.number().int().min(1).default(24),
     executionTimeoutMinutes: z.number().int().min(1).default(60),
     maxExecutionRetries: z.number().int().min(0).default(2),
+    worktreeTtlDays: z.number().int().min(1).max(365).optional(),
 });
 const BudgetSchema = z.object({
     maxMessagesPerRun: z.number().int().min(1).default(500),

@@ -2,6 +2,7 @@ import type { AppConfig } from "./config.js";
 import type { Classification, IncomingMessage } from "./types.js";
 import { checkDirectReplySafety } from "./direct-reply-guard.js";
 import { hasCommitmentWord } from "./fast-reply.js";
+import { isAcknowledgementOnly } from "./reply-style.js";
 
 export interface GroupAutoReplyPolicy {
   enabled: boolean;
@@ -53,6 +54,20 @@ export function isDeepQuestion(text: string): boolean {
   return DEPTH_PATTERN.test(text);
 }
 
+const SOCIAL_ONLY_PATTERN =
+  /^(?:在吗|在不在|早安?|早上好|上午好|中午好|下午好|晚上好|晚安|哈+|嘿+|嗨+|hi|hello|你好|辛苦了?|谢谢|感谢|多谢|拜拜|再见|周末愉快|节日快乐|😂|🤣|👍|🙏|❤️|\[[^\]]+\])+$/i;
+
+export function isCasualChatter(input: string | { text: string }): boolean {
+  const raw = typeof input === "string" ? input : input.text;
+  if (isAcknowledgementOnly(raw)) return true;
+  const compact = raw
+    .replace(/@[^\s@]+/g, " ")
+    .replace(/[\s,，。.!！?？~～、;；:：'"“”‘’()（）\[\]【】]/g, "");
+  if (!compact) return true;
+  if (compact.length <= 24 && SOCIAL_ONLY_PATTERN.test(compact)) return true;
+  return false;
+}
+
 export function isGroupQuestionAutoReplyEligible(input: {
   message: IncomingMessage;
   classification: Classification | undefined;
@@ -80,6 +95,7 @@ export function isGroupQuestionAutoReplyEligible(input: {
   }
   if (message.replyToMessageId || message.threadId) return { ok: false, reason: "thread_reply" };
   if ((message.mentions?.length ?? 0) > 0) return { ok: false, reason: "mentions_other" };
+  if (isCasualChatter(text)) return { ok: false, reason: "chatter" };
   if (isDeepQuestion(text)) return { ok: false, reason: "depth" };
   if (hasCommitmentWord(text)) return { ok: false, reason: "commitment" };
   return { ok: true };

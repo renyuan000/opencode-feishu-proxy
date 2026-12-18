@@ -13,6 +13,8 @@ export interface CardUpdateInput {
     now?: number;
     maxAgeMs?: number;
     skipThrottle?: boolean;
+    retryAttempts?: number;
+    retryDelayMs?: number;
 }
 export interface CardUpdateResult {
     messageId: string;
@@ -20,9 +22,12 @@ export interface CardUpdateResult {
     skipped: boolean;
     fellBack: boolean;
     expired: boolean;
+    failed?: boolean;
 }
 export type CardDeleteKind = "candidate" | "attention" | "filter" | "mention" | "reminder";
 export declare function shouldDeleteCardAfterAction(kind: CardDeleteKind | undefined, deleteAfterAction: readonly string[] | undefined): boolean;
 export declare function cardKindForAction(action: string): CardDeleteKind | undefined;
+export declare function isRetryableCardUpdateError(error: unknown): boolean;
+export declare function isUnrecoverableCardError(error: unknown): boolean;
 export declare function resetCardUpdateThrottle(): void;
 export declare function updateCardOrSend(input: CardUpdateInput): Promise<CardUpdateResult>;

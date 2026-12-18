@@ -915,3 +915,71 @@ test("reply approval summary replaces owner mention with @我", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("missing or stale approval card actions close the card", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-appr-stale-card-"));
+  try {
+    const adapter = new Fake();
+    const runtime = new ProxyRuntime({ platform: adapter, bridge: new Bridge(), loaded: cfg(dir) });
+    await runtime.start();
+    const missing = await adapter.act({
+      platform: "feishu",
+      actionId: "missing-approve",
+      taskId: "task_missing",
+      action: "approve",
+      chatId: "dm",
+      messageId: "card_missing",
+      actor: { platform: "feishu", id: "me" },
+    });
+    assert.equal(missing.ok, true);
+    assert.equal(missing.deleteMessage, true);
+    assert.match(missing.toast ?? "", /卡片已关闭/);
+
+    await runtime.ingest(mention("m-stale-reject"));
+    await new Promise((r) => setTimeout(r, 100));
+    const pending = JSON.parse(await readGroupStateFile(dir, "pending.json"));
+    const card = pending.cards[Object.keys(pending.cards)[0]!];
+    const staleReject = await adapter.act({
+      platform: "feishu",
+      actionId: "stale-reject",
+      taskId: card.taskId,
+      planHash: "wrong",
+      action: "reject",
+      chatId: "dm",
+      messageId: "card_stale_reject",
+      actor: { platform: "feishu", id: "me" },
+    });
+    assert.equal(staleReject.ok, true);
+    assert.equal(staleReject.deleteMessage, true);
+    assert.match(staleReject.toast ?? "", /旧卡片已关闭/);
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("unauthorized actor cannot close a stale approval card", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-appr-unauth-"));
+  try {
+    const loaded = cfg(dir);
+    const adapter = new Fake();
+    const runtime = new ProxyRuntime({ platform: adapter, bridge: new Bridge(), loaded });
+    await runtime.start();
+    const result = await adapter.act({
+      platform: "feishu",
+      actionId: "unauth-stale",
+      taskId: "task_missing",
+      action: "approve",
+      chatId: "dm",
+      messageId: "card_missing",
+      actor: { platform: "feishu", id: "stranger" },
+    });
+    assert.equal(result.ok, false);
+    assert.match(result.toast ?? "", /无权操作/);
+    assert.equal(result.deleteMessage, undefined);
+    assert.equal(result.card, undefined);
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

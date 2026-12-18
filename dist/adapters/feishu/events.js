@@ -96,13 +96,16 @@ export class FeishuEventSource {
                     return { toast: { type: "error", content: "无效操作" } };
                 try {
                     const result = await this.handlers.onAction(action);
-                    if (result.deleteMessage && action.chatId && action.messageId) {
+                    if (result.deleteMessage && action.messageId) {
+                        const messageId = action.messageId;
+                        const chatId = action.chatId ?? "";
                         const timer = setTimeout(() => {
                             void this.options.adapter
-                                .recallMessage(action.chatId, action.messageId)
+                                .recallMessage(chatId, messageId)
                                 .catch((error) => {
                                 this.logger.warn("failed to delete handled card", {
-                                    messageId: action.messageId,
+                                    messageId,
+                                    chatId,
                                     error: toErrorMessage(error),
                                 });
                             });
@@ -199,10 +202,14 @@ export class FeishuEventSource {
 }
 function toCardResponse(result) {
     return {
-        toast: {
-            type: result.ok ? "success" : "error",
-            content: result.toast ?? (result.ok ? "已处理" : "处理失败"),
-        },
+        ...(result.suppressToast
+            ? {}
+            : {
+                toast: {
+                    type: result.ok ? "success" : "error",
+                    content: result.toast ?? (result.ok ? "已处理" : "处理失败"),
+                },
+            }),
         ...(result.card ? { card: { type: "raw", data: result.card } } : {}),
     };
 }

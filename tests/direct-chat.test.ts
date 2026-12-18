@@ -44,6 +44,7 @@ class Adapter implements PlatformAdapter {
   replies: string[] = [];
   sent: string[] = [];
   recalled: string[] = [];
+  updates: Array<{ messageId: string; message: OutboundMessage }> = [];
   acknowledged: string[] = [];
   async start(): Promise<void> {}
   async stop(): Promise<void> {}
@@ -66,6 +67,9 @@ class Adapter implements PlatformAdapter {
   }
   async recallMessage(_chatId: string, messageId: string): Promise<void> {
     this.recalled.push(messageId);
+  }
+  async updateMessage(messageId: string, message: OutboundMessage): Promise<void> {
+    this.updates.push({ messageId, message });
   }
   async fetchResource(_messageId: string, _key: string, kind?: "image" | "file") {
     if (kind === "file") return { data: Buffer.from("任务清单\n1. 完成 A"), mime: "text/plain" };
@@ -296,7 +300,12 @@ test("owner can view and recall a sent reply from the card", async () => {
   const dir = await mkdtemp(join(tmpdir(), "atme-dm-"));
   try {
     const adapter = new Adapter();
-    const runtime = new ProxyRuntime({ platform: adapter, bridge: new Bridge(), loaded: config(dir) });
+    const loaded = config(dir);
+    loaded.config.cards = {
+      deleteAfterAction: ["candidate", "attention", "filter", "reminder"],
+      noticeTtlMs: 50,
+    };
+    const runtime = new ProxyRuntime({ platform: adapter, bridge: new Bridge(), loaded });
     await runtime.start();
     await runtime.ingest(dm("m1", "owner", "hello"));
     await new Promise((r) => setTimeout(r, 100));
@@ -324,13 +333,21 @@ test("owner can view and recall a sent reply from the card", async () => {
       actionId: "a2",
       action: "recall_reply",
       replyId: stored.replies[0]?.id,
+      taskId: "__manage__",
+      messageId: "manage_card",
     });
     assert.equal(recall.ok, true);
+    assert.equal(recall.suppressToast, true);
+    assert.match(JSON.stringify(recall.card), /已撤回此回复/);
     assert.deepEqual(adapter.recalled, ["r"]);
     const after = JSON.parse(await readGroupStateFile(dir, "sent-replies.json")) as {
       replies: Array<{ status: string }>;
     };
     assert.equal(after.replies[0]?.status, "recalled");
+    await new Promise((r) => setTimeout(r, 160));
+    assert.ok(adapter.updates.some((item) => item.messageId === "manage_card"));
+    const cleared = adapter.updates.at(-1)?.message;
+    assert.doesNotMatch(JSON.stringify(cleared), /3 秒后消失/);
     await runtime.stop();
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -586,6 +603,98 @@ test("replying to a deleted task card restores it from the tombstone", async () 
     const restored = await anyRuntime.tasks.get(task.id);
     assert.equal(restored?.state, "analyzing");
     assert.equal(anyRuntime.taskLinks.findByMessageAny("m-source"), task.id);
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("canceled or rejected reply drafts are pruned and not resurrected by reply management", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-dm-loop-"));
+  try {
+    const adapter = new Adapter();
+    const runtime = new ProxyRuntime({ platform: adapter, bridge: new Bridge(), loaded: config(dir) });
+    await runtime.start();
+    const anyRuntime = runtime as any;
+    const now = Date.now();
+    await anyRuntime.tasks.save({
+      id: "task_stale_reply",
+      platform: "feishu",
+      chatId: "p2p",
+      messageIds: ["m-old"],
+      source: "mention_me",
+      requester: { platform: "feishu", id: "owner" },
+      title: "已开始处理",
+      excerpt: "看看网线",
+      keywords: [],
+      relevance: { reason: "", confidence: 1 },
+      dedupKey: "stale-reply",
+      state: "rejected",
+      createdAt: now,
+      updatedAt: now,
+    });
+    anyRuntime.pending.set("task_stale_reply:reply", {
+      platform: "feishu",
+      taskId: "task_stale_reply",
+      analysisVersion: 1,
+      planHash: "h1",
+      actorId: "owner",
+      mode: "reply",
+      chatId: "p2p",
+      sourceMessageId: "m-old",
+      style: "concise",
+      draft: "已开始处理",
+      createdAt: now,
+    });
+    await anyRuntime.pending.flush();
+    const record = await anyRuntime.sentReplies.add({
+      sourceMessageId: "m-old",
+      sentMessageId: "om_recalled_reply",
+      chatId: "p2p",
+      text: "已开始处理",
+      sourceText: "看看网线",
+      sentAt: now,
+      senderLabel: "owner",
+    });
+    await anyRuntime.sentReplies.markRecalled(record.id);
+    const view = await anyRuntime.approvalService.replyManagementView(true);
+    assert.equal(view.pending.length, 0);
+    assert.equal(anyRuntime.pending.findForTask("task_stale_reply"), undefined);
+    const second = await anyRuntime.approvalService.replyManagementView(true);
+    assert.equal(second.pending.length, 0);
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("non-work group modes ignore non-mentions and silent groups", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-dm-groups-"));
+  try {
+    const adapter = new Adapter();
+    const loaded = config(dir);
+    loaded.config.platforms.feishu.groups = [
+      { chatId: "chat_mention", name: "闲聊群", enabled: true, mode: "mention_only" },
+      { chatId: "chat_silent", name: "静默群", enabled: true, mode: "silent" },
+    ];
+    const runtime = new ProxyRuntime({ platform: adapter, bridge: new Bridge(), loaded });
+    await runtime.start();
+    const groupMessage = (id: string, chatId: string, text: string, mentions: IncomingMessage["mentions"] = []): IncomingMessage => ({
+      platform: "feishu",
+      messageId: id,
+      chat: { id: chatId, kind: "group", name: chatId },
+      sender: { platform: "feishu", id: "owner", displayName: "owner" },
+      senderType: "user",
+      text,
+      mentions,
+      createdAt: Date.now(),
+      rawType: "text",
+    });
+    await runtime.ingest(groupMessage("g1", "chat_mention", "这个字段是什么意思？"));
+    await runtime.ingest(groupMessage("g2", "chat_silent", "@owner 这个字段是什么意思？", [{ platform: "feishu", id: "owner" }]));
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(adapter.replies.length, 0);
+    assert.equal(adapter.sent.length, 0);
     await runtime.stop();
   } finally {
     await rm(dir, { recursive: true, force: true });

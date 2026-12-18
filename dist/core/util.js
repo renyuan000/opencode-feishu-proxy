@@ -15,10 +15,13 @@ export async function readJsonFile(path, fallback) {
         throw error;
     }
 }
-export async function writeJsonAtomic(path, value) {
+export async function writeJsonAtomic(path, value, options = {}) {
     await ensureDir(dirname(path));
     const tmp = `${path}.${process.pid}.${Date.now()}.${randomUUID().slice(0, 8)}.tmp`;
-    await writeFile(tmp, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+    await writeFile(tmp, `${JSON.stringify(value, null, 2)}\n`, {
+        encoding: "utf8",
+        mode: options.mode ?? 0o600,
+    });
     await rename(tmp, path);
 }
 export function isMissingFile(error) {

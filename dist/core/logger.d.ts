@@ -10,6 +10,8 @@ export interface LoggerOptions {
     scope: string;
     level?: LogLevel;
     file?: string;
+    maxFileBytes?: number;
+    maxFiles?: number;
 }
 export declare function createLogger(options: LoggerOptions): Logger;
 export declare function createSilentLogger(): Logger;

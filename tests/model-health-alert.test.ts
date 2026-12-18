@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -108,6 +108,296 @@ test("repeated model failures send a quality alert with current model and recomm
     assert.match(report, /当前模型配置/);
     assert.match(report, /模型健康（累计）/);
     assert.match(report, /建议/);
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("model alert switch buttons update config, card and request restart", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-model-switch-"));
+  try {
+    const loaded = cfg(dir);
+    const configPath = join(dir, "config.json");
+    await writeFile(
+      configPath,
+      JSON.stringify(
+        {
+          unknownTopLevel: "keep",
+          analysis: { mode: "main_agent", model: { providerID: "big-model", modelID: "deepseek-v4.1-flash-1017" } },
+          opencode: {
+            filterModel: { providerID: "opencode", modelID: "deepseek-v4.1-flash-free", enabled: true },
+            filterFallbackModels: [
+              { providerID: "opencode-go", modelID: "deepseek-v4.1-flash", enabled: true },
+              { providerID: "big-model", modelID: "deepseek-v4.1-flash-1017", enabled: true },
+            ],
+            replyModel: { providerID: "big-model", modelID: "deepseek-v4.1-flash-1017" },
+            scanModel: { providerID: "opencode", modelID: "deepseek-v4.1-flash-free", enabled: true },
+          },
+        },
+        null,
+        2,
+      ),
+    );
+    const adapter = new Adapter();
+    let restarts = 0;
+    const runtime = new ProxyRuntime({
+      platform: adapter,
+      bridge: new Bridge(),
+      loaded,
+      restart: () => {
+        restarts += 1;
+      },
+    });
+    await runtime.start();
+    const anyRuntime = runtime as any;
+    anyRuntime.observeModelAttempt({ model: "big-model/deepseek-v4.1-flash-1017", ok: false, durationMs: 57000, kind: "model_timeout" });
+    anyRuntime.observeModelAttempt({ model: "big-model/deepseek-v4.1-flash-1017", ok: false, durationMs: 57000, kind: "model_timeout" });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const cardView = anyRuntime.notificationService.listNotificationViews()[0]?.view as NotificationView;
+    assert.ok(cardView);
+    const actions = cardView.sections.flatMap((section) => section.actions ?? []);
+    assert.deepEqual(
+      actions.map((item) => [item.action, item.model]),
+      [
+        ["model_switch_all", "opencode/deepseek-v4.1-flash-free"],
+        ["model_switch_answer", "opencode/deepseek-v4.1-flash-free"],
+        ["model_switch_filter", "opencode/deepseek-v4.1-flash-free"],
+      ],
+    );
+    const result = await anyRuntime.onAction({
+      platform: "feishu",
+      actionId: "a1",
+      taskId: "__notice__",
+      action: "model_switch_all",
+      model: "opencode/deepseek-v4.1-flash-free",
+      messageId: "s1",
+      actor: { platform: "feishu", id: "owner" },
+    });
+    assert.equal(result.ok, true);
+    const raw = JSON.parse(await readFile(configPath, "utf8")) as any;
+    assert.equal(raw.unknownTopLevel, "keep");
+    assert.deepEqual(raw.opencode.filterModel, {
+      providerID: "opencode",
+      modelID: "deepseek-v4.1-flash-free",
+      enabled: true,
+    });
+    assert.deepEqual(raw.analysis.model, {
+      providerID: "opencode",
+      modelID: "deepseek-v4.1-flash-free",
+    });
+    assert.deepEqual(raw.opencode.replyModel, {
+      providerID: "opencode",
+      modelID: "deepseek-v4.1-flash-free",
+    });
+    assert.deepEqual(raw.opencode.scanModel, {
+      providerID: "opencode",
+      modelID: "deepseek-v4.1-flash-free",
+      enabled: true,
+    });
+    assert.equal(restarts, 0);
+    await new Promise((resolve) => setTimeout(resolve, 1600));
+    assert.equal(restarts, 1);
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+class CardAdapter extends Adapter {
+  updates: Array<{ messageId: string; message: OutboundMessage }> = [];
+  recalled: string[] = [];
+  async updateMessage(messageId: string, message: OutboundMessage) {
+    this.updates.push({ messageId, message });
+  }
+  async recallMessage(_chatId: string, messageId: string) {
+    this.recalled.push(messageId);
+  }
+  override renderNotification(view: NotificationView): OutboundMessage {
+    return { kind: "card", card: { header: { title: view.title }, view } };
+  }
+}
+
+test("model alert card updates in place, exposes close button, and finalizes after restart", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-model-card-"));
+  try {
+    const loaded = cfg(dir);
+    await writeFile(
+      loaded.path,
+      JSON.stringify(
+        {
+          analysis: { mode: "main_agent", model: { providerID: "big-model", modelID: "deepseek-v4.1-flash-1017" } },
+          opencode: {
+            filterModel: { providerID: "big-model", modelID: "deepseek-v4.1-flash-1017", enabled: true },
+            filterFallbackModels: [
+              { providerID: "opencode-go", modelID: "deepseek-v4.1-flash", enabled: true },
+            ],
+            replyModel: { providerID: "big-model", modelID: "deepseek-v4.1-flash-1017" },
+            scanModel: { providerID: "opencode", modelID: "deepseek-v4.1-flash-free", enabled: true },
+          },
+        },
+        null,
+        2,
+      ),
+    );
+    const adapter = new CardAdapter();
+    const runtime = new ProxyRuntime({ platform: adapter, bridge: new Bridge(), loaded });
+    await runtime.start();
+    const anyRuntime = runtime as any;
+    anyRuntime.observeModelAttempt({ model: "big-model/deepseek-v4.1-flash-1017", ok: false, durationMs: 57000, kind: "model_timeout" });
+    anyRuntime.observeModelAttempt({ model: "big-model/deepseek-v4.1-flash-1017", ok: false, durationMs: 57000, kind: "model_timeout" });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(adapter.sent.length, 1);
+    const firstView = adapter.sent[0]?.kind === "card" ? (adapter.sent[0].card as any).view as NotificationView : undefined;
+    assert.ok(firstView?.actions?.some((item) => item.action === "card_dismiss"));
+    anyRuntime.modelHealthNotifiedAt.clear();
+    anyRuntime.observeModelAttempt({ model: "big-model/deepseek-v4.1-flash-1017", ok: false, durationMs: 57000, kind: "model_timeout" });
+    anyRuntime.observeModelAttempt({ model: "big-model/deepseek-v4.1-flash-1017", ok: false, durationMs: 57000, kind: "model_timeout" });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(adapter.sent.length, 1);
+    assert.equal(adapter.updates.at(-1)?.messageId, "s1");
+
+    const switched = await anyRuntime.handleModelSwitchAction({
+      platform: "feishu",
+      actionId: "sw",
+      taskId: "__notice__",
+      action: "model_switch_filter",
+      model: "opencode/deepseek-v4.1-flash-free",
+      messageId: "s1",
+      actor: { platform: "feishu", id: "owner" },
+    });
+    assert.equal(switched.ok, true);
+    const switchedView = adapter.updates.at(-1)?.message as { card: { view: NotificationView } };
+    assert.match(switchedView.card.view.title, /模型已切换/);
+    assert.ok(switchedView.card.view.actions?.some((item) => item.action === "card_dismiss"));
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("pending model switch card is finalized as ready after restart", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-model-ready-"));
+  try {
+    const loaded = cfg(dir);
+    await writeFile(
+      join(dir, "model-switch-pending.json"),
+      JSON.stringify({
+        version: 1,
+        pending: {
+          messageId: "card_switch",
+          targetKey: "opencode/deepseek-v4.1-flash-free",
+          scopeLabel: "全部角色",
+          changes: ["分析模型 → opencode/deepseek-v4.1-flash-free"],
+          requestedAt: Date.now() - 5000,
+        },
+      }),
+    );
+    const adapter = new CardAdapter();
+    const runtime = new ProxyRuntime({ platform: adapter, bridge: new Bridge(), loaded });
+    await runtime.start();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const updated = adapter.updates.find((item) => item.messageId === "card_switch");
+    assert.ok(updated);
+    const view = (updated!.message as { card: { view: NotificationView } }).card.view;
+    assert.match(view.title, /模型切换已生效/);
+    assert.match(view.footer ?? "", /启动完成/);
+    assert.ok(view.actions?.some((item) => item.action === "card_dismiss"));
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("model switch without changes does not restart or rewrite config", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-model-noop-"));
+  try {
+    const loaded = cfg(dir);
+    const configPath = loaded.path;
+    await writeFile(
+      configPath,
+      JSON.stringify(
+        {
+          analysis: { mode: "main_agent", model: { providerID: "opencode", modelID: "deepseek-v4.1-flash-free" } },
+          opencode: {
+            filterModel: { providerID: "opencode", modelID: "deepseek-v4.1-flash-free", enabled: true },
+            filterFallbackModels: [
+              { providerID: "opencode-go", modelID: "deepseek-v4.1-flash", enabled: true },
+              { providerID: "big-model", modelID: "deepseek-v4.1-flash-1017", enabled: true },
+            ],
+            replyModel: { providerID: "opencode", modelID: "deepseek-v4.1-flash-free" },
+            scanModel: { providerID: "opencode", modelID: "deepseek-v4.1-flash-free", enabled: true },
+          },
+        },
+        null,
+        2,
+      ),
+      { mode: 0o644 },
+    );
+    const adapter = new CardAdapter();
+    let restarts = 0;
+    const runtime = new ProxyRuntime({
+      platform: adapter,
+      bridge: new Bridge(),
+      loaded,
+      restart: () => {
+        restarts += 1;
+      },
+    });
+    await runtime.start();
+    const result = await (runtime as any).handleModelSwitchAction({
+      platform: "feishu",
+      actionId: "noop",
+      taskId: "__notice__",
+      action: "model_switch_filter",
+      model: "opencode/deepseek-v4.1-flash-free",
+      actor: { platform: "feishu", id: "owner" },
+    });
+    assert.equal(result.ok, true);
+    assert.match(result.toast ?? "", /无需切换/);
+    await new Promise((resolve) => setTimeout(resolve, 1600));
+    assert.equal(restarts, 0);
+    const { stat } = await import("node:fs/promises");
+    assert.equal((await stat(configPath)).mode & 0o777, 0o644);
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("pending model switch stays pending when post-restart card update fails once", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-model-ready-retry-"));
+  try {
+    const loaded = cfg(dir);
+    await writeFile(
+      join(dir, "model-switch-pending.json"),
+      JSON.stringify({
+        version: 1,
+        pending: {
+          messageId: "card_switch_retry",
+          targetKey: "opencode/deepseek-v4.1-flash-free",
+          scopeLabel: "全部角色",
+          changes: ["分析模型 → opencode/deepseek-v4.1-flash-free"],
+          requestedAt: Date.now() - 5000,
+        },
+      }),
+    );
+    const adapter = new CardAdapter();
+    let failing = true;
+    adapter.updateMessage = async (messageId: string, message: OutboundMessage) => {
+      if (failing) {
+        failing = false;
+        throw new Error("temporary PATCH failure");
+      }
+      adapter.updates.push({ messageId, message });
+    };
+    const runtime = new ProxyRuntime({ platform: adapter, bridge: new Bridge(), loaded });
+    await runtime.start();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const pending = JSON.parse(
+      await readFile(join(dir, "model-switch-pending.json"), "utf8"),
+    ) as { pending?: { messageId?: string } };
+    assert.equal(pending.pending?.messageId, "card_switch_retry");
     await runtime.stop();
   } finally {
     await rm(dir, { recursive: true, force: true });

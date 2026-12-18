@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import type { AppConfig } from "../src/core/config.js";
 import {
   formatAutoReplyBody,
+  isCasualChatter,
   isDeepQuestion,
   isGroupQuestionAutoReplyEligible,
   isUncertainAutoReply,
@@ -322,7 +326,155 @@ test("auto reply notifier titles a skipped-only card as not sent", async () => {
   assert.equal(sent.length, 1);
   assert.equal(updates.length, 1);
   assert.match(updates[0]!.title, /机器人未发送/);
-  assert.equal(updates[0]!.actions?.length ?? 0, 0);
+  assert.deepEqual(
+    updates[0]!.actions?.map((item) => item.action),
+    ["card_dismiss"],
+  );
   assert.match(updates[0]!.sections[0]!.detail ?? "", /未发送：需要你判断/);
   notifier.dispose();
+});
+
+test("auto reply notifier updates recalled card and dismisses it after delay", async () => {
+  const sent: NotificationView[] = [];
+  const updates: Array<{ messageId: string; view: NotificationView }> = [];
+  const recalled: string[] = [];
+  const notifier = new AutoReplyNotifier({
+    logger: { info() {}, warn() {}, error() {}, child() { return this; } } as any,
+    policy: { batchMs: 0, maxItems: 5, showConfidence: true, progressMs: 0 },
+    dismissDelayMs: 20,
+    send: async (view) => {
+      sent.push(view);
+      return { ok: true, messageId: "card_recall" };
+    },
+    updateCard: async (messageId, view) => {
+      updates.push({ messageId, view });
+    },
+    recallCard: async (messageId) => {
+      recalled.push(messageId);
+    },
+  });
+  notifier.enqueue({
+    replyId: "r1",
+    sentMessageId: "sent_r1",
+    chatId: "chat",
+    chatLabel: "产品群",
+    senderLabel: "程燕",
+    sourceText: "这个字段什么意思？",
+    replyText: "这是字段说明。",
+    kind: "auto",
+    confidence: 0.9,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(sent.length, 1);
+  await notifier.markRecalled("r1");
+  assert.match(updates[0]!.view.title, /机器人已撤回回复/);
+  assert.equal(updates[0]!.view.sections[0]!.actions, undefined);
+  assert.match(updates[0]!.view.footer ?? "", /卡片即将自动关闭/);
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.deepEqual(recalled, ["card_recall"]);
+  notifier.dispose();
+});
+
+test("auto reply notifier persists items and card across reload", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-notice-"));
+  try {
+    const stateFile = join(dir, "auto-reply-notices.json");
+    const recorder = { info() {}, warn() {}, error() {}, child() { return this; } } as any;
+    const first = new AutoReplyNotifier({
+      logger: recorder,
+      policy: { batchMs: 0, maxItems: 5, showConfidence: true, progressMs: 0 },
+      stateFile,
+      dismissDelayMs: 5000,
+      send: async () => ({ ok: true, messageId: "card_persist" }),
+      updateCard: async () => undefined,
+      recallCard: async () => undefined,
+    });
+    first.enqueue({
+      replyId: "r_persist",
+      sentMessageId: "sent_persist",
+      chatId: "chat",
+      chatLabel: "产品群",
+      senderLabel: "程燕",
+      sourceText: "这个字段什么意思？",
+      replyText: "这是字段说明。",
+      kind: "auto",
+      confidence: 0.9,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await first.flushPersist();
+    first.dispose();
+    const updates: Array<{ messageId: string; view: NotificationView }> = [];
+    const second = new AutoReplyNotifier({
+      logger: recorder,
+      policy: { batchMs: 0, maxItems: 5, showConfidence: true, progressMs: 0 },
+      stateFile,
+      dismissDelayMs: 5000,
+      send: async () => ({ ok: true, messageId: "should_not_send" }),
+      updateCard: async (messageId, view) => {
+        updates.push({ messageId, view });
+      },
+      recallCard: async () => undefined,
+    });
+    await second.load();
+    assert.ok(second.find("r_persist"));
+    await second.markRecalled("r_persist");
+    assert.equal(updates[0]?.messageId, "card_persist");
+    assert.match(updates[0]!.view.title, /机器人已撤回回复/);
+    second.dispose();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("auto reply notifier recalls resolved card instead of sending a new one when update fails", async () => {
+  const sent: NotificationView[] = [];
+  const recalled: string[] = [];
+  const notifier = new AutoReplyNotifier({
+    logger: { info() {}, warn() {}, error() {}, child() { return this; } } as any,
+    policy: { batchMs: 0, maxItems: 5, showConfidence: true, progressMs: 0 },
+    dismissDelayMs: 5000,
+    send: async (view) => {
+      sent.push(view);
+      return { ok: true, messageId: "card_fail" };
+    },
+    updateCard: async () => {
+      throw new Error("PATCH failed");
+    },
+    recallCard: async (messageId) => {
+      recalled.push(messageId);
+    },
+  });
+  notifier.enqueue({
+    replyId: "r_fail",
+    sentMessageId: "sent_fail",
+    chatId: "chat",
+    chatLabel: "产品群",
+    senderLabel: "程燕",
+    sourceText: "这个字段什么意思？",
+    replyText: "这是字段说明。",
+    kind: "auto",
+    confidence: 0.9,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(sent.length, 1);
+  await notifier.markRecalled("r_fail");
+  assert.equal(sent.length, 1);
+  assert.deepEqual(recalled, ["card_fail"]);
+  notifier.dispose();
+});
+
+test("rejects casual chatter and friendly acknowledgements from group auto reply", () => {
+  for (const text of ["哈哈", "好的，谢谢", "在吗", "👍", "早上好", "收到"]) {
+    assert.equal(isCasualChatter(text), true, text);
+  }
+  assert.equal(isCasualChatter("这个字段是什么意思？"), false);
+  assert.equal(isCasualChatter("kbps 和 mbps 怎么换算？"), false);
+  const result = isGroupQuestionAutoReplyEligible({
+    message: message({ text: "哈哈，谢谢" }),
+    classification: classification(),
+    config,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, "chatter");
 });

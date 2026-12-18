@@ -1,6 +1,8 @@
 export declare function ensureDir(dir: string): Promise<void>;
 export declare function readJsonFile<T>(path: string, fallback: T): Promise<T>;
-export declare function writeJsonAtomic(path: string, value: unknown): Promise<void>;
+export declare function writeJsonAtomic(path: string, value: unknown, options?: {
+    mode?: number;
+}): Promise<void>;
 export declare function isMissingFile(error: unknown): boolean;
 export declare function localTimestamp(date?: Date): string;
 export declare function formatLocalTime(timestamp: number): string;

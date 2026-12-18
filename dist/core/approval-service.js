@@ -7,6 +7,7 @@ export class ApprovalService {
     }
     inflight = new Set();
     nameCache = new Map();
+    replyNoticeTimers = new Map();
     async sweepExpiredApprovals() {
         const ttlMs = this.options.config.policy.approvalTimeoutHours * 3600_000;
         const now = Date.now();
@@ -200,7 +201,7 @@ export class ApprovalService {
             }
             await this.options.sentReplies.markRecalled(record.id);
             const task = await this.options.tasks.findByMessageId(record.sourceMessageId);
-            if (task) {
+            if (task && this.isReapprovableTask(task)) {
                 task.state = "awaiting_approval";
                 task.updatedAt = Date.now();
                 await this.options.tasks.save(task);
@@ -227,7 +228,10 @@ export class ApprovalService {
             if (!record)
                 return { ok: false, toast: "找不到这条回复" };
             if (record.status === "recalled") {
-                return this.replyManagementResult("该回复已撤回");
+                return this.replyManagementResult("该回复已撤回", {
+                    ...(action.messageId ? { messageId: action.messageId } : {}),
+                    notice: { text: "该回复已撤回", tone: "success" },
+                });
             }
             if (!this.options.platform.recallMessage) {
                 return { ok: false, toast: "当前平台不支持撤回" };
@@ -243,15 +247,13 @@ export class ApprovalService {
             }
             await this.options.sentReplies.markRecalled(record.id);
             const task = await this.options.tasks.findByMessageId(record.sourceMessageId);
-            if (task) {
+            let restoredDraft = false;
+            if (task && this.isReapprovableTask(task)) {
                 task.state = "awaiting_approval";
                 task.updatedAt = Date.now();
                 await this.options.tasks.save(task);
                 await this.restorePendingDraft(task, record);
-                await this.options.sendToApprover(`已撤回机器人回复，原任务已重新打开：
-群：${this.groupLabel(task.chatId)}
-${task.title}
-草稿已放回待审批：/改写 <新内容>、/重写 <要求>，或 /发送 重新发送。`);
+                restoredDraft = true;
             }
             await this.options.audit.append({
                 actor: action.actor,
@@ -262,12 +264,16 @@ ${task.title}
                     ...(task ? { taskId: task.id } : {}),
                 },
             });
-            return this.replyManagementResult("已撤回回复");
+            return this.replyManagementResult("已撤回回复", {
+                ...(action.messageId ? { messageId: action.messageId } : {}),
+                notice: {
+                    text: restoredDraft
+                        ? `已撤回此回复，草稿已放回待审批（${this.replyNoticeTtlText()}）`
+                        : `已撤回此回复（${this.replyNoticeTtlText()}）`,
+                    tone: "success",
+                },
+            });
         }
-        const pending = this.options.pending.get(`${action.taskId}:develop`) ??
-            this.options.pending.get(`${action.taskId}:reply`);
-        if (!pending)
-            return { ok: false, toast: "任务不存在或已处理" };
         const actorOk = await this.isAuthorizedActor(action.actor);
         if (!actorOk) {
             await this.options.audit.append({
@@ -278,8 +284,33 @@ ${task.title}
             });
             return { ok: false, toast: "无权操作" };
         }
+        const pending = this.options.pending.get(`${action.taskId}:develop`) ??
+            this.options.pending.get(`${action.taskId}:reply`);
+        if (!pending) {
+            const closed = this.closedApprovalResult("任务不存在或已处理", "该审批卡片对应的任务已处理或不存在，卡片已关闭。");
+            return {
+                ok: true,
+                toast: "任务不存在或已处理，卡片已关闭",
+                deleteMessage: true,
+                ...closed,
+            };
+        }
         if (action.planHash && action.planHash !== pending.planHash) {
-            return { ok: false, toast: "计划已变更，请重新审批" };
+            const closed = this.closedApprovalResult("计划已变更", "这张审批卡片已过期（草稿或计划已更新），卡片已关闭；请使用最新卡片重新确认。");
+            if (action.action === "approve" || action.action === "revise") {
+                return {
+                    ok: false,
+                    toast: "计划已变更，旧卡片已关闭，请使用最新卡片重新确认",
+                    deleteMessage: true,
+                    ...closed,
+                };
+            }
+            return {
+                ok: true,
+                toast: "旧卡片已关闭（计划已变更）",
+                deleteMessage: true,
+                ...closed,
+            };
         }
         if (action.action === "approve") {
             const approved = await this.approveTask(action);
@@ -295,7 +326,8 @@ ${task.title}
         if (action.action === "reject") {
             await this.rejectTask(action);
             if (pending.mode === "reply") {
-                return { ok: true, toast: "已忽略", deleteMessage: true };
+                const closed = this.closedApprovalResult("已忽略代答", "已忽略这条代答，不会再发送到群里。");
+                return { ok: true, toast: "已忽略", deleteMessage: true, ...closed };
             }
             return {
                 ok: true,
@@ -326,6 +358,14 @@ ${task.title}
             };
         }
         return { ok: false, toast: "未知操作" };
+    }
+    closedApprovalResult(title, detail) {
+        const message = this.options.platform.renderNotification?.({
+            title,
+            sections: [{ title: "审批卡片已关闭", detail }],
+            footer: "该卡片不会再响应操作。",
+        });
+        return message?.kind === "card" ? { card: message.card } : {};
     }
     resolvedCardFor(pending, resolution) {
         const taskId = pending.taskId;
@@ -373,7 +413,10 @@ ${task.title}
             taskId: action.taskId,
             details: { messageId: pending.sourceMessageId },
         });
-        return this.replyManagementResult("已取消草稿");
+        return this.replyManagementResult("已取消草稿", {
+            ...(action.messageId ? { messageId: action.messageId } : {}),
+            notice: { text: `已取消草稿（${this.replyNoticeTtlText()}）`, tone: "success" },
+        });
     }
     pendingApprovalCard(pending, task) {
         const view = {
@@ -432,12 +475,48 @@ ${task.title}
             return "未知成员";
         return chatId;
     }
-    async replyManagementResult(toast) {
-        const view = await this.replyManagementView(false);
+    replyNoticeTtlMs(override) {
+        return override ?? this.options.config.cards?.noticeTtlMs ?? 3000;
+    }
+    replyNoticeTtlText() {
+        const seconds = Math.max(1, Math.round(this.replyNoticeTtlMs() / 1000));
+        return `${seconds} 秒后消失`;
+    }
+    cancelReplyNoticeTimer(messageId) {
+        const existing = this.replyNoticeTimers.get(messageId);
+        if (!existing)
+            return;
+        clearTimeout(existing);
+        this.replyNoticeTimers.delete(messageId);
+    }
+    async replyManagementResult(toast, options = {}) {
+        const view = await this.replyManagementView(false, options.notice);
         const message = this.options.platform.renderReplyManagement?.(view);
+        if (options.messageId && options.notice && this.options.platform.updateMessage) {
+            const messageId = options.messageId;
+            this.cancelReplyNoticeTimer(messageId);
+            const timer = setTimeout(() => {
+                this.replyNoticeTimers.delete(messageId);
+                void (async () => {
+                    const fresh = await this.replyManagementView(false);
+                    const rendered = this.options.platform.renderReplyManagement?.(fresh);
+                    if (rendered?.kind === "card") {
+                        await this.options.platform.updateMessage(messageId, rendered);
+                    }
+                })().catch((error) => {
+                    this.options.logger.warn("failed to clear reply management notice", {
+                        messageId,
+                        error: toErrorMessage(error),
+                    });
+                });
+            }, this.replyNoticeTtlMs(options.ttlMs));
+            timer.unref?.();
+            this.replyNoticeTimers.set(messageId, timer);
+        }
         return {
             ok: true,
             toast,
+            suppressToast: true,
             ...(message?.kind === "card" ? { card: message.card } : {}),
         };
     }
@@ -483,6 +562,29 @@ ${task.title}
         });
         return "未知成员";
     }
+    isStaleTask(task) {
+        if (task.archivedAt)
+            return true;
+        return ["done", "rejected", "canceled", "expired"].includes(task.state);
+    }
+    isReapprovableTask(task) {
+        if (task.archivedAt)
+            return false;
+        return !["rejected", "canceled", "expired"].includes(task.state);
+    }
+    async pruneStalePending() {
+        let removed = 0;
+        for (const [key, card] of this.options.pending.snapshot()) {
+            const task = await this.options.tasks.get(card.taskId).catch(() => undefined);
+            if (!task || !this.isStaleTask(task))
+                continue;
+            this.options.pending.delete(key);
+            removed += 1;
+        }
+        if (removed > 0)
+            await this.options.pending.flush();
+        return removed;
+    }
     async restorePendingDraft(task, record) {
         if (this.options.pending.get(`${task.id}:reply`) || this.options.pending.findForTask(task.id)) {
             return;
@@ -513,6 +615,8 @@ ${task.title}
         const task = await this.options.tasks.findByMessageId(record.sourceMessageId);
         if (!task)
             return { restored: false };
+        if (!this.isReapprovableTask(task))
+            return { restored: false, taskId: task.id };
         if (!this.options.pending.get(`${task.id}:reply`) &&
             !this.options.pending.findForTask(task.id)) {
             task.state = "awaiting_approval";
@@ -522,28 +626,8 @@ ${task.title}
         }
         return { restored: true, taskId: task.id };
     }
-    async restoreRecalledDrafts() {
-        let changed = false;
-        for (const record of this.options.sentReplies.list(50)) {
-            if (record.status !== "recalled")
-                continue;
-            const task = await this.options.tasks.findByMessageId(record.sourceMessageId);
-            if (!task)
-                continue;
-            if (this.options.pending.get(`${task.id}:reply`) || this.options.pending.findForTask(task.id)) {
-                continue;
-            }
-            task.state = "awaiting_approval";
-            task.updatedAt = Date.now();
-            await this.options.tasks.save(task);
-            await this.restorePendingDraft(task, record);
-            changed = true;
-        }
-        if (changed)
-            await this.options.pending.flush();
-    }
-    async replyManagementView(withNames = true) {
-        await this.restoreRecalledDrafts();
+    async replyManagementView(withNames = true, notice) {
+        await this.pruneStalePending();
         const pending = [];
         const cards = this.options.pending
             .snapshot()
@@ -586,7 +670,7 @@ ${task.title}
                 status: item.status,
             });
         }
-        return { pending, sent };
+        return { pending, sent, ...(notice ? { notice } : {}) };
     }
     async approveTask(action) {
         const pending = this.options.pending.get(`${action.taskId}:develop`) ??

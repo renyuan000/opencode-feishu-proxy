@@ -84,6 +84,7 @@ ATME_OPENCODE_URL=http://127.0.0.1:19876
 | `platforms.feishu.me.openId`           | 我的 open_id（`ou_` 开头）                 |
 | `platforms.feishu.approvers[0].openId` | 审批人 open_id，通常是我                  |
 | `platforms.feishu.groups[].chatId`     | 群 chat_id（`oc_` 开头），可多个            |
+| `platforms.feishu.groups[].mode`       | 群模式：`work`（默认，完整扫描/任务/自动回复）、`mention_only`（仅 @ 触发，不扫描普通消息）、`silent`（完全忽略）；自动发现的群默认 `mention_only` |
 | `filter.baseUrl/model`                 | OpenAI 兼容的低成本模型                  |
 | `filter.timeoutMs`                     | 筛选模型基础超时；模型链会与 primary/final 超时组合 |
 | `filter.primaryTimeoutMs`              | 每个 primary 模型超时，默认 35000ms        |
@@ -91,6 +92,7 @@ ATME_OPENCODE_URL=http://127.0.0.1:19876
 | `filter.primaryBlockAfter`             | primary 连续失败多少次后冷却，默认 2        |
 | `filter.primaryCooldownMs`             | primary 冷却时间，默认 300000ms             |
 | `cards.deleteAfterAction`              | 操作成功后自动删卡类型，默认 `["candidate","attention","filter","reminder"]` |
+| `cards.noticeTtlMs`                    | 回复管理卡内成功提示停留时间（毫秒），默认 `3000` |
 | `reply.fastReply`                      | 极简高置信直接代答策略；见下文说明 |
 | `messageRetention`                     | 原始消息保留策略；当前部署默认 `enabled=false` |
 | `opencode.filterModel`                 | @我/@机器人筛选模型；不配则复用已有 OpenCode session 的模型 |
@@ -140,17 +142,26 @@ ATME_OPENCODE_URL=http://127.0.0.1:19876
 - `filter.primaryTimeoutMs` 默认 35 秒；`filter.finalTimeoutMs` 默认 70 秒；模型链外层 fallback 超时上限为 120 秒，避免外层过早截断内层真实错误。
 - `filter.primaryCooldownMs` 默认 5 分钟；`filter.primaryBlockAfter` 默认 2，避免一次抖动就进入长时间冷却。
 - `cards.deleteAfterAction` 默认 `["candidate","attention","filter","reminder"]`：这些卡片操作成功后回调返回并撤回原卡；审批卡、回复管理卡、删除确认卡按语义保留/替换；代答忽略、自动代答接受/撤回和 `reply_done` 会删卡。
+- 回复管理卡撤回/取消成功提示显示在卡片内部（不弹顶部 toast），`cards.noticeTtlMs`（默认 3000ms，文案按该值动态显示）后自动清除提示；连续操作会重置清除计时器；回复管理不再从历史已撤回回复自动重建草稿，已取消/拒绝/完成/归档任务的残留草稿会自动清理，取消后不会循环出现。
+- 自动回复通知卡未发送/全部跳过时也提供「关闭」按钮；撤回后原地更新并自动关闭（失败退避重试 3 次）；卡片更新按群串行避免乱序。
+- 卡片 PATCH 遇到限流（230020）/5xx/网络错误会退避重试，默认 3 次；仍失败时保留旧卡不再发新卡，仅 200340/卡片失效/过期才降级补发新卡。
+- 自动回复通知卡原地更新：全部条目已撤回或未发送时标题改为「机器人已撤回回复」并取消操作按钮，`cards.noticeTtlMs` 后自动撤回卡片；若更新失败且已无待处理条目则直接撤回旧卡，不再发送新卡；卡片与条目状态持久化在 `auto-reply-notices.json`，重启后仍可更新/撤回，启动时清理历史已处理完的自动回复卡。
 - 飞书卡片通过 `HybridFeishuAdapter` 走 `updateMessage` 原地更新；更新失败且无法复用旧卡时才发送新卡。
 - 自动代答/自动回复在生成阶段会先发一张「机器人正在回复」进度卡（默认生成超过约 1.5 秒才出现，`reply.autoReplyNotify.progressMs` 可调），生成完成/发送后在**同一张卡片**原地更新为「机器人已自动回复」，带置信度、「撤回」「接受」；生成失败或转为审批会原地标记未发送。
 - 轮询/实时群消息分析时，与已有 `@我`/`@机器人` 任务属于同一对话段落（同一发送人、时间相近、中间无他人插入）的无 @ 消息不会再单独进入主分类或创建重复候选任务，只作为该任务的补充/参考上下文。
 - 同一任务只保留一张卡片：候选卡、分析/执行进度卡、任务状态卡与开发审批卡会原地复用同一 `messageId`，不再重复发新卡；分析中收到相关补充会原地更新进度卡，并在同一分析会话上下文里续跑。
 - `context.taskMergeWindowSeconds` / `context.taskMergeMaxMessages`（默认 300 秒 / 8 条）：同一发送人在 `@我`/`@机器人` 前后连续、中间无他人打断的消息会合并进同一任务上下文；任务分析中后续相同发送人的关联消息会追加为补充并更新卡片，不再新建重复候选任务。
-- 代答审批卡支持卡片内直接编辑：输入框修改后可点「保存草稿」，无需重新生成；已处理的卡片带「关闭」按钮可直接消失。
+- 代答审批卡支持卡片内直接编辑：输入框修改后可点「保存草稿」，无需重新生成；已处理的卡片带「关闭」按钮可直接消失；过期/失效卡片点击「代答/忽略/我自己回」会自动撤回，若撤回失败则原地更新为无按钮的已关闭卡片；仅授权人员可触发关闭。
 - 纯确认/致谢类 @我 消息（如“好的/收到/哦哦，我懂你意思了”）会被识别为致谢并跳过，不创建代答任务；草稿为空时也不发送空审批卡，改为私聊一句知会。
 - `reply.fastReply`：默认在当前配置缺失时按 `enabled=true, maxChars=160, minConfidence=0.85` 兜底；只有 actionability=question、置信度达标、文本短且不含承诺/排期词时自动回复，否则走审批。若要显式配置对象，请写明 `enabled: true`。
 - 分析中在进度卡点「取消任务」会立刻中止关联 OpenCode 会话、取消 run、把卡片原地更新为「任务已取消」，正在进行的分析返回后不再发进度/结果卡；「删除」同样先取消再走确认删除。
 - `concurrency.analysisTimeoutMs`（默认 180000）是分析“无进展”超时：期间会查询 OpenCode session 状态，`busy`/`retry` 会刷新活动时间；只有长期没有进展才中止。`concurrency.analysisMaxTimeoutMs`（默认 30 分钟）是硬上限。超时后先收留晚到结果，仍无结果才 aborted+清空 session。
-- 模型质量告警：同一模型 10 分钟内失败达到阈值（默认 2 次），且距上次告警超过 15 分钟时，会私聊发送「模型质量告警」卡片，列出当前尝试模型、失败次数、筛选链/分析/扫描/回复模型配置和切换建议；`/模型` 可随时查看各模型成功率、超时次数与推荐切换。告警不会自动改配置。
+- **Question 桥接**：订阅 OpenCode `question.asked/question.replied/question.rejected`（兼容 `question.v2.*`），把选择题渲染成 owner 卡片：单选点选项即提交，多选/多题点「提交」，也可私聊回复数字（`1`、`1,3`）、选项文字或自定义文本；`question.replied/rejected` 或重复事件会原地更新/去重，卡片提供「拒绝/关闭」。启动时调用 `question.list` 补齐离线期间的问题。
+- **执行预算**：`budget.maxExecutionsPerDay` 真正生效，按自然日计数持久化在 `stateDir/execution-budget.json`；超限时任务标记失败并说明，不会创建工作区或执行；`budget.maxTokensPerRun` 当前用于批量筛选单轮 token 上限。
+- **Worktree 清理**：`policy.worktreeTtlDays`（默认 30）配合每分钟 sweep，清理终态/归档且超过 TTL 的 worktree；仅当 worktree 无未提交改动且分支已合入主分支才移除，dirty/未合并/待交付（hold/push）一律保留。
+- **Session 对账**：启动时用 `session.get` 对账持久 session 映射，OpenCode 已不存在的映射自动删除；child session 清理不再受 `subagents.enabled` 限制（按 `archiveAfterDays`/`deleteAfterDays` 归档/删除）。
+- **日志轮转**：内置按大小轮转（默认 20MB × 5 份）。
+- 模型质量告警：同一模型 10 分钟内失败达到阈值（默认 2 次），且距上次告警超过 15 分钟时，会私聊发送「模型质量告警」卡片，列出当前尝试模型、失败次数、筛选链/分析/扫描/回复模型配置和切换建议；卡片按钮点击后才会修改 `config.json` 对应模型字段（全部/分析+回复/仅筛选），保留其它字段与文件权限，无实际变化时不写盘也不重启；有变化时原地更新同一张卡片并自动重启 `atme-proxy`（仅 systemd 或设置 `ATME_SELF_RESTART=1` 时自动重启，插件/前台模式提示手动重启）；重启完成后原卡片自动更新为“模型切换已生效”并提供「关闭」按钮，更新失败重试最多 3 次并保留 pending（状态持久化在 `model-switch-pending.json`/`model-alert-card.json`）；`/模型` 可随时查看各模型成功率、超时次数与推荐切换。
 - 飞书 PATCH 有 14 天限制；旧卡更新失败应标记/降级为新卡，不要假设可永久更新。
 
 ### 2.1 关于“配置 LLM”
@@ -267,6 +278,6 @@ opencode/deepseek-v4.1-flash-free
 - `concurrency.scanConcurrency`：同一群批量筛选的并发数，默认 1，避免重复上下文。
 - `reply.defaultStyle`：默认极简；检测到“详细”等触发词才展开。
 - `policy.autoReplyOnMention`：默认关闭，所有 @我 先请示。
-- `reply.groupAutoReply`：群聊普通消息（未 @ 我/机器人）的浅答策略；默认 `enabled=true, maxPerBatch=1, minConfidence=0.85, maxChars=160, cooldownSeconds=60`。只复用批量筛选结果，不新增逐条筛选调用；仅 related + question + 非 task + 非他人对话 + 高置信度 + 短文本 + 无承诺词 + 无深度词 + 安全校验通过才回答，回答走浅答模式：一次性只读会话，允许在工作空间内做最小范围只读查证（优先 grep/glob 定位后读相关片段），禁止命令/写入/联网，不做根因、性能、方案、重构等深度分析；每批最多 1 条；深度问题在筛选阶段拦截，不进入浅答。
+- `reply.groupAutoReply`：群聊普通消息（未 @ 我/机器人）的浅答策略；默认 `enabled=true, maxPerBatch=1, minConfidence=0.85, maxChars=160, cooldownSeconds=60`。只复用批量筛选结果，不新增逐条筛选调用；仅 related + question + 非 task + 非他人对话 + 高置信度 + 短文本 + 无承诺词 + 无深度词 + 非寒暄/致谢 + 安全校验通过才回答，回答走浅答模式：一次性只读会话，允许在工作空间内做最小范围只读查证（优先 grep/glob 定位后读相关片段），禁止命令/写入/联网，不做根因、性能、方案、重构等深度分析；每批最多 1 条；深度问题在筛选阶段拦截，不进入浅答。
 - `reply.autoReplyNotify`：自动回复给 owner 的聚合通知卡；默认 `batchMs=15000, maxItems=5, showConfidence=true, progressMs=1500`。生成超过 `progressMs` 先发「机器人正在回复」进度卡，完成后同卡原地更新为「机器人已自动回复」；多条回复合并成一张卡，带「撤回」和「接受」，群里回复不带按钮；更新失败降级新卡，全部未发送时标题为「机器人未发送」。
 - `reply.fastReply`：简短问题直接回复策略；未显式配置时默认 `enabled=true, maxChars=160, minConfidence=0.85`（显式写了 fastReply 对象但没写 `enabled` 时为关闭）。只有 actionability=question、短文本、高置信度且不含承诺/排期/上线/修改等承诺词时才直接回复，且群回复先过隐私与礼貌安全校验，命中则回退审批，其余仍走审批。

@@ -889,8 +889,25 @@ export class SessionManager {
     await this.options.sessions.flush();
   }
 
+  async reconcileSessions(): Promise<number> {
+    if (!this.options.bridge.getSession) return 0;
+    let removed = 0;
+    for (const [key, record] of this.options.sessions.list()) {
+      const probe = await this.probeSession(record.sessionId, record.directory);
+      if (probe !== undefined) continue;
+      this.options.sessions.delete(key);
+      removed += 1;
+      this.options.logger.info("removed stale session mapping", {
+        key,
+        sessionId: record.sessionId,
+        kind: record.kind,
+      });
+    }
+    if (removed > 0) await this.options.sessions.flush();
+    return removed;
+  }
+
   async sweepSessions(): Promise<void> {
-    if (!this.options.config.subagents.enabled) return;
     const now = Date.now();
     const archiveMs = this.options.config.subagents.archiveAfterDays * 86_400_000;
     const deleteMs = this.options.config.subagents.deleteAfterDays * 86_400_000;
