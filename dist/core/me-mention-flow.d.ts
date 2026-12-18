@@ -30,6 +30,8 @@ export interface MeMentionFlowOptions {
         message: IncomingMessage;
         reply: string;
         sentMessageId?: string;
+        kind?: "owner" | "auto";
+        confidence?: number;
     }): Promise<void>;
     sendToApprover(text: string): Promise<boolean>;
 }

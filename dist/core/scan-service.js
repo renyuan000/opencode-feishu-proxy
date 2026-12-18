@@ -551,6 +551,9 @@ export class ScanService {
         if (handled)
             await this.options.markProcessed(message);
     }
+    groupAutoReplyBudget() {
+        return this.options.config.reply.groupAutoReply?.maxPerBatch ?? 1;
+    }
     async handlePolledBatchJob(messages, signal) {
         if (!this.options.filterEnabled) {
             await this.digestWithoutFilter(messages);
@@ -689,6 +692,7 @@ export class ScanService {
         }
         const byId = new Map(items.map((item) => [item.messageId, item]));
         const failed = new Set(stats.failedMessageIds);
+        let autoReplied = 0;
         for (const message of enriched) {
             if (failed.has(message.messageId))
                 continue;
@@ -717,6 +721,12 @@ export class ScanService {
                 else {
                     await this.options.taskService.ensureTask(message, item, "group_scan");
                 }
+            }
+            else if (this.options.groupAutoReply &&
+                autoReplied < this.groupAutoReplyBudget()) {
+                const replied = await this.options.groupAutoReply(message, item);
+                if (replied)
+                    autoReplied += 1;
             }
             await this.options.markProcessed(message);
         }

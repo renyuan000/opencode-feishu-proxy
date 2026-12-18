@@ -3,6 +3,7 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { mkdir, readdir, stat, writeFile } from "node:fs/promises";
 import type {
   BotIntent,
+  Classification,
   IncomingMessage,
   PlatformAction,
   PlatformActionResult,
@@ -73,6 +74,17 @@ import { ScopedTaskLinks } from "./task-links.js";
 import { ScopedTaskEvents } from "./task-events.js";
 import { ReplyService } from "./reply-service.js";
 import { checkDirectReplySafety } from "./direct-reply-guard.js";
+import {
+  autoReplyNotifyPolicy,
+  formatAutoReplyBody,
+  groupAutoReplyPolicy,
+  isDeepQuestion,
+  isGroupQuestionAutoReplyEligible,
+  isSafeAutoReply,
+  isUncertainAutoReply,
+  type AutoReplyNotifyPolicy,
+} from "./auto-reply.js";
+import { AutoReplyNotifier } from "./auto-reply-notifier.js";
 import { TaskService } from "./task-service.js";
 import { IntentService } from "./intent-service.js";
 import { MessageIngress } from "./message-ingress.js";
@@ -360,6 +372,8 @@ export class ProxyRuntime {
   private readonly recoveryService: RecoveryService;
   private readonly sentReplies: ScopedSentReplies;
   private readonly ownerAccess: OwnerAccessService;
+  private readonly autoReplyNotifier: AutoReplyNotifier;
+  private readonly autoReplyCooldown = new Map<string, number>();
   private readonly ownerTargets: OwnerTargetStore;
   private readonly ownerDmAnchor: DmAnchorStore;
   private readonly documentCache: ScopedDocumentCache;
@@ -1132,6 +1146,18 @@ export class ProxyRuntime {
         });
       },
     });
+    this.autoReplyNotifier = new AutoReplyNotifier({
+      logger: this.logger.child("auto-reply-notify"),
+      policy: autoReplyNotifyPolicy(this.config),
+      send: (view) => this.sendOwnerNotificationResult(view),
+      updateCard: async (messageId, view) => {
+        const rendered = this.options.platform.renderNotification?.(view);
+        if (!rendered) return;
+        if (this.options.platform.updateMessage) {
+          await this.options.platform.updateMessage(messageId, rendered);
+        }
+      },
+    });
     this.permissionBridge = new PermissionBridge({
       bridge: this.options.bridge,
       sendToOwner: (text) => this.sendToOwner(text),
@@ -1329,6 +1355,22 @@ export class ProxyRuntime {
       sendDecisionCard: (message, intent, mode, analysis) =>
         this.sendMentionDecision(message, intent, mode, analysis),
       safeReply: (message, text) => this.safeReply(message, text),
+      safeReplyResult: (message, text) => this.safeReplyResult(message, text),
+      notifyAutoReply: async (input) => {
+        const record = input.sentMessageId
+          ? this.sentReplies
+              .listBySource(input.message.messageId)
+              .find((item) => item.sentMessageId === input.sentMessageId)
+          : undefined;
+        if (!record) return;
+        this.enqueueAutoReplyNotice({
+          record,
+          message: input.message,
+          reply: input.reply,
+          kind: "bot",
+          ...(input.confidence !== undefined ? { confidence: input.confidence } : {}),
+        });
+      },
       markProcessed: (message) => this.markProcessed(message),
       rememberFromMention: (message, intent, analysis) =>
         this.rememberFromMention(message, intent, analysis),
@@ -1379,6 +1421,8 @@ export class ProxyRuntime {
       sendOwnerNotificationResult: (view) => this.sendOwnerNotificationResult(view),
       recordFeedback: (chatId, message, verdict) =>
         this.relevanceFeedback.add(chatId, message.text, verdict, message.messageId),
+      groupAutoReply: (message, classification) =>
+        this.autoReplyToGroupQuestion(message, classification),
       chatLabelFor: (chatId) => this.notificationService.fetchChatName(chatId),
     });
   }
@@ -1720,11 +1764,172 @@ export class ProxyRuntime {
     }
   }
 
+  private enqueueAutoReplyNotice(input: {
+    record: { id: string; sentMessageId: string; chatId: string; chatName?: string; senderLabel: string; sourceMessageId: string; sourceText: string; sentAt: number };
+    message: IncomingMessage;
+    reply: string;
+    kind: "owner" | "bot" | "auto";
+    taskId?: string;
+    confidence?: number;
+  }): void {
+    const group = input.message.chat.name ?? input.record.chatName ?? input.record.chatId;
+    const sourceLink =
+      input.message.messageLink ??
+      `https://applink.feishu.cn/client/chat/open?openChatId=${encodeURIComponent(input.message.chat.id)}`;
+    this.autoReplyNotifier.enqueue({
+      replyId: input.record.id,
+      sentMessageId: input.record.sentMessageId,
+      ...(input.taskId ? { taskId: input.taskId } : {}),
+      chatId: input.record.chatId,
+      chatLabel: group,
+      senderLabel: input.record.senderLabel,
+      sourceText: input.record.sourceText,
+      replyText: input.reply,
+      kind: input.kind,
+      ...(input.confidence !== undefined ? { confidence: input.confidence } : {}),
+      sourceAt: input.message.createdAt,
+      sourceLink,
+    });
+  }
+
+  private async handleAutoReplyRecall(input: {
+    replyId: string;
+    actorId: string;
+  }): Promise<{ ok: boolean; text: string }> {
+    const notice = this.autoReplyNotifier.find(input.replyId);
+    const record = this.sentReplies.get(input.replyId);
+    if (!record) return { ok: false, text: "找不到这条回复" };
+    if (record.status === "recalled") {
+      await this.autoReplyNotifier.markRecalled(record.id);
+      return { ok: true, text: "该回复已撤回" };
+    }
+    if (!this.options.platform.recallMessage) {
+      return { ok: false, text: "当前平台不支持撤回" };
+    }
+    const chatId = record.chatId.startsWith("user:")
+      ? undefined
+      : record.chatId;
+    if (chatId) {
+      try {
+        await this.options.platform.recallMessage(chatId, record.sentMessageId);
+      } catch (error) {
+        return { ok: false, text: `撤回失败：${toErrorMessage(error)}` };
+      }
+    }
+    await this.sentReplies.markRecalled(record.id);
+    await this.autoReplyNotifier.markRecalled(record.id);
+    await this.audit.append({
+      actor: { platform: "feishu", id: input.actorId },
+      action: "auto_reply_recalled",
+      details: { messageId: record.sentMessageId, chatId: record.chatId, kind: notice?.kind },
+    });
+    return { ok: true, text: "已撤回" };
+  }
+
+  private async autoReplyToGroupQuestion(
+    message: IncomingMessage,
+    classification: Classification,
+  ): Promise<boolean> {
+    const check = isGroupQuestionAutoReplyEligible({
+      message,
+      classification,
+      config: this.config,
+    });
+    if (!check.ok) {
+      this.logger.info("group auto reply skipped", {
+        messageId: message.messageId,
+        reason: check.reason,
+      });
+      return false;
+    }
+    const policy = groupAutoReplyPolicy(this.config);
+    const cooldownKey = `${message.chat.id}:${message.sender.id}`;
+    const now = Date.now();
+    if (now - (this.autoReplyCooldown.get(cooldownKey) ?? 0) < policy.cooldownSeconds * 1000) {
+      this.logger.info("group auto reply skipped by sender cooldown", {
+        messageId: message.messageId,
+        senderId: message.sender.id,
+      });
+      return false;
+    }
+    try {
+      const style = detectReplyStyle(message, this.replyOptions);
+      const raw = await this.replyService.draft(
+        message,
+        style,
+        new AbortController().signal,
+        "answer",
+        false,
+        { shallow: true },
+      );
+      const reply = this.sanitize(raw);
+      if (!reply || isUncertainAutoReply(reply) || isDeepQuestion(reply)) {
+        this.logger.info("group auto reply skipped by content check", {
+          messageId: message.messageId,
+        });
+        return false;
+      }
+      if (!isSafeAutoReply(reply)) {
+        this.logger.warn("group auto reply blocked by safety guard", {
+          messageId: message.messageId,
+        });
+        return false;
+      }
+      const body = formatAutoReplyBody({
+        text: reply,
+        kind: "auto",
+        confidence: classification.confidence,
+        showConfidence: autoReplyNotifyPolicy(this.config).showConfidence,
+      });
+      const sent = await this.safeReplyResult(message, body);
+      if (!sent.ok) return false;
+      this.autoReplyCooldown.set(cooldownKey, Date.now());
+      if (this.autoReplyCooldown.size > 500) {
+        const cutoff = Date.now() - 3600_000;
+        for (const [key, at] of this.autoReplyCooldown) {
+          if (at < cutoff) this.autoReplyCooldown.delete(key);
+        }
+      }
+      const record = sent.messageId
+        ? this.sentReplies
+            .listBySource(message.messageId)
+            .find((item) => item.sentMessageId === sent.messageId)
+        : undefined;
+      if (record) {
+        this.enqueueAutoReplyNotice({
+          record,
+          message,
+          reply,
+          kind: "auto",
+          confidence: classification.confidence,
+        });
+      }
+      await this.audit.append({
+        actor: { system: true },
+        action: "group_auto_replied",
+        details: {
+          messageId: message.messageId,
+          chatId: message.chat.id,
+          confidence: classification.confidence,
+        },
+      });
+      return true;
+    } catch (error) {
+      this.logger.warn("group auto reply failed", {
+        messageId: message.messageId,
+        error: toErrorMessage(error),
+      });
+      return false;
+    }
+  }
+
   private async notifyAutoReply(input: {
     task: TaskRecord;
     message: IncomingMessage;
     reply: string;
     sentMessageId?: string;
+    kind?: "owner" | "bot" | "auto";
+    confidence?: number;
   }): Promise<void> {
     const record = input.sentMessageId
       ? this.sentReplies
@@ -1738,44 +1943,14 @@ export class ProxyRuntime {
       });
       return;
     }
-    const group = (await this.describeTask(input.task).catch(() => ({ chatLabel: input.task.chatName ?? input.task.chatId }))).chatLabel;
-    const sender = input.message.sender.displayName ?? input.message.sender.id;
-    const sourceLink =
-      input.message.messageLink ??
-      `https://applink.feishu.cn/client/chat/open?openChatId=${encodeURIComponent(input.message.chat.id)}`;
-    const view: NotificationView = {
-      title: `已经自动代答 · ${group}`,
-      headerMeta: { right: "自动回复" },
-      sections: [
-        {
-          title: input.task.title,
-          meta: "已发送",
-          detail: [
-            `**来源**：${group} / ${sender}`,
-            `**代答内容**：`,
-            `> ${input.reply}`,
-            `[打开原消息](${sourceLink})`,
-          ].join("\n"),
-        },
-      ],
-      footer: "确认无误点「接受」；不合适点「撤回」，撤回后草稿回到待审批。",
-      actions: [
-        {
-          label: "撤回",
-          action: "reply_undo",
-          taskId: input.task.id,
-          replyId: record.id,
-          type: "danger",
-        },
-        {
-          label: "接受",
-          action: "reply_done",
-          taskId: input.task.id,
-          type: "primary",
-        },
-      ],
-    };
-    await this.sendOwnerNotification(view);
+    this.enqueueAutoReplyNotice({
+      record,
+      message: input.message,
+      reply: input.reply,
+      kind: input.kind ?? "owner",
+      taskId: input.task.id,
+      ...(input.confidence !== undefined ? { confidence: input.confidence } : {}),
+    });
   }
 
   private async sendOwnerNotification(view: NotificationView): Promise<boolean> {
@@ -2168,6 +2343,8 @@ export class ProxyRuntime {
 
   async stop(): Promise<void> {
     if (!this.started) return;
+    await this.autoReplyNotifier.flush().catch(() => undefined);
+    this.autoReplyNotifier.dispose();
     this.started = false;
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     this.heartbeatTimer = undefined;
@@ -4877,6 +5054,22 @@ export class ProxyRuntime {
         const text = await this.ownerTaskAdmin.reanalyzeTasks("failed");
         result = { ok: true, toast: text, deleteMessage: true };
       }
+    } else if (action.action === "auto_reply_recall") {
+      if (!(await this.approvalService.isAuthorizedActor(action.actor))) {
+        result = { ok: false, toast: "无权操作" };
+      } else if (!action.replyId) {
+        result = { ok: false, toast: "缺少回复标识" };
+      } else {
+        const recalled = await this.handleAutoReplyRecall({
+          replyId: action.replyId,
+          actorId: action.actor.id,
+        });
+        result = { ok: recalled.ok, toast: recalled.text };
+      }
+    } else if (action.action === "auto_reply_accept") {
+      result = (await this.approvalService.isAuthorizedActor(action.actor))
+        ? { ok: true, toast: "已确认保留", deleteMessage: true }
+        : { ok: false, toast: "无权操作" };
     } else if (action.action === "model_error_dismiss") {
       if (!(await this.approvalService.isAuthorizedActor(action.actor))) {
         result = { ok: false, toast: "无权操作" };

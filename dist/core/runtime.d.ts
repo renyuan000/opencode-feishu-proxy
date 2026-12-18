@@ -75,6 +75,8 @@ export declare class ProxyRuntime {
     private readonly recoveryService;
     private readonly sentReplies;
     private readonly ownerAccess;
+    private readonly autoReplyNotifier;
+    private readonly autoReplyCooldown;
     private readonly ownerTargets;
     private readonly ownerDmAnchor;
     private readonly documentCache;
@@ -129,6 +131,9 @@ export declare class ProxyRuntime {
     private updateAnalysisProgress;
     private clearExecutionProgressCard;
     private updateExecutionProgress;
+    private enqueueAutoReplyNotice;
+    private handleAutoReplyRecall;
+    private autoReplyToGroupQuestion;
     private notifyAutoReply;
     private sendOwnerNotification;
     private sendOwnerNotificationResult;

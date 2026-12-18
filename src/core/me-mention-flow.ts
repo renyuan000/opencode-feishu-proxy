@@ -10,6 +10,7 @@ import { detectReplyDepth, detectReplyStyle } from "./reply-style.js";
 import { toErrorMessage, truncate } from "./util.js";
 import { isFastReplyEligible } from "./fast-reply.js";
 import { checkDirectReplySafety } from "./direct-reply-guard.js";
+import { autoReplyNotifyPolicy, formatAutoReplyBody } from "./auto-reply.js";
 import { mergeBurst } from "./burst.js";
 
 const ASSISTANT_LABEL = "（助手代答）";
@@ -35,6 +36,8 @@ export interface MeMentionFlowOptions {
     message: IncomingMessage;
     reply: string;
     sentMessageId?: string;
+    kind?: "owner" | "auto";
+    confidence?: number;
   }): Promise<void>;
   sendToApprover(text: string): Promise<boolean>;
 }
@@ -180,9 +183,17 @@ export class MeMentionFlow {
             throw new Error(`direct reply blocked: ${guard.reasons.join(",")}`);
           }
         }
+        const body = formatAutoReplyBody({
+          text: safeText,
+          kind: "owner",
+          ...(classification?.confidence !== undefined
+            ? { confidence: classification.confidence }
+            : {}),
+          showConfidence: autoReplyNotifyPolicy(this.options.config).showConfidence,
+        });
         const sent = this.options.safeReplyResult
-          ? await this.options.safeReplyResult(message, `${ASSISTANT_LABEL} ${safeText}`)
-          : { ok: await this.options.safeReply(message, `${ASSISTANT_LABEL} ${safeText}`) };
+          ? await this.options.safeReplyResult(message, body)
+          : { ok: await this.options.safeReply(message, body) };
         if (!sent.ok) throw new Error("reply failed");
         await this.complete(task);
         await this.options.audit.append({
@@ -196,7 +207,11 @@ export class MeMentionFlow {
             task,
             message,
             reply: safeText,
+            kind: "owner",
             ...(sent.messageId ? { sentMessageId: sent.messageId } : {}),
+            ...(classification?.confidence !== undefined
+              ? { confidence: classification.confidence }
+              : {}),
           });
         } catch (error) {
           this.options.logger.warn("failed to notify auto reply card", {

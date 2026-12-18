@@ -9,6 +9,7 @@ import type { ReplyService } from "./reply-service.js";
 import type { SessionManager, SessionPermission } from "./session-manager.js";
 import type { BotIntent, IncomingMessage } from "./types.js";
 import { checkDirectReplySafety } from "./direct-reply-guard.js";
+import { autoReplyNotifyPolicy, formatAutoReplyBody } from "./auto-reply.js";
 import { sha256, toErrorMessage, truncate } from "./util.js";
 
 export interface BotMentionFlowOptions {
@@ -35,6 +36,13 @@ export interface BotMentionFlowOptions {
     analysis?: string,
   ): Promise<boolean>;
   safeReply(message: IncomingMessage, text: string): Promise<boolean>;
+  safeReplyResult?(message: IncomingMessage, text: string): Promise<{ ok: boolean; messageId?: string }>;
+  notifyAutoReply?(input: {
+    message: IncomingMessage;
+    reply: string;
+    sentMessageId?: string;
+    confidence?: number;
+  }): Promise<void>;
   markProcessed(message: IncomingMessage): Promise<void>;
   rememberFromMention(message: IncomingMessage, intent: BotIntent, analysis?: string): void;
   rememberOwnerTarget(message: IncomingMessage): void;
@@ -85,7 +93,7 @@ export class BotMentionFlow {
       action: decision.action,
       kind: decision.kind ?? "question",
       style: decision.style ?? "concise",
-      confidence: 1,
+      confidence: decision.confidence ?? 1,
       reason: decision.reason,
       ...(decision.summary ? { summary: decision.summary } : {}),
     };
@@ -214,10 +222,35 @@ export class BotMentionFlow {
         return;
       }
     }
+    const body =
+      message.chat.kind === "group"
+        ? formatAutoReplyBody({
+            text: safeText,
+            kind: "bot",
+            confidence: decision.confidence ?? intent.confidence,
+            showConfidence: autoReplyNotifyPolicy(this.options.config).showConfidence,
+          })
+        : safeText;
     try {
-      const replied = await this.options.safeReply(message, safeText);
+      const sent = this.options.safeReplyResult
+        ? await this.options.safeReplyResult(message, body)
+        : { ok: await this.options.safeReply(message, body) };
+      const replied = sent.ok;
       this.options.rememberFromMention(message, intent, reply);
       if (replied) await this.options.markProcessed(message);
+      if (replied && message.chat.kind === "group") {
+        void this.options.notifyAutoReply?.({
+          message,
+          reply: safeText,
+          ...(sent.messageId ? { sentMessageId: sent.messageId } : {}),
+          confidence: decision.confidence ?? intent.confidence,
+        })?.catch((error) => {
+          this.options.logger.warn("failed to notify auto reply", {
+            messageId: message.messageId,
+            error: toErrorMessage(error),
+          });
+        });
+      }
       await this.options.audit.append({
         actor: { system: true },
         action: "bot_mention_replied",

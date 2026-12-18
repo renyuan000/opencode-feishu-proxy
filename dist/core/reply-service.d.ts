@@ -112,6 +112,7 @@ export interface UnifiedReply {
     analysis?: string;
     kind?: "question" | "task" | "reminder" | "notification" | "chat" | "other";
     style?: ReplyStyle;
+    confidence?: number;
 }
 export declare function buildReplyDirectionInstruction(input: {
     chatKind: "group" | "direct";
@@ -136,7 +137,9 @@ export declare class ReplyService {
         message: IncomingMessage;
         found: boolean;
     }>;
-    draft(message: IncomingMessage, style: ReplyStyle, signal: AbortSignal, depth?: ReplyDepth, unified?: boolean): Promise<string>;
+    draft(message: IncomingMessage, style: ReplyStyle, signal: AbortSignal, depth?: ReplyDepth, unified?: boolean, options?: {
+        shallow?: boolean;
+    }): Promise<string>;
     loadTaskMedia(task: TaskRecord): Promise<{
         attachments: PromptAttachment[];
         documents: string[];

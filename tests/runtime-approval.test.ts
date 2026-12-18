@@ -438,46 +438,38 @@ test("auto reply on mention sends without approval when enabled", async () => {
     await runtime.start();
     await runtime.ingest(mention("m1"));
     await new Promise((r) => setTimeout(r, 150));
+    await anyRuntime.autoReplyNotifier.flush();
     assert.equal(adapter.sent.length, 1);
     assert.equal(adapter.sent[0]?.message.kind, "text");
     const autoCard = adapter.sent[0]?.message.kind === "text" ? adapter.sent[0].message.text : "";
-    assert.match(autoCard, /已经自动代答/);
+    assert.match(autoCard, /机器人已自动回复/);
     assert.match(autoCard, /撤回/);
     assert.match(autoCard, /接受/);
     assert.equal(adapter.replies.length, 1);
-    assert.match(adapter.replies[0]!, /助手代答/);
+    assert.match(adapter.replies[0]!, /代答/);
+    assert.match(adapter.replies[0]!, /置信度/);
 
     const view = anyRuntime.notificationService.getNotificationView("s1");
     assert.ok(view);
-    const replyUndo = view.actions?.find((a: any) => a.action === "reply_undo");
-    const done = await adapter.act({
-      platform: "feishu",
-      actionId: "auto-done",
-      taskId: view.actions?.[0]?.taskId ?? "task_auto",
-      action: "reply_done",
-      chatId: "dm",
-      messageId: "s1",
-      actor: { platform: "feishu", id: "me" },
-    });
-    assert.equal(done.ok, true);
-    assert.equal(done.deleteMessage, true);
-    assert.ok(replyUndo?.replyId);
-    const cardRecord = anyRuntime.sentReplies.get(replyUndo.replyId);
+    const sectionAction = view.sections
+      .flatMap((section: any) => section.actions ?? [])
+      .find((a: any) => a.action === "auto_reply_recall");
+    const replyId = sectionAction?.replyId;
+    assert.ok(replyId);
+    const cardRecord = anyRuntime.sentReplies.get(replyId);
     assert.ok(cardRecord?.sentMessageId);
-
     const recalled = await adapter.act({
       platform: "feishu",
       actionId: "auto-undo",
-      taskId: replyUndo.taskId,
-      action: "reply_undo",
-      replyId: replyUndo.replyId,
+      taskId: sectionAction.taskId ?? "__notice__",
+      action: "auto_reply_recall",
+      replyId,
       chatId: "dm",
       messageId: "s1",
       actor: { platform: "feishu", id: "me" },
     });
     assert.equal(recalled.ok, true);
-    assert.equal(recalled.deleteMessage, true);
-    assert.equal(anyRuntime.sentReplies.get(replyUndo.replyId)?.status, "recalled");
+    assert.equal(anyRuntime.sentReplies.get(replyId)?.status, "recalled");
     await runtime.stop();
   } finally {
     await rm(dir, { recursive: true, force: true });

@@ -356,6 +356,22 @@ const ReplySchema = z.object({
         minConfidence: z.number().min(0).max(1).default(0.85),
     })
         .optional(),
+    groupAutoReply: z
+        .object({
+        enabled: z.boolean().default(true),
+        maxPerBatch: z.number().int().min(0).max(5).default(1),
+        minConfidence: z.number().min(0).max(1).default(0.85),
+        maxChars: z.number().int().min(20).max(500).default(160),
+        cooldownSeconds: z.number().int().min(0).max(3600).default(60),
+    })
+        .optional(),
+    autoReplyNotify: z
+        .object({
+        batchMs: z.number().int().min(0).max(300_000).default(15_000),
+        maxItems: z.number().int().min(1).max(10).default(5),
+        showConfidence: z.boolean().default(true),
+    })
+        .optional(),
     acknowledgeLongTasks: z.boolean().default(true),
     ackDelayMs: z.number().int().min(0).default(2000),
     ackText: z.string().default("收到，处理中…"),

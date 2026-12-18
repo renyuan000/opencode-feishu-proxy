@@ -258,4 +258,6 @@ opencode/deepseek-v4.1-flash-free
 - `concurrency.scanConcurrency`：同一群批量筛选的并发数，默认 1，避免重复上下文。
 - `reply.defaultStyle`：默认极简；检测到“详细”等触发词才展开。
 - `policy.autoReplyOnMention`：默认关闭，所有 @我 先请示。
+- `reply.groupAutoReply`：群聊普通消息（未 @ 我/机器人）的浅答策略；默认 `enabled=true, maxPerBatch=1, minConfidence=0.85, maxChars=160, cooldownSeconds=60`。只复用批量筛选结果，不新增逐条筛选调用；仅 related + question + 非 task + 非他人对话 + 高置信度 + 短文本 + 无承诺词 + 无深度词 + 安全校验通过才回答，回答走浅答模式（不带仓库/文档检索）；每批最多 1 条。
+- `reply.autoReplyNotify`：自动回复给 owner 的聚合通知卡；默认 `batchMs=15000, maxItems=5, showConfidence=true`，多条回复合并成一张卡，带「撤回」和「接受」，群里回复不带按钮。
 - `reply.fastReply`：简短问题直接回复策略；未显式配置时默认 `enabled=true, maxChars=160, minConfidence=0.85`（显式写了 fastReply 对象但没写 `enabled` 时为关闭）。只有 actionability=question、短文本、高置信度且不含承诺/排期/上线/修改等承诺词时才直接回复，且群回复先过隐私与礼貌安全校验，命中则回退审批，其余仍走审批。

@@ -49,6 +49,7 @@ export interface ScanServiceOptions {
   sendOwnerNotification?(view: NotificationView): Promise<boolean>;
   sendOwnerNotificationResult?(view: NotificationView): Promise<{ ok: boolean; messageId?: string }>;
   recordFeedback?(chatId: string, message: IncomingMessage, verdict: "related" | "unrelated"): Promise<void>;
+  groupAutoReply?(message: IncomingMessage, classification: Classification): Promise<boolean>;
   chatLabelFor?(chatId: string): Promise<string | undefined>;
   logPath?: string;
   stateDir?: string;
@@ -625,6 +626,10 @@ export class ScanService {
     if (handled) await this.options.markProcessed(message);
   }
 
+  private groupAutoReplyBudget(): number {
+    return this.options.config.reply.groupAutoReply?.maxPerBatch ?? 1;
+  }
+
   private async handlePolledBatchJob(
     messages: IncomingMessage[],
     signal: AbortSignal,
@@ -771,6 +776,7 @@ export class ScanService {
     }
     const byId = new Map(items.map((item) => [item.messageId, item]));
     const failed = new Set(stats.failedMessageIds);
+    let autoReplied = 0;
     for (const message of enriched) {
       if (failed.has(message.messageId)) continue;
       const item = byId.get(message.messageId);
@@ -801,6 +807,12 @@ export class ScanService {
         } else {
           await this.options.taskService.ensureTask(message, item, "group_scan");
         }
+      } else if (
+        this.options.groupAutoReply &&
+        autoReplied < this.groupAutoReplyBudget()
+      ) {
+        const replied = await this.options.groupAutoReply(message, item);
+        if (replied) autoReplied += 1;
       }
       await this.options.markProcessed(message);
     }

@@ -1,4 +1,5 @@
 import { checkDirectReplySafety } from "./direct-reply-guard.js";
+import { autoReplyNotifyPolicy, formatAutoReplyBody } from "./auto-reply.js";
 import { sha256, toErrorMessage, truncate } from "./util.js";
 export class BotMentionFlow {
     options;
@@ -37,7 +38,7 @@ export class BotMentionFlow {
             action: decision.action,
             kind: decision.kind ?? "question",
             style: decision.style ?? "concise",
-            confidence: 1,
+            confidence: decision.confidence ?? 1,
             reason: decision.reason,
             ...(decision.summary ? { summary: decision.summary } : {}),
         };
@@ -155,11 +156,35 @@ export class BotMentionFlow {
                 return;
             }
         }
+        const body = message.chat.kind === "group"
+            ? formatAutoReplyBody({
+                text: safeText,
+                kind: "bot",
+                confidence: decision.confidence ?? intent.confidence,
+                showConfidence: autoReplyNotifyPolicy(this.options.config).showConfidence,
+            })
+            : safeText;
         try {
-            const replied = await this.options.safeReply(message, safeText);
+            const sent = this.options.safeReplyResult
+                ? await this.options.safeReplyResult(message, body)
+                : { ok: await this.options.safeReply(message, body) };
+            const replied = sent.ok;
             this.options.rememberFromMention(message, intent, reply);
             if (replied)
                 await this.options.markProcessed(message);
+            if (replied && message.chat.kind === "group") {
+                void this.options.notifyAutoReply?.({
+                    message,
+                    reply: safeText,
+                    ...(sent.messageId ? { sentMessageId: sent.messageId } : {}),
+                    confidence: decision.confidence ?? intent.confidence,
+                })?.catch((error) => {
+                    this.options.logger.warn("failed to notify auto reply", {
+                        messageId: message.messageId,
+                        error: toErrorMessage(error),
+                    });
+                });
+            }
             await this.options.audit.append({
                 actor: { system: true },
                 action: "bot_mention_replied",

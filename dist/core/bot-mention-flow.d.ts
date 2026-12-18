@@ -30,6 +30,16 @@ export interface BotMentionFlowOptions {
     sendToApprover(text: string): Promise<boolean>;
     sendDecisionCard?(message: IncomingMessage, intent: BotIntent, mode: "decision" | "notify", analysis?: string): Promise<boolean>;
     safeReply(message: IncomingMessage, text: string): Promise<boolean>;
+    safeReplyResult?(message: IncomingMessage, text: string): Promise<{
+        ok: boolean;
+        messageId?: string;
+    }>;
+    notifyAutoReply?(input: {
+        message: IncomingMessage;
+        reply: string;
+        sentMessageId?: string;
+        confidence?: number;
+    }): Promise<void>;
     markProcessed(message: IncomingMessage): Promise<void>;
     rememberFromMention(message: IncomingMessage, intent: BotIntent, analysis?: string): void;
     rememberOwnerTarget(message: IncomingMessage): void;

@@ -1192,6 +1192,38 @@ export declare const AppConfigSchema: z.ZodObject<{
             maxChars?: number | undefined;
             minConfidence?: number | undefined;
         }>>;
+        groupAutoReply: z.ZodOptional<z.ZodObject<{
+            enabled: z.ZodDefault<z.ZodBoolean>;
+            maxPerBatch: z.ZodDefault<z.ZodNumber>;
+            minConfidence: z.ZodDefault<z.ZodNumber>;
+            maxChars: z.ZodDefault<z.ZodNumber>;
+            cooldownSeconds: z.ZodDefault<z.ZodNumber>;
+        }, "strip", z.ZodTypeAny, {
+            enabled: boolean;
+            maxChars: number;
+            cooldownSeconds: number;
+            minConfidence: number;
+            maxPerBatch: number;
+        }, {
+            enabled?: boolean | undefined;
+            maxChars?: number | undefined;
+            cooldownSeconds?: number | undefined;
+            minConfidence?: number | undefined;
+            maxPerBatch?: number | undefined;
+        }>>;
+        autoReplyNotify: z.ZodOptional<z.ZodObject<{
+            batchMs: z.ZodDefault<z.ZodNumber>;
+            maxItems: z.ZodDefault<z.ZodNumber>;
+            showConfidence: z.ZodDefault<z.ZodBoolean>;
+        }, "strip", z.ZodTypeAny, {
+            batchMs: number;
+            maxItems: number;
+            showConfidence: boolean;
+        }, {
+            batchMs?: number | undefined;
+            maxItems?: number | undefined;
+            showConfidence?: boolean | undefined;
+        }>>;
         acknowledgeLongTasks: z.ZodDefault<z.ZodBoolean>;
         ackDelayMs: z.ZodDefault<z.ZodNumber>;
         ackText: z.ZodDefault<z.ZodString>;
@@ -1210,6 +1242,18 @@ export declare const AppConfigSchema: z.ZodObject<{
             maxChars: number;
             minConfidence: number;
         } | undefined;
+        groupAutoReply?: {
+            enabled: boolean;
+            maxChars: number;
+            cooldownSeconds: number;
+            minConfidence: number;
+            maxPerBatch: number;
+        } | undefined;
+        autoReplyNotify?: {
+            batchMs: number;
+            maxItems: number;
+            showConfidence: boolean;
+        } | undefined;
         ackReaction?: string | undefined;
     }, {
         maxChars?: number | undefined;
@@ -1221,6 +1265,18 @@ export declare const AppConfigSchema: z.ZodObject<{
             enabled?: boolean | undefined;
             maxChars?: number | undefined;
             minConfidence?: number | undefined;
+        } | undefined;
+        groupAutoReply?: {
+            enabled?: boolean | undefined;
+            maxChars?: number | undefined;
+            cooldownSeconds?: number | undefined;
+            minConfidence?: number | undefined;
+            maxPerBatch?: number | undefined;
+        } | undefined;
+        autoReplyNotify?: {
+            batchMs?: number | undefined;
+            maxItems?: number | undefined;
+            showConfidence?: boolean | undefined;
         } | undefined;
         acknowledgeLongTasks?: boolean | undefined;
         ackDelayMs?: number | undefined;
@@ -1628,6 +1684,18 @@ export declare const AppConfigSchema: z.ZodObject<{
             maxChars: number;
             minConfidence: number;
         } | undefined;
+        groupAutoReply?: {
+            enabled: boolean;
+            maxChars: number;
+            cooldownSeconds: number;
+            minConfidence: number;
+            maxPerBatch: number;
+        } | undefined;
+        autoReplyNotify?: {
+            batchMs: number;
+            maxItems: number;
+            showConfidence: boolean;
+        } | undefined;
         ackReaction?: string | undefined;
     };
     concurrency: {
@@ -2011,6 +2079,18 @@ export declare const AppConfigSchema: z.ZodObject<{
             enabled?: boolean | undefined;
             maxChars?: number | undefined;
             minConfidence?: number | undefined;
+        } | undefined;
+        groupAutoReply?: {
+            enabled?: boolean | undefined;
+            maxChars?: number | undefined;
+            cooldownSeconds?: number | undefined;
+            minConfidence?: number | undefined;
+            maxPerBatch?: number | undefined;
+        } | undefined;
+        autoReplyNotify?: {
+            batchMs?: number | undefined;
+            maxItems?: number | undefined;
+            showConfidence?: boolean | undefined;
         } | undefined;
         acknowledgeLongTasks?: boolean | undefined;
         ackDelayMs?: number | undefined;

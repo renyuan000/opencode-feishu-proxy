@@ -9,4 +9,5 @@ export interface FastReplyInput {
     actionability?: string;
     policy: FastReplyPolicy;
 }
+export declare function hasCommitmentWord(text: string): boolean;
 export declare function isFastReplyEligible(input: FastReplyInput): boolean;

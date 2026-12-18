@@ -44,6 +44,7 @@ export interface ScanServiceOptions {
         messageId?: string;
     }>;
     recordFeedback?(chatId: string, message: IncomingMessage, verdict: "related" | "unrelated"): Promise<void>;
+    groupAutoReply?(message: IncomingMessage, classification: Classification): Promise<boolean>;
     chatLabelFor?(chatId: string): Promise<string | undefined>;
     logPath?: string;
     stateDir?: string;
@@ -79,6 +80,7 @@ export declare class ScanService {
     sendAttentionNotice(message: IncomingMessage, classification: Classification): Promise<boolean>;
     actOnAttention(id: string, action: string): Promise<string>;
     handleGroupScan(message: IncomingMessage, signal: AbortSignal): Promise<void>;
+    private groupAutoReplyBudget;
     private handlePolledBatchJob;
     runManualDigest(messages: IncomingMessage[], signal?: AbortSignal): Promise<number>;
     private digestWithoutFilter;
