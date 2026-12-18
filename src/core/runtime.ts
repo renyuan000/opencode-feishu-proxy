@@ -1157,12 +1157,12 @@ export class ProxyRuntime {
       policy: autoReplyNotifyPolicy(this.config),
       send: (view) => this.sendOwnerNotificationResult(view),
       updateCard: async (messageId, view) => {
-        this.notificationService.setNotificationView(messageId, view);
         const rendered = this.options.platform.renderNotification?.(view);
         if (!rendered) return;
         if (this.options.platform.updateMessage) {
           await this.options.platform.updateMessage(messageId, rendered);
         }
+        this.notificationService.setNotificationView(messageId, view);
       },
     });
     this.permissionBridge = new PermissionBridge({

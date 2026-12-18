@@ -31,6 +31,7 @@ export interface AutoReplyNotifierOptions {
 
 interface CardState {
   messageId: string;
+  chatId: string;
   keys: string[];
   createdAt: number;
 }
@@ -273,6 +274,7 @@ export class AutoReplyNotifier {
     if (sent.messageId) {
       this.chatCards.set(chatId, {
         messageId: sent.messageId,
+        chatId,
         keys: [...keys],
         createdAt: Date.now(),
       });
@@ -294,10 +296,12 @@ export class AutoReplyNotifier {
     try {
       await this.options.updateCard(card.messageId, view);
     } catch (error) {
-      this.options.logger.warn("failed to update auto reply notice card", {
+      this.options.logger.warn("failed to update auto reply notice card; sending a new card", {
         messageId: card.messageId,
         error: toErrorMessage(error),
       });
+      this.chatCards.delete(card.chatId);
+      await this.sendNewCard(card.chatId, card.keys);
     }
   }
 
@@ -328,6 +332,7 @@ export class AutoReplyNotifier {
     const groupLabel = groups.length === 1 ? groups[0] : `${groups.length} 个群`;
     const showConfidence = this.options.policy.showConfidence;
     const generating = items.some((item) => (item.state ?? "sent") === "generating");
+    const anySent = items.some((item) => (item.state ?? "sent") === "sent");
     const sections = items.map((item) => {
       const kindLabel = item.kind === "owner" ? "代答" : "自动回复";
       const confidence =
@@ -375,15 +380,22 @@ export class AutoReplyNotifier {
     return {
       title: generating
         ? `机器人正在回复 · ${groupLabel}`
-        : `机器人已自动回复 · ${groupLabel}`,
-      headerMeta: { right: generating ? "生成中" : `${items.length} 条` },
+        : anySent
+          ? `机器人已自动回复 · ${groupLabel}`
+          : `机器人未发送 · ${groupLabel}`,
+      headerMeta: {
+        right: generating ? "生成中" : anySent ? `${items.length} 条` : "未发送",
+      },
       sections,
       footer: generating
         ? "生成完成后会原地更新这张卡片；点击「撤回」会直接从群里撤回。"
-        : "确认无误点「接受」；不合适点「撤回」会直接从群里撤回。",
-      actions: generating
-        ? []
-        : [{ label: "接受", action: "auto_reply_accept", taskId: "__notice__", type: "primary" }],
+        : anySent
+          ? "确认无误点「接受」；不合适点「撤回」会直接从群里撤回。"
+          : "本轮没有回复发送到群里；需要时请自行回复。",
+      actions:
+        generating || !anySent
+          ? []
+          : [{ label: "接受", action: "auto_reply_accept", taskId: "__notice__", type: "primary" }],
     };
   }
 }

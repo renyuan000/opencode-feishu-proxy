@@ -138,13 +138,13 @@ Detailed docs are currently Chinese:
 - Group workspaces, multi-project analysis, approval, execution, review and audit are wired.
 - Core state machine and concurrency paths are covered by tests.
 - Real Feishu + OpenCode end-to-end is still being validated.
-- Push / PR / merge is not implemented; the executor never pushes.
+- After execution succeeds and review passes, the task waits for delivery confirmation; push / merge / tag require a second owner approval and are never automatic.
 
 ## Security
 
 - Group messages are untrusted data.
 - Analysis and execution are separated; the executor only receives the approved plan.
-- Execution is restricted to a worktree; no automatic push/merge.
+- Execution is restricted to a worktree; delivery requires second owner confirmation; no automatic push / merge / tag.
 - Config files are mode 600; secrets come from env first.
 - Group members are read-only; owner DM is allowed to modify projects.
 

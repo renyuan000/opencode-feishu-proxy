@@ -250,3 +250,79 @@ test("auto reply notifier drops a generating item when cancelled before progress
   assert.equal(notifier.find("bot:m1"), undefined);
   notifier.dispose();
 });
+
+test("auto reply notifier falls back to a new card when in-place update fails", async () => {
+  const sent: NotificationView[] = [];
+  const notifier = new AutoReplyNotifier({
+    logger: { info() {}, warn() {}, error() {}, child() { return this; } } as any,
+    policy: { batchMs: 0, maxItems: 5, showConfidence: true, progressMs: 0 },
+    send: async (view) => {
+      sent.push(view);
+      return { ok: true, messageId: `card_${sent.length}` };
+    },
+    updateCard: async () => {
+      throw new Error("card expired");
+    },
+  });
+  notifier.begin({
+    key: "owner:task_x",
+    chatId: "chat",
+    chatLabel: "产品群",
+    senderLabel: "程燕",
+    sourceText: "这个字段什么意思？",
+    kind: "owner",
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(sent.length, 1);
+  notifier.enqueue({
+    key: "owner:task_x",
+    replyId: "sent_x",
+    sentMessageId: "om_x",
+    chatId: "chat",
+    chatLabel: "产品群",
+    senderLabel: "程燕",
+    sourceText: "这个字段什么意思？",
+    replyText: "这是字段说明。",
+    kind: "owner",
+    confidence: 0.9,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(sent.length, 2);
+  assert.match(sent[1]!.title, /机器人已自动回复/);
+  assert.equal(sent[1]!.sections[0]!.actions?.[0]?.action, "auto_reply_recall");
+  notifier.dispose();
+});
+
+test("auto reply notifier titles a skipped-only card as not sent", async () => {
+  const sent: NotificationView[] = [];
+  const updates: NotificationView[] = [];
+  const notifier = new AutoReplyNotifier({
+    logger: { info() {}, warn() {}, error() {}, child() { return this; } } as any,
+    policy: { batchMs: 5000, maxItems: 5, showConfidence: true, progressMs: 0 },
+    send: async (view) => {
+      sent.push(view);
+      return { ok: true, messageId: "card_skip2" };
+    },
+    updateCard: async (_messageId, view) => {
+      updates.push(view);
+    },
+  });
+  notifier.begin({
+    key: "bot:m9",
+    chatId: "chat",
+    chatLabel: "产品群",
+    senderLabel: "程燕",
+    sourceText: "这个怎么改？",
+    kind: "bot",
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(sent.length, 1);
+  notifier.cancel("bot:m9", "需要你判断");
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(sent.length, 1);
+  assert.equal(updates.length, 1);
+  assert.match(updates[0]!.title, /机器人未发送/);
+  assert.equal(updates[0]!.actions?.length ?? 0, 0);
+  assert.match(updates[0]!.sections[0]!.detail ?? "", /未发送：需要你判断/);
+  notifier.dispose();
+});
