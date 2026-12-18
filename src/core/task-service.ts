@@ -66,6 +66,7 @@ export interface TaskServiceOptions {
   sendOwnerNotificationResult?(view: NotificationView): Promise<{ ok: boolean; messageId?: string }>;
   sendTaskStatusCard?(taskId: string, view: NotificationView): Promise<{ ok: boolean; messageId?: string }>;
   onAnalysisStage?(task: TaskRecord, stage: string, detail?: string): Promise<void>;
+  onAnalysisDone?(task: TaskRecord): Promise<void>;
   linkTaskMessage?(chatId: string, messageId: string, taskId: string): Promise<void>;
   publishTaskEvent?(input: {
     chatId: string;
@@ -139,6 +140,7 @@ export class TaskService {
         }
       }
       if (!analysis) {
+        await this.options.onAnalysisDone?.(task);
         await this.failAnalysis(task, run, error, timedOut, analysisSessionId);
         return;
       }
@@ -206,6 +208,7 @@ export class TaskService {
       current.lastAnalyzedAt = Date.now();
       current.updatedAt = Date.now();
       await this.options.tasks.save(current);
+      await this.options.onAnalysisDone?.(current);
       return;
     }
     if (
@@ -231,6 +234,7 @@ export class TaskService {
         type: "analysis.completed",
         payload: { needsInfo: false, deliverable: "report" },
       });
+      await this.options.onAnalysisDone?.(task);
       await this.options.sendToApprover(
         `分析报告：${task.title}
 任务ID：${task.id}
@@ -252,6 +256,7 @@ ${truncate(this.formatReport(analysis), 3800)}`,
         latest.analysisPendingAt = undefined;
         latest.updatedAt = Date.now();
         await this.options.tasks.save(latest);
+        await this.options.onAnalysisDone?.(latest);
         await this.notifyTaskAction({
           title: "分析补充重跑已达上限",
           task: latest,
@@ -270,6 +275,9 @@ ${truncate(this.formatReport(analysis), 3800)}`,
       latest.state = "analyzing";
       latest.updatedAt = Date.now();
       await this.options.tasks.save(latest);
+      await this.options.onAnalysisDone?.(latest);
+      latest.analysisProgressMessageId = undefined;
+      latest.analysisProgressAt = undefined;
       this.options.startAnalysis(latest);
       await this.notifyTaskAction({
         title: "补充后重新分析",
@@ -301,6 +309,7 @@ ${truncate(this.formatReport(analysis), 3800)}`,
       task.lastNudgeAt = Date.now();
       task.updatedAt = Date.now();
       await this.options.tasks.save(task);
+      await this.options.onAnalysisDone?.(task);
       await this.notifyTaskAction({
         title: "任务需要补充信息",
         task,
@@ -314,9 +323,11 @@ ${truncate(this.formatReport(analysis), 3800)}`,
       return;
     }
     if (task.ownerDirect && this.options.autoExecute) {
+      await this.options.onAnalysisDone?.(task);
       await this.options.autoExecute(task, analysis);
       return;
     }
+    await this.options.onAnalysisDone?.(task);
     await this.options.sendApproval(task, analysis);
   }
 

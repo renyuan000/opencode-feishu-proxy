@@ -1060,6 +1060,7 @@ export class ProxyRuntime {
       sendOwnerNotification: (view) => this.sendOwnerNotification(view),
       sendOwnerNotificationResult: (view) => this.sendOwnerNotificationResult(view),
       onAnalysisStage: (task, stage, detail) => this.updateAnalysisProgress(task, stage, detail),
+      onAnalysisDone: (task) => this.clearAnalysisProgressCard(task.id),
       sendTaskStatusCard: (taskId, view) => this.sendTaskStatusCard(taskId, view),
       linkTaskMessage: (chatId, messageId, taskId) =>
         this.taskLinks.linkMessage(chatId, messageId, taskId),
@@ -1745,10 +1746,14 @@ export class ProxyRuntime {
     };
     const persisted = await this.tasks.get(task.id).catch(() => undefined);
     const persistedId = persisted?.analysisProgressMessageId;
+    const storedRecord = this.taskLinks.notificationForTask(task.id, "progress");
+    const stored = storedRecord?.cardMessageId
+      ? { messageId: storedRecord.cardMessageId, createdAt: storedRecord.createdAt || Date.now() }
+      : undefined;
     const existing =
       this.analysisProgressCards.get(task.id) ??
-      this.storedTaskCard(task.id, "progress") ??
-      (persistedId
+      stored ??
+      (!storedRecord && persistedId
         ? {
             messageId: persistedId,
             createdAt: persisted?.analysisProgressAt ?? task.analysisStartedAt ?? task.createdAt,
@@ -2122,6 +2127,7 @@ export class ProxyRuntime {
     taskId: string,
     view: NotificationView,
   ): Promise<{ ok: boolean; messageId?: string }> {
+    await this.clearExecutionProgressCard(taskId);
     const task = await this.tasks.get(taskId).catch(() => undefined);
     const outbound = this.options.platform.renderNotification?.(view);
     const ownerId = this.ownerOpenId();
@@ -5118,6 +5124,7 @@ export class ProxyRuntime {
     task: TaskRecord,
     analysis: TaskAnalysis,
   ): Promise<void> {
+    await this.clearAnalysisProgressCard(task.id);
     if (this.pending.get(`${task.id}:develop`) || this.pending.get(`${task.id}:reply`)) return;
     const repo = this.config.repos.find((item) => analysis.repos.includes(item.id)) ?? this.config.repos[0];
     const labels = await this.describeTask(task);
