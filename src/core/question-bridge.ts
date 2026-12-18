@@ -200,6 +200,7 @@ export class QuestionBridge {
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
     this.states.clear();
+    this.submitting.clear();
   }
 
   private scheduleTimeout(state: PendingQuestion): void {

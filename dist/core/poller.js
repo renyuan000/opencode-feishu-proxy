@@ -75,7 +75,7 @@ export class PollingService {
             if (result.messages.length > 0) {
                 await this.options.onBatch(result.messages);
             }
-            if (result.nextCursor) {
+            if (result.nextCursor && !(pending && result.messages.length === 0 && pending.cursor === result.nextCursor)) {
                 this.pendingPages.set(chatId, {
                     cursor: result.nextCursor,
                     startTime,

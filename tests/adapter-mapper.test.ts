@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mapFeishuMessage } from "../src/adapters/feishu/adapter.js";
+import { FeishuAdapter, mapFeishuMessage } from "../src/adapters/feishu/adapter.js";
 
 test("maps text message and mentions", () => {
   const mapped = mapFeishuMessage({
@@ -126,4 +126,52 @@ test("maps message-level app link and position fallback", () => {
     chatOnly?.messageLink,
     "https://applink.feishu.cn/client/chat/open?openChatId=oc_1&position=44",
   );
+});
+
+test("feishu listMessages returns nextCursor when maxPages is reached", async () => {
+  const pages: Record<string, { items: any[]; has_more: boolean; page_token?: string }> = {
+    "": { items: [{ message_id: "om_1", chat_id: "oc_1", chat_type: "group", message_type: "text", content: JSON.stringify({ text: "a" }), create_time: "1700000001000", sender: { sender_id: { open_id: "ou_1" } } }], has_more: true, page_token: "p2" },
+    p2: { items: [{ message_id: "om_2", chat_id: "oc_1", chat_type: "group", message_type: "text", content: JSON.stringify({ text: "b" }), create_time: "1700000002000", sender: { sender_id: { open_id: "ou_1" } } }], has_more: true, page_token: "p3" },
+    p3: { items: [{ message_id: "om_3", chat_id: "oc_1", chat_type: "group", message_type: "text", content: JSON.stringify({ text: "c" }), create_time: "1700000003000", sender: { sender_id: { open_id: "ou_1" } } }], has_more: false },
+  };
+  const adapter = new FeishuAdapter({
+    config: { appId: "cli", appSecretEnv: "X", domain: "feishu", groups: [] } as any,
+    appSecret: "s",
+    client: {
+      request: async (params: { params?: { page_token?: string } }) => {
+        const key = params.params?.page_token ?? "";
+        const page = pages[key] ?? { items: [], has_more: false };
+        return { code: 0, data: page };
+      },
+    } as any,
+  });
+  const first = await adapter.listMessages({
+    chatId: "oc_1",
+    startTime: 0,
+    endTime: Date.now(),
+    maxPages: 1,
+    maxMessages: 50,
+  });
+  assert.deepEqual(first.messages.map((m) => m.messageId), ["om_1"]);
+  assert.equal(first.nextCursor, "p2");
+  const second = await adapter.listMessages({
+    chatId: "oc_1",
+    startTime: 0,
+    endTime: Date.now(),
+    cursor: first.nextCursor,
+    maxPages: 1,
+    maxMessages: 50,
+  });
+  assert.deepEqual(second.messages.map((m) => m.messageId), ["om_2"]);
+  assert.equal(second.nextCursor, "p3");
+  const third = await adapter.listMessages({
+    chatId: "oc_1",
+    startTime: 0,
+    endTime: Date.now(),
+    cursor: second.nextCursor,
+    maxPages: 5,
+    maxMessages: 50,
+  });
+  assert.deepEqual(third.messages.map((m) => m.messageId), ["om_3"]);
+  assert.equal(third.nextCursor, undefined);
 });

@@ -153,6 +153,7 @@ export class QuestionBridge {
             clearTimeout(timer);
         this.timers.clear();
         this.states.clear();
+        this.submitting.clear();
     }
     scheduleTimeout(state) {
         const ttl = this.options.questionTimeoutMs ?? 15 * 60_000;

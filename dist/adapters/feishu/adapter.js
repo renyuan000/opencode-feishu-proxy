@@ -411,10 +411,9 @@ export class FeishuAdapter {
             const nextPageToken = response?.data?.has_more && typeof response?.data?.page_token === "string"
                 ? response.data.page_token
                 : undefined;
-            if (messages.length >= input.maxMessages) {
-                nextCursor = nextPageToken;
+            nextCursor = nextPageToken;
+            if (messages.length >= input.maxMessages)
                 break;
-            }
             if (!nextPageToken)
                 break;
             pageToken = nextPageToken;

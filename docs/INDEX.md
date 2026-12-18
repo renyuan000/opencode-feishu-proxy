@@ -1,7 +1,7 @@
 # 文档索引
 
 Updated: 2026-12-18
-Baseline: `665f9a3`
+Baseline: `0eaa053`
 Status: current
 
 本文是仓库文档总入口。文档分为 **Current / Design / History / Audit** 四类；实现状态以代码和测试为准。
@@ -46,6 +46,8 @@ Status: current
 | 文档 | 说明 |
 |------|------|
 | [PROJECT-AUDIT-2026-12-13.md](PROJECT-AUDIT-2026-12-13.md) | 2026-12-13 项目审计快照（历史基线） |
+| [OPENCODE-REVIEW-2026-12-18.md](OPENCODE-REVIEW-2026-12-18.md) | Rocky 首轮审核清单 + opencode 复核补充 |
+| [AUDIT-2026-12-18-PLUGIN-REVIEW.md](AUDIT-2026-12-18-PLUGIN-REVIEW.md) | Rocky 插件审核简报 + opencode 复核处理 |
 | [OPEN-ISSUES.md](OPEN-ISSUES.md) | 当前未解决风险、限制与后续工作（以文首 Updated 为准） |
 
 ## 文档维护约定

@@ -64,7 +64,7 @@ node scripts/session-cleanup.mjs interactive \
 ## 会话阻塞排查
 
 - 私聊/群回复长时间 `job timed out after ...` 且 `opencode.log` 没有新的 `loop session.id=`：先查该 worker session 是否停在待处理权限（`opencode.log` 的 `asking id=... permission=...`）。
-- 当前版本每 60 秒运行 watchdog：检查 OpenCode `healthCheck`、`/session/status`、pending 权限/问题；无在途 prompt 但 `busy/retry` 超过 60 秒的持久会话会自动 abort+归档+重置映射，并私聊通知 owner（10 分钟冷却）；服务不可用/恢复也会主动通知（15 分钟冷却）。
+- 当前版本每 60 秒运行 watchdog：检查 OpenCode `healthCheck`、`/session/status`、pending 权限/问题；无在途 prompt 但 `busy/retry` 超过 60 秒（或单次 prompt 超过硬上限）的持久会话会自动 abort+归档+重置映射，并私聊通知 owner（10 分钟冷却）；服务不可用/恢复也会主动通知（15 分钟冷却）。
 - prompt 超时后也会自动 abort 并重置持久 worker 会话映射；权限/问题请求 15 分钟未响应会自动拒绝并通知。历史卡死会话仍可手动解除：
   `curl --noproxy '*' -X POST http://127.0.0.1:19876/session/<sessionId>/abort`
 - 排查时注意本机 shell 可能设置了 `HTTP_PROXY`，访问本地 OpenCode 需 `--noproxy '*'`。

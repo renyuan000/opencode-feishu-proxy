@@ -581,9 +581,9 @@ export class ProxyRuntime {
             exclude: this.config.filter.profile.excludeKeywords,
         };
         const reportLlmError = (error, context) => this.notifyCriticalLlmError(error, context);
-        const recordAttempt = (input) => {
+        const recordAttemptFor = (role) => (input) => {
             if (input.ok) {
-                this.recordTokenUsage("filter", {
+                this.recordTokenUsage(role, {
                     promptTokens: input.promptTokens ?? 0,
                     completionTokens: input.completionTokens ?? 0,
                     totalTokens: input.totalTokens ?? 0,
@@ -593,11 +593,13 @@ export class ProxyRuntime {
             }
             this.observeModelAttempt(input);
         };
+        const recordAttempt = recordAttemptFor("filter");
         const filterLlm = options.llm ??
             createFilterClient(options, this.logger, this.sessions, reportLlmError, undefined, recordAttempt);
         const scanLlm = options.llm ??
             createFilterClient(options, this.logger, this.sessions, reportLlmError, this.config.opencode.scanModel, recordAttempt);
-        const coreLlm = options.llm ?? createCoreClient(options, this.logger, reportLlmError, recordAttempt);
+        const coreLlm = options.llm ??
+            createCoreClient(options, this.logger, reportLlmError, recordAttemptFor("core"));
         this.llm = filterLlm;
         this.coreLlm = coreLlm;
         this.rollingService = new RollingContextService({
@@ -3514,7 +3516,8 @@ export class ProxyRuntime {
                 item.sessionId,
                 item.startedAt,
             ]));
-            const maxPromptMs = 45 * 60_000;
+            const executionLimitMs = (this.config.policy.executionTimeoutMinutes ?? 60) * 60_000;
+            const maxPromptMs = Math.max(45 * 60_000, executionLimitMs + 60_000);
             const graceMs = 60_000;
             const pendingInteractionSessions = new Set([
                 ...this.permissionBridge.pendingSessionIds(),

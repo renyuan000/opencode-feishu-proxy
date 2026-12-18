@@ -165,7 +165,7 @@ ATME_OPENCODE_URL=http://127.0.0.1:19876
 - **OpenCode 周期 watchdog**：每 60 秒执行一次主动检查：
   - `healthCheck` 连续 60 秒失败时私聊通知 owner（15 分钟冷却），恢复后再通知一次；
   - 周期对账 pending 权限/问题（补齐漏掉的 SSE 事件、清理外部已处理项）；
-  - 检查持久 session 状态：`busy/retry` 且没有进行中的 runtime prompt 超过 60 秒（或单次 prompt 超过 45 分钟硬上限）时自动 abort、归档旧会话、删除映射并通知 owner（同一会话 10 分钟冷却），下一条消息自动使用新会话；存在待处理权限/问题请求的会话会被跳过，交给交互超时处理；
+  - 检查持久 session 状态：`busy/retry` 且没有进行中的 runtime prompt 超过 60 秒（或单次 prompt 超过硬上限：45 分钟与 `executionTimeoutMinutes+1 分钟` 取大）时自动 abort、归档旧会话、删除映射并通知 owner（同一会话 10 分钟冷却），下一条消息自动使用新会话；存在待处理权限/问题请求的会话会被跳过，交给交互超时处理；
   - 审计写入 `opencode_session_recovered`。
 - **执行预算**：`budget.maxExecutionsPerDay` 真正生效，按自然日计数持久化在 `stateDir/execution-budget.json`；超限时任务标记失败并说明，不会创建工作区或执行；`budget.maxTokensPerRun` 用于批量筛选单轮 token 上限。
 - **Token 预算**：`budget.maxTokensPerDay`（不填/0 不限）按自然日记录 filter/reply/analysis/review/execution/bot_analysis/dm_summary 的 token 到 `stateDir/token-budget.json`，超限后拒绝新的 OpenCode prompt/筛选调用并私聊 owner 告警一次（次日自动归零）。

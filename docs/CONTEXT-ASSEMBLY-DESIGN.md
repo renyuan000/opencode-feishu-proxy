@@ -1,9 +1,9 @@
 # 上下文组装与画像设计
 
-> Updated: 2026-12-03
-> Baseline: see document body / commit history
+> Updated: 2026-12-18
+> Baseline: `0eaa053`
 > Status: design
-> Note: 分层框架已实现；事件单元/自动方向/精确定价等仍待实现。
+> Note: 分层框架、滚动摘要、文档选章、每日 token 预算已实现；事件单元/自动方向/精确定价等仍待实现。
 
 
 | 项目 | 内容 |
@@ -646,4 +646,20 @@ context 层                每轮临时组装
 - 任务 prompt 增加 `chatId/chatName/sourceAt/messageLink`，并要求引用文档名、章节路径或 chunk。
 - 任务附件里同一文档的 8k 文本不再重复注入；只保留图片 OCR 作为补充。
 - 已实现：大文档超过预算且存在目录时，用便宜模型只依据目录/章节预览选择 chunk；小文档和明确附件不额外调用模型。
-- 仍未实现：map-reduce 分块摘要、低质量页 OCR/视觉自动兜底、无目录大文档的结构化选择。
+- 已实现：在线文档超长时按问题关键词选章（`selectDocumentExcerpt`，保留目录、优先命中章节，无目录大文档也可选段）；owner 私聊直接读取在线文档，不弹群职责确认。
+- 仍未实现：map-reduce 分块摘要、低质量页 OCR/视觉自动兜底。
+
+### 2026-12-18 上下文/预算更新
+
+已落地：
+
+- 在线文档超长时按问题关键词选章并保留目录，owner 私聊跳过“是否与本群职责相关”的确认通知。
+- 新增 `budget.maxTokensPerDay` 每日 token 预算：按自然日统计 filter/reply/analysis/review/execution/bot_analysis/dm_summary，超限后拒绝新的 OpenCode 调用并私聊告警一次；另保留 `budget.maxExecutionsPerDay` 每日执行次数限制。
+- 长期空闲的 filter session 自动归档回收；复用 filter session 时刷新活跃时间。
+- 权限请求 / question 桥接按 session store 归属过滤，只处理本插件创建的会话。
+- 执行上下文：worktree TTL 清理，执行/评审消耗 token 同样计入预算。
+
+仍未落地：
+
+- 精确 token 截断（当前分层上下文仍以字符预算为主，预算告警基于实际用量）。
+- 多群共享/跨群记忆与 provenance 版本化。

@@ -1,7 +1,7 @@
 # 消息存储与消息管理设计
 
-> Updated: 2026-12-03
-> Baseline: see document body / commit history
+> Updated: 2026-12-18
+> Baseline: `0eaa053`
 > Status: design
 > Note: 目标方案与当前实现差距见文内；当前运行事实以 FEATURES/ARCHITECTURE 为准。
 
@@ -493,3 +493,18 @@ P2：
 - 跨群任务/审批没有全局索引
 - 私聊历史回填未做
 - 清理后的来源上下文提示未做
+
+---
+
+## 2026-12-18 实现更新
+
+已落地：
+
+- 轮询分页不丢消息：单轮达到 `maxMessagesPerRun` 或 `maxPages` 截断时保留 `nextCursor`，下一 tick 继续拉取，全部取完后才推进时间游标；飞书分页大小使用 `pageSize`。
+- 取消单发送人 20 条/轮的消息丢弃；群摘要关注项不再 slice 截断，全部持久化到 `attention-batches.json`，卡片展示前 20 条并提示剩余数量。
+- 在线文档缓存与按问题关键词选章（文档正文 12k 上限内按相关性选段并保留目录）。
+- 权限请求/question 事件只处理 session store 中的已知会话，避免接管其它 OpenCode 客户端会话。
+
+仍未实现：
+
+- 修正回复 `replaces_message_id`、私聊历史回填、审批/pending 全面迁入 `state.db`、跨群任务/审批全局索引、跨季度引用远程补链。

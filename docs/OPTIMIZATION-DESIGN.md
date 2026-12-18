@@ -1,7 +1,7 @@
 # 可靠性与文件处理优化设计
 
-> Updated: 2026-12-03
-> Baseline: see document body / commit history
+> Updated: 2026-12-18
+> Baseline: `0eaa053`
 > Status: design
 > Note: 设计稿，部分已实现；实现状态以代码与 CURRENT 文档为准。
 
@@ -627,14 +627,22 @@ tasks/
 - 文件/在线文档读取
 - 部分超时拆分
 
+当前已实现（2026-12-18 校准）：
+
+- 持久 job 队列/lease（job-store + 恢复补拉 + analysisRetryAt）
+- 快慢双通道（@/私聊快路径、筛选/分析/执行慢路径）
+- 模型降级/熔断（fallback chain、circuit breaker、model health、/模型）
+- 权限请求与 question 交互桥接（owner 卡片/私聊文本、超时自动拒绝、session 归属过滤）
+- 每日 token/执行预算（`maxTokensPerDay`、`maxExecutionsPerDay`），超限拒绝并告警
+- OpenCode 周期 watchdog（健康/恢复通知、pending 对账、孤立 busy session 自动恢复）
+- 卡片原地更新/重试/删卡、日志轮转、worktree TTL 清理、失效与空闲 session 清理
+
 当前未实现：
 
-- 持久 job 队列/lease
-- 快慢双通道
-- map-reduce 文件摘要
-- 模型降级/熔断
-- 完整 Context Manifest
-- 死信队列/日报
+- map-reduce 文件摘要、扫描件 OCR/视觉兜底
+- 死信队列/定时日报（owner 侧主动汇报）
+- token 级流式卡片
+- PR 创建 hook
 
 ### 20.2 是否适合当前开发
 
@@ -1307,7 +1315,7 @@ owner 私聊、审批、跨群汇总不再放在一个全局 LLM session，而�
 - 可以用 `/重写 <要求>`
 - 可以 `/发送` 重新发送
 - 回复管理里的发送人优先显示姓名，群优先显示群名
-- 打开回复管理时，会自动把历史已撤回但有任务的回复恢复成待审批草稿，避免一直只有“撤回此回复”状态
+- 回复管理不再从历史已撤回回复自动重建草稿（会导致取消后循环复活）；仅在显式撤回/撤销时恢复草稿，已取消/拒绝/完成/归档任务的残留草稿会自动清理（2026-12-18 修正，详见 `docs/FEATURES.md`）
 
 
 ### 35. 私聊提示卡片
@@ -1574,3 +1582,14 @@ task_notifications(task_id, card_message_id, kind, source_chat_id, source_messag
 - 写审计 `analysis_failed`
 
 任务分析 prompt 也会带上 `topic`，让分析和群讨论主题关联。
+
+---
+
+## 2026-12-18 实现记录
+
+- 轮询分页：截断时保留 `nextCursor` 跨 tick 续拉，取完才推进游标；取消单发送人每轮丢消息。
+- 交互桥接：`QuestionBridge`（单选/多选/自定义、文本回复严格匹配、重复提交保护、15 分钟超时自动拒绝并重试）与 `PermissionBridge`（SSE `data`/`properties`、v1/v2、15 分钟超时拒绝）；只处理已知 session。
+- 预算：`budget.maxTokensPerDay` 按日统计各链路 token，超限拒绝新调用并通知；`maxExecutionsPerDay` 按日持久化阻断执行。
+- Watchdog：每 60 秒健康检查、pending 权限/问题对账、孤立 busy/超硬上限 session abort+归档+重置并通知。
+- 失败可见与卡片：卡片 PATCH 错误分类重试、自动回复/模型卡持久化与原地更新、手动关闭按钮。
+- 已移除“打开回复管理自动恢复已撤回草稿”的旧行为，避免取消草稿循环出现。

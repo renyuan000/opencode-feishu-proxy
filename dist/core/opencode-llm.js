@@ -44,6 +44,13 @@ export class OpenCodeLlmClient {
         try {
             if (persistentKey)
                 sessionId = this.persistentSessions.get(persistentKey);
+            if (sessionId && registryKey && this.options.sessionStore) {
+                const record = this.options.sessionStore.get(registryKey);
+                if (!record || record.sessionId !== sessionId) {
+                    this.persistentSessions.delete(persistentKey);
+                    sessionId = undefined;
+                }
+            }
             if (!sessionId && registryKey) {
                 const record = this.options.sessionStore?.get(registryKey);
                 if (record?.sessionId &&
@@ -99,6 +106,7 @@ export class OpenCodeLlmClient {
                         { permission: "webfetch", pattern: "*", action: "deny" },
                         { permission: "websearch", pattern: "*", action: "deny" },
                         { permission: "external_directory", pattern: "*", action: "deny" },
+                        { permission: "question", pattern: "*", action: "deny" },
                     ],
                     signal: controller.signal,
                 });

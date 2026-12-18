@@ -1,7 +1,7 @@
 # 记忆与证据设计
 
-> Updated: 2026-11-17
-> Baseline: see document body / commit history
+> Updated: 2026-12-18
+> Baseline: `0eaa053`
 > Status: design
 > Note: v1.3 设计定稿；部分已实现，详见文内“当前实现/待实现”标记。
 
@@ -432,7 +432,7 @@ C. 同群未关闭任务（7 天内，最多 5 个）
 
 - 提炼与评审是两个独立调用，不能同一轮自我确认。
 - 两者都只读，禁止修改文件、执行命令。
-- 单群单日设 token 预算上限。
+- 单群单日设 token 预算上限（当前实现为全局自然日 token 预算 `budget.maxTokensPerDay`，尚未按群拆分；记忆提炼本身仍按需/非自动）。
 - 评审必须引用 `sourceMessageIds`，无来源直接驳回。
 
 ---

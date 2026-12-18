@@ -1,7 +1,7 @@
 # 会话与并发架构评审
 
-> Updated: 2026-11-17
-> Baseline: see document body / commit history
+> Updated: 2026-12-18
+> Baseline: `0eaa053`
 > Status: design
 > Note: v0.2 已实施、v1.3 设计评审；历史章节保留，当前会话实现见 ARCHITECTURE.md。
 
@@ -364,3 +364,13 @@ Owner DM 会话（每个私聊 conversation 1，持久）
 - 私聊说“不用问了，按 X 做” → 转为 `[假设] X` 继续，不发送问题。
 - 撤销写审计 `question_cancelled`，任务不自动关闭。
 - 任务类消息不得走代答草稿；这是之前“追着问表名”的根因。
+
+---
+
+## 2026-12-18 会话实现补充
+
+- conversation 持久 worker（reply/analysis/review）+ 每任务 execution child；filter 每个 chat/model 持久 session。
+- 启动用 `session.get` 对账失效映射；child session 按 `archiveAfterDays`/`deleteAfterDays` 清理；长期空闲 filter session 超过 `archiveAfterDays` 自动归档回收（busy/retry 或近期活跃保留）。
+- prompt 超时/取消会服务端 abort 并重置持久 worker 映射；watchdog 每 60 秒检查持久 session，`busy/retry` 且无在途 prompt 超过 60 秒（或单次 prompt 超过 45 分钟硬上限）自动 abort+归档+重置并通知 owner；存在待处理权限/问题请求的会话跳过。
+- Agent 权限：分析/执行/评审/筛选以及群回复/浅答/视觉等 session 显式 deny `question`，仅 owner 私聊允许；`.opencode/agents/*.md` 使用 OpenCode 1.x `permission:` map。
+- 预算：所有角色 prompt 经过 `SessionManager.prompt`（记录 usage、受 `budget.maxTokensPerDay` 限制），执行/评审经过 ExecutionService 同样记账。
