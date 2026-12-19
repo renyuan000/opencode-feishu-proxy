@@ -179,7 +179,7 @@ export function renderApprovalCard(view) {
                     }),
                     {
                         tag: "button",
-                        text: { tag: "plain_text", content: "回复管理" },
+                        text: { tag: "plain_text", content: "查看回复" },
                         type: "default",
                         value: { a: "reply_manage", t: "__manage__" },
                     },
@@ -324,7 +324,7 @@ export function renderApprovalCard(view) {
                         }),
                         {
                             tag: "button",
-                            text: { tag: "plain_text", content: "回复管理" },
+                            text: { tag: "plain_text", content: "查看回复" },
                             type: "default",
                             value: { a: "reply_manage", t: "__manage__" },
                         },
@@ -489,10 +489,10 @@ export function renderReplyManagementCard(view) {
                 title: {
                     tag: "plain_text",
                     content: groupKeys.length === 0
-                        ? "回复管理"
+                        ? "待处理回复"
                         : groupKeys.length === 1
-                            ? `回复管理 · ${groupLabels.get(groupKeys[0]) ?? "未知群"}`
-                            : `回复管理 · ${groupKeys.length} 个群`,
+                            ? `待处理回复 · ${groupLabels.get(groupKeys[0]) ?? "未知群"}`
+                            : `待处理回复 · ${groupKeys.length} 个群`,
                 },
             },
             elements,

@@ -120,8 +120,8 @@ export class ApprovalService {
                 return { ok: false, toast: "无权操作" };
             }
             return (await this.sendReplyManagementCard(false))
-                ? { ok: true, toast: "回复管理已发送" }
-                : { ok: false, toast: "回复管理卡片发送失败" };
+                ? { ok: true, toast: "已发送" }
+                : { ok: false, toast: "发送失败" };
         }
         if (action.action === "cancel_pending") {
             if (!(await this.isAuthorizedActor(action.actor))) {

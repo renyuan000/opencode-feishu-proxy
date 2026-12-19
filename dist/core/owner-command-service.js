@@ -141,7 +141,7 @@ export class OwnerCommandService {
         }
         if (command.command === "replies") {
             const sent = await this.options.sendReplyManagementCard();
-            return sent ? "已发送回复管理卡片。" : "回复管理卡片发送失败。";
+            return sent ? "" : "回复卡片发送失败。";
         }
         const list = this.replyPendingList();
         if (command.command === "list") {

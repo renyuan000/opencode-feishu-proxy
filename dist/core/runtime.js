@@ -4742,7 +4742,8 @@ export class ProxyRuntime {
         if (command) {
             try {
                 const reply = await this.handleOwnerCommand(message, command);
-                await this.safeReply(message, reply);
+                if (reply)
+                    await this.safeReply(message, reply);
             }
             catch (error) {
                 this.logger.error("owner command failed", {
