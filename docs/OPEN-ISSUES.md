@@ -1,7 +1,7 @@
 # Open Issues
 
 Updated: 2026-12-19
-Baseline: `8d32108`
+Baseline: `f4dd9ff`
 Status: current (issues / gaps only)
 
 This file tracks known open issues and current gaps. **Historical issues already
@@ -339,31 +339,38 @@ Conclusions:
 - 每日执行预算、session 启动对账、安全 worktree TTL 清理、日志轮转（`0a0e263`）。
 - 2026-12-19：私聊流式回复卡（默认 5s 节流，超长补发文本分片）、推送并创建 PR、OCR 扫描件兜底与 map-reduce 摘要、无目录大文档选块、session 空闲 TTL 与历史 filter session 清理、多仓库交付幂等与 `gh` 预检、快速回调后台失败通知、SSE 回放测试与 `probe:events`、插件 smoke、Mock 飞书集成测试、本地执行 E2E 门禁、分页状态持久化、pending/审批迁入 `state.db`、`replaces_message_id`、`verifying` 中断安全恢复、筛选/摘要 JSON 修复重试。
 
-### P1 / 通知与卡片生命周期（大部分已做，剩收尾）
+### P1 / 通知与卡片生命周期（已落地 + 收尾）
 
-已落地：
-- `card-lifecycle.ts` 统一：原地更新 / 失败降级新卡 / 14 天过期降级 / 5 秒节流 / 删卡策略 / 动作类型映射。
-- 分析阶段进度卡（读取上下文 / 核实分析）+ 执行阶段进度卡（执行开发 / 运行测试 / 整理 diff / 评审执行）。
-- 进度卡在最终任务卡发送前自动清理，避免同任务双卡。
-- 代答审批卡显示 owner 名字、`@我` 替换 `@用户xxx`。
-- `HybridFeishuAdapter` 全方法契约测试；CI 门禁（typecheck/test/build）。
-- 心跳状态（running / stale-heartbeat / stale）；`doctor --json` / `status --json` / `logs -f`。
+已落地（2026-12-19 校准）：
+
+- `card-lifecycle.ts` 统一：原地更新 / 失败降级新卡 / 14 天过期降级 / 5 秒节流 / 删卡策略 / 动作类型映射；所有更新调用走 `updateCardOrSend`。
+- 分析阶段进度卡 + 执行阶段进度卡；进度卡在最终任务卡发送前自动清理。
+- 代答审批卡显示 owner 名字、`@我` 替换 `@用户xxx`；卡片内可编辑草稿；纯致谢/确认类 @我 跳过；已处理卡片带「关闭」。
+- 自动回复通知卡生成中→完成同卡原地更新，撤回/接受/失败取消均更新同卡，更新失败降级新卡；状态持久化。
+- 私聊流式回复卡（默认 5 秒节流，超长补发分片文本）；飞书卡片回调 1.5 秒快返 + 后台失败通知。
+- 多仓库交付幂等（按目标记录 push/merge/tag/PR 进度）；PR 前检查 `gh auth status`，已存在 PR 复用链接，写 push 审批记录。
+- 私聊 `/xxx` 命令回复改为可关闭的引用卡片，不写入记忆/归档。
+- `HybridFeishuAdapter` 全方法契约测试；CI 门禁（typecheck/test/build/e2e:execution/plugin:smoke）。
 
 剩余：
-- 所有卡片更新调用已统一走 `updateCardOrSend`（reply/runtime 均已接入）。
-- 自动回复通知卡生成中→完成同卡原地更新，撤回/接受/失败取消均更新同卡，更新失败降级新卡。
-- 代答审批卡支持卡片内表单直接编辑草稿；纯致谢/确认类 @我 跳过；已处理卡片带「关闭」。
+
 - 仍有少量有意保留的纯文本通知（安全告警/claim/报告正文/卡片失败兜底），未强制 CI 断言“业务通知必须用卡片”；群摘要未送达通知已持久化重试。
-- 私聊流式回复卡：长期生成超过 `cards.streamIntervalMs`（默认 5 秒，最小 1 秒）时，私聊卡片按间隔原地更新已生成文本，完成同卡显示最终回答；完成/取消后忽略迟到增量；最终更新失败撤回卡片并降级文本回复。超长回答卡片仅显示截断预览，并补发分片文本，卡片不是唯一交付路径。群聊不做逐 token 流式刷屏。
-- 多仓库交付：每个目标仓库的 push/merge/tag/PR 进度持久化到执行记录，部分失败后重试只处理未完成仓库；创建 PR 前检查 `gh auth status`，`gh` 报已存在 PR 时复用其中的链接，并写 push 审批记录。
 
-### P1 / 上下文、文档、运维（剩余）
+### P1 / 上下文、文档与运维（已落地 + 剩余）
 
-- 在线文档已支持按问题关键词选章（含无目录大文档）；任务分析中的大文档无目录时也会用模型按分块预览选块；超大文档生成并缓存 map-reduce 摘要；扫描件 PDF 已有本地 OCR 兜底（前 5 页可配置）；逐页视觉兜底**暂缓**（成本高、需多模态模型与人工评测，先观察本地 OCR 覆盖率）。
-- i18n 最小骨架仍未实现（`docs/I18N-BACKLOG.md` 明确记录）；用户可见文案和 prompt 仍以中文为主。
-- 跨聊天来源元数据与 owner-only 隐私门控已实现主要路径，仍待补齐更多来源场景。
-- `budget.maxExecutionsPerDay` 已按自然日强制；token 预算新增 `budget.maxTokensPerDay`，已覆盖 filter/reply/analysis/review/execution/bot_analysis/dm_summary 记账并在超限时拒绝新调用；单轮 `maxTokensPerRun` 仍仅覆盖筛选。
-- 轮询截断已改为跨 tick 保留 nextCursor 连续分页（分页状态持久化到 `cursors.json`，重启后续拉），完成后才推进游标；单发送人消息上限不再丢消息；群摘要关注项全部持久化并显示前 20 条；权限/问题事件只处理已知 session；question 文本回复不再吞掉普通私聊，重复提交与自动拒绝失败已保护；watchdog 恢复卡死会话前跳过待处理交互会话；群自动回复透传取消信号。
-- worktree TTL 清理、日志轮转、Question 桥接、OpenCode watchdog、卡片回调快速响应、群摘要失败重试与关注项持久化、跨聊天引用隐私门控已实现；Mock 飞书集成测试（`tests/feishu-mock-integration.test.ts`）、插件模块结构 smoke（`npm run plugin:smoke`）与真实插件加载脚本（`--live`）已提供；真实 OpenCode SSE 事件回放 fixture 测试与 `probe:events` 脚本已提供；`replaces_message_id` 与 pending/审批迁入 `state.db` 已完成；`verifying` 中断可安全恢复评审/交付。
-- `docs/INDEX.md` 已建，但历史快照（`BACKLOG`/`HANDOFF`/旧审计）仍需定期归档清理。
+已落地（2026-12-19 校准）：
+
+- 在线文档按问题关键词选章（含无目录大文档）；任务分析大文档无目录时按分块预览选块；超大文档生成并缓存 map-reduce 摘要；扫描件 PDF 本地 OCR 兜底（前 5 页可配置）。
+- 每日 token/执行预算（`maxTokensPerDay` / `maxExecutionsPerDay`）已生效；worktree TTL 清理、日志轮转。
+- 轮询分页状态持久化到 `cursors.json`（重启续拉），完成后才推进游标；单发送人消息上限不再丢消息；群摘要关注项全部持久化并显示前 20 条；权限/问题事件只处理已知 session；question 文本回复不再吞掉普通私聊；watchdog 恢复前跳过待处理交互会话；群自动回复透传取消信号。
+- Question 桥接、OpenCode watchdog、跨聊天引用隐私门控、群摘要失败重试与关注项持久化已实现。
+- Mock 飞书集成测试（`tests/feishu-mock-integration.test.ts`）、插件结构 smoke（`npm run plugin:smoke`）与真实加载脚本（`--live`）、OpenCode SSE 回放 fixture 测试与 `probe:events` 脚本均已提供；`replaces_message_id` 与 pending/审批迁入 `state.db` 已完成；`verifying` 中断可安全恢复评审/交付；私聊命令回复卡片化且不污染记忆。
+
+剩余：
+
+- 扫描件逐页视觉兜底**暂缓**（成本高、需多模态模型与人工评测，先观察本地 OCR 覆盖率）。
+- i18n 最小骨架未实现（`docs/I18N-BACKLOG.md`）；用户可见文案与 prompt 仍以中文为主。
+- 跨聊天来源元数据与 owner-only 隐私门控仍待补齐更多来源场景。
+- 单轮 `maxTokensPerRun` 仍仅覆盖批量筛选。
+- `docs/INDEX.md` 已建，历史快照（`BACKLOG`/`HANDOFF`/旧审计）仍需定期归档清理。
 - 旧数据：私聊历史回填、跨群任务/审批全局索引、跨季度引用远程补链仍未实现。

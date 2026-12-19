@@ -1,7 +1,7 @@
 # opencode-atme-proxy 需求文档
 
 > Updated: 2026-12-19
-> Baseline: `8d32108`
+> Baseline: `f4dd9ff`
 > Status: design（原始 v0.2 需求保留；2026-12-19 实现校准见下）
 > Note: 原始需求基线；与当前实现冲突处，以本文「2026-12-19 实现校准」及 Current/Design 文档为准。
 
@@ -30,6 +30,8 @@ v0.2 为 2026-11-15 原始需求稿；以下条目已被后续实现取代或补
 | 私聊回复 | 未涉及 | 长回答超过 `cards.streamIntervalMs`（默认 5s）使用流式回复卡原地更新，超长时卡片截断并补发完整文本分片 |
 
 当前完整行为以 `FEATURES.md`、`CONFIG.md`、`ARCHITECTURE.md` 与 `OPEN-ISSUES.md` 为准。
+
+> **注意：下方 `v0.2` 正文为 2026-11-15 原始需求历史参考，与当前实现冲突处以上方校准表和 Current 文档为准；请勿按旧正文直接实施或判断现状。**
 
 ## 本版变更（相对 v0.1）
 

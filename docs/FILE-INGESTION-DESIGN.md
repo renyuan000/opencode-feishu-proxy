@@ -1,7 +1,7 @@
 # 文件与多模态信息送入 LLM 的设计参考
 
 > Updated: 2026-12-19
-> Baseline: `8d32108`
+> Baseline: `f4dd9ff`
 > Status: design
 > Note: 设计参考；门控已实现，扫描件 PDF 已有本地 OCR 兜底（前 5 页）；逐页视觉兜底暂缓（成本高），页级选择等仍按需。
 
@@ -59,7 +59,7 @@
 | 大小/页数 | 通用文件 5MB/60k 字符；入站通道 20MB；PDF 通用 4 页、入站默认 20 页、上限 150 页 | 文本 2000 行 / 50KB / 单行 2k；当前读取路径 PDF 整文件读取，未见页级门禁 | 工具输出 token/byte 硬上限 | 文件门禁约 256KB；输出 25k tokens；PDF >10 页必须页范围，单次≤20 页 | 文件 8MB；每文件 20k 字符；最多 2 个；PDF 无页限 |
 | 文本/Office | 文本+PDF 提取；UTF-16 安全截断；可同时保留页图 | 文本按 offset/limit 读；二进制拒绝 | 命令输出截断；上下文压缩 | 按行读，带行号；超限报错 | txt/html/xlsx/docx/pdf/doc 提取；固定 slice 20k |
 | 图片 | 原生视觉优先；否则 OCR/理解；MIME allowlist | 图片作为 data URL 附件；png/jpeg/gif/webp | `view_image`/工具，不是通用文档理解 | 图片作为多模态输入；按 token 预算压缩 | 回复路径传图片附件，失败回退 OCR；扫描路径 OCR 最多 8k |
-| PDF | 文本提取；扫描件渲染页图；页数/像素限制 | 整文件 base64 作为附件 | 未见统一文档预处理管线，PDF 主要靠工具 | 支持整本/页范围；大 PDF 强制分页；扫描件可提取页图 | `pdftotext` 全文；无页范围/扫描页图 |
+| PDF | 文本提取；扫描件渲染页图；页数/像素限制 | 整文件 base64 作为附件 | 未见统一文档预处理管线，PDF 主要靠工具 | 支持整本/页范围；大 PDF 强制分页；扫描件可提取页图 | `pdftotext` 全文 + 文本过少时 `pdftoppm` 前 5 页本地 OCR；无页范围/逐页视觉 |
 | 超限策略 | 截断标记 + 不支持标记 + 自取路径 | 分页读取；超限报错或继续 offset | 截断并标记；压缩上下文 | 抛错要求 `pages`/`offset`；文件未变复用 | 静默 `slice` + `[已截断]`；无分页/续读 |
 | 去重/缓存 | 附件缓存/内容 hash | 读状态、指令缓存 | rollout/context 压缩 | 文件未变返回 stub | 文档缓存偏 URL，非内容 hash |
 | 信息/上下文 | 附件事实 + marker；按轮次 | file part + instruction；compaction | token/byte 预算 + compaction | file read state + compaction + 图片 token 预算 | 群摘要/近期消息/任务 excerpt；附件文本直接拼 prompt |
@@ -282,7 +282,7 @@ maxXlsxRows          500（预览/提取）
 | P0 | 选段算法 | OpenClaw + Claude Code | 本地索引 → 关键词/BM25 粗排 → Top 1–3 节 → 阈值兜底 → 补读；记录 `readRanges` | 避免“凭感觉截一段” |
 | P0 | 原始资源门禁 | OpenClaw + Claude Code | 限制原始字节、PDF 页/页像素、图片像素、提取超时和并发；超限明确标记 | 防止大文件/大图打爆内存和扫描 |
 | P0 | 深度分析授权 | OpenClaw + 当前审批模型 | @机器人当前消息可深度；仅 @owner/非 @ 群文件只浅层或候选；`/分析`、批量 OCR、map-reduce 默认 owner/授权人 | 防止普通成员触发深度读取 |
-| P1 | 长文 map-reduce | 四者都未完整做 | 先生成目录/章节索引，再按问题取 1–2 节；在 @、`/分析`、任务分析或 owner 批准后执行 | 兼顾长文覆盖和成本 |
+| P1 | 长文 map-reduce | 已实现基础版（分片摘要合并 + 缓存） | 目录/章节索引选块 + 超大文档 map-reduce 摘要；在任务分析路径执行 | 兼顾长文覆盖和成本 |
 | P1 | 在线文档/URL | OpenClaw + 当前 document cache | 和附件共用 manifest；按 `conversationId + URL + contentHash/etag` 缓存；权限/变更明确标记 | 覆盖飞书文档和链接输入 |
 | P1 | 内容 hash 缓存 | OpenClaw | 同 conversation 同 hash 跨消息、跨媒体簇只提取一次；TTL 7 天；隔离规则见 P0 | 降延迟、降重复成本 |
 | P1 | 结构化 Office/Excel | OpenClaw | 先限制文件大小/行数，再解析；限制 sheet 数、列数；保留表头；不要直接塞 XML | 降低大表内存风险，提升表格质量 |
@@ -339,7 +339,7 @@ maxXlsxRows          500（预览/提取）
 | Excel | xlsx/xls | SheetJS | 已有，最多 20 sheet；行数上限待做 |
 | Word | docx | pandoc，失败回退 document.xml | 已有 |
 | 旧 Word | doc | antiword | 已有，依赖本机工具 |
-| PDF | pdf | pdftotext | 已有；页级/扫描页图待做 |
+| PDF | pdf | pdftotext + pdftoppm/OCR 兜底 | 已有；文本为空/过少时渲染前 5 页走本地 OCR；页级选段与逐页视觉兜底未做/暂缓 |
 | 图片 | png/jpg/jpeg/webp | RapidOCR/Tesseract/视觉附件 | 已有，走图片路径，不是文档提取 |
 
 | 能力 | 状态 | 说明 |
@@ -349,7 +349,7 @@ maxXlsxRows          500（预览/提取）
 | 非 @ 媒体候选/审批 | 已有 | 本地提取/OCR → 相关性 → `needs_info` 候选 |
 | 文件 hash/manifest | 基础已实现 | `src/core/file-envelope.ts` 提供 `FileEnvelope/ExtractedDocument`；服务尚未接入 |
 | 目录/选段/`readRanges` | 基础已实现 | 已记录字符 `readRanges`；页/节选段未做 |
-| PDF 页级/扫描页图 | 未做 | 仅 `pdftotext` 全文 |
+| PDF 扫描页 OCR | 部分 | 文本过少时 `pdftoppm` 前 5 页 + 本地 OCR（`extractor=pdf-ocr`）；页级选段/逐页视觉兜底未做（视觉暂缓） |
 | 原生视觉能力协商 | 部分 | 回复路径传图；扫描路径仍以 OCR 为主 |
 | 原始字节/超时/字符门禁 | 基础已实现 | `extractDocument` 支持 `maxBytes/maxChars/timeoutMs`；服务层尚未统一接入 |
 | 页像素/并发门禁 | 未做 | 仍靠调用方 8MB/附件数量限制 |
@@ -365,7 +365,7 @@ maxXlsxRows          500（预览/提取）
 | 文件 | 改造 |
 |---|---|
 | `src/core/document.ts` | 已返回结构化 `ExtractedDocument`；默认 20k 可配置，带 `readRanges`/截断元数据；目录/页选段待做 |
-| `src/core/document.ts` | PDF 增加 `pdfinfo` 页数、`pdftotext -f -l` 页范围、表格页 `-layout`、扫描件页图/OCR 兜底 |
+| `src/core/document.ts` | 已实现 PDF 文本过少时前 5 页 `pdftoppm` + 本地 OCR 兜底；`pdfinfo` 页数、`pdftotext -f -l` 页范围、表格页 `-layout`、逐页视觉仍未做 |
 | `src/core/scan-service.ts` | 先做浅层元数据/目录/相关性；深度提取只在 @、`/分析`、任务分析或 owner 批准后；不再把 8k 文本直接拼进消息 |
 | `src/core/reply-service.ts` | `loadFilesFrom`/`loadMediaContext` 统一附件预算、`conversationId + sha256` 缓存、读取范围；在线文档按 URL + contentHash/etag 缓存 |
 | `src/core/task-service.ts` | 分析 prompt 注入附件 manifest、已读页/节、截断状态；有 worktree 时提供只读 `attachments/`，无 worktree 时用 repo 下临时附件目录并清理 |
@@ -537,4 +537,4 @@ maxXlsxRows          500（预览/提取）
 
 - 在线文档超长时按问题关键词选择相关章节（保留目录，优先命中章节；无目录大文档同样可选段），owner 私聊直接读取，不再弹群职责确认。
 - 任务分析文档仍走“目录/章节预览 + 便宜模型选章”路径。
-- 仍待实现：map-reduce 分块摘要、扫描件低文本页 OCR/视觉兜底。
+- 2026-12-19 更新：超大文档 map-reduce 摘要已实现（分片要点合并 + `.summary.json` 缓存）；扫描件低文本页本地 OCR（前 5 页）已实现；逐页视觉兜底暂缓（成本/评测成本高）；无目录大文档已支持按分块预览选块。

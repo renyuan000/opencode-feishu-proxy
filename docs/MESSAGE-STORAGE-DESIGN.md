@@ -1,7 +1,7 @@
 # 消息存储与消息管理设计
 
 > Updated: 2026-12-19
-> Baseline: `8d32108`
+> Baseline: `f4dd9ff`
 > Status: design
 > Note: 目标方案与当前实现差距见文内；`replaces_message_id` 已实现（消息库列 + 修正回复写入）；pending/审批记录已写入每群 `state.db` 并首次导入旧 JSON；当前运行事实以 FEATURES/ARCHITECTURE 为准。
 
@@ -376,20 +376,23 @@ recalled / deleted
 
 尚未实现：
 
-- 修正回复 `replaces_message_id`
 - 私聊历史回填
-- 审批/pending 全面迁入 `state.db`
 - 跨群任务/审批全局索引
 - 跨季度引用远程补链
+
+已实现（2026-12-19 校准）：
+
+- 修正回复 `replaces_message_id`（消息库列 + 修正回复写入）
+- 审批/pending 写入每群 `state.db`（`approvals` / `pending_cards` 表）；旧 JSON 首次读取导入，JSON 保留镜像
 
 当前实际路径：
 
 ```text
 groups/<群>/messages/<year>/qN.db   新消息（按年/季拆分）
 groups/<群>/cache/messages.db       旧库文件保留，仅迁移校验，待删除
-groups/<群>/cache/state.db          任务、事件、通知
-groups/<群>/pending.json            待审批（部分，待迁入 state.db）
-groups/<群>/approvals/*.json        审批（部分，待迁入 state.db）
+groups/<群>/cache/state.db          任务、事件、通知、pending_cards、approvals（事实源）
+groups/<群>/pending.json            待审批 JSON 镜像（旧数据首次读取导入 state.db）
+groups/<群>/approvals/*.json        审批 JSON 镜像（旧数据首次读取导入 state.db）
 ```
 
 ---
@@ -449,8 +452,8 @@ groups/<群>/approvals/*.json        审批（部分，待迁入 state.db）
 P0：
 
 1. 完成 legacy `cache/messages.db` 下线
-2. 修正回复 `replaces_message_id`
-3. 审批/pending 迁入 `state.db`
+2. ~~修正回复 `replaces_message_id`~~（已完成）
+3. ~~审批/pending 迁入 `state.db`~~（已完成，JSON 保留镜像）
 4. 跨季度/跨聊天远程补链
 5. 私聊历史回填
 
@@ -488,11 +491,10 @@ P2：
 - legacy `cache/messages.db` 文件仍保留，需确认后删除
 - `state.db` 仍在 `cache/state.db`
 - 跨季度远程补链未实现
-- 修正回复未实现
-- 审批/pending 仍部分 JSON
 - 跨群任务/审批没有全局索引
 - 私聊历史回填未做
 - 清理后的来源上下文提示未做
+- `replaces_message_id` 与 pending/审批迁入 `state.db` 已完成（2026-12-19）
 
 ---
 
@@ -507,4 +509,5 @@ P2：
 
 仍未实现：
 
-- 私聊历史回填、跨群任务/审批全局索引、跨季度引用远程补链；`replaces_message_id` 与 pending/审批迁入 `state.db` 已完成（JSON 保留镜像）。
+- 私聊历史回填、跨群任务/审批全局索引、跨季度引用远程补链。
+- 已完成：`replaces_message_id`、pending/审批迁入 `state.db`（JSON 保留镜像）。
