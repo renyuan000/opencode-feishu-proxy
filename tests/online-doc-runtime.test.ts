@@ -468,6 +468,41 @@ test("a failed write reservation stops the tool loop with an unknown-result warn
   }
 });
 
+test("owner can modify a sheet from a link sent earlier in the DM", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-sheet-old-link-"));
+  const adapter = new Adapter();
+  const bridge = new Bridge();
+  bridge.responses = [
+    JSON.stringify({ tool: "feishu_sheet", action: "read", url: SHEET_URL, sheet: "日志", range: "E371:F371" }),
+    JSON.stringify({ tool: "feishu_sheet", action: "write", url: SHEET_URL, sheet: "日志", range: "E371:E371", values: [["100%"]] }),
+    "已发起确认",
+  ];
+  const runtime = new ProxyRuntime({ platform: adapter, bridge, loaded: config(dir) });
+  try {
+    await runtime.start();
+    const anyRuntime = runtime as any;
+    const old = Date.now() - 10 * 60_000;
+    await anyRuntime.rememberOwnerDocLinks("owner", [SHEET_URL]);
+    for (let i = 0; i < 35; i++) {
+      anyRuntime.chatContext.append(
+        "feishu:p2p",
+        { messageId: `m_fill_${i}`, senderId: "owner", text: `闲聊 ${i}`, at: old + i * 1000, mentionMe: false, mentionBot: false, origin: "owner_dm" },
+        { platform: "feishu", chatId: "p2p" },
+      );
+    }
+    void runtime.ingest(dm("把完成情况改成 100%"));
+    await waitFor(() => adapter.replies.length >= 1);
+    const card = adapter.replies.find((item) => item.kind === "card");
+    assert.ok(card);
+    assert.match(JSON.stringify(card), /确认写入在线表格/);
+    assert.equal(adapter.writes.length, 0);
+    await runtime.stop();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
 test("stopping while a confirmation is pending does not persist cancellation", async () => {
   const dir = await mkdtemp(join(tmpdir(), "atme-sheet-stop-"));
   const adapter = new Adapter();

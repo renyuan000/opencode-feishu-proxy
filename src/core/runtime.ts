@@ -452,6 +452,7 @@ export class ProxyRuntime {
   private readonly executionProgressCards = new Map<string, { messageId: string; createdAt: number }>();
   private readonly mentionDecisions = new Map<string, MentionDecision>();
   private readonly pendingDeleteViews = new Map<string, NotificationView>();
+  private readonly ownerDocLinks = new Map<string, Array<{ url: string; at: number }>>();
   private readonly docWriteConfirmations = new Map<
     string,
     {
@@ -3081,6 +3082,7 @@ export class ProxyRuntime {
     await this.ownerAccess.load();
     await this.ownerTargets.load();
     await this.ownerDmAnchor.load();
+    await this.loadOwnerDocLinks();
     await this.documentCache.load();
     await this.documentRefs.load();
     this.ownerAccess.reconcile();
@@ -5430,7 +5432,7 @@ export class ProxyRuntime {
       ].join("\n"),
     };
     const docUrls = ownerId && message.sender.id === ownerId && this.options.platform.inspectOnlineDocument
-      ? this.ownerDmDocUrls(sourceMessage)
+      ? await this.ownerDmDocUrls(sourceMessage)
       : [];
     const controller = new AbortController();
     this.messageControllers.set(dedupKey, controller);
@@ -7885,15 +7887,69 @@ export class ProxyRuntime {
     });
   }
 
-  private ownerDmDocUrls(message: IncomingMessage): string[] {
+  private async loadOwnerDocLinks(): Promise<void> {
+    const data = await readJsonFile<{
+      version: 1;
+      owners: Record<string, Array<{ url: string; at: number }>>;
+    }>(join(this.stateDir, "owner-doc-links.json"), { version: 1, owners: {} }).catch(() => ({
+      version: 1 as const,
+      owners: {},
+    }));
+    const cutoff = Date.now() - 30 * 24 * 3600_000;
+    for (const [ownerId, links] of Object.entries(data.owners ?? {})) {
+      if (!Array.isArray(links)) continue;
+      const kept = links
+        .filter(
+          (item) =>
+            item &&
+            typeof item.url === "string" &&
+            typeof item.at === "number" &&
+            item.at >= cutoff &&
+            extractFeishuDocUrls(item.url).length > 0,
+        )
+        .slice(-5);
+      if (kept.length > 0) this.ownerDocLinks.set(ownerId, kept);
+    }
+  }
+
+  private async rememberOwnerDocLinks(ownerId: string, urls: string[]): Promise<void> {
+    if (!ownerId || urls.length === 0) return;
+    const now = Date.now();
+    const existing = (this.ownerDocLinks.get(ownerId) ?? []).filter(
+      (item) => now - item.at < 30 * 24 * 3600_000,
+    );
+    const merged = [...existing];
+    for (const url of urls) {
+      const index = merged.findIndex((item) => item.url === url);
+      if (index >= 0) merged.splice(index, 1);
+      merged.push({ url, at: now });
+    }
+    this.ownerDocLinks.set(ownerId, merged.slice(-5));
+    await writeJsonAtomic(join(this.stateDir, "owner-doc-links.json"), {
+      version: 1,
+      owners: Object.fromEntries(this.ownerDocLinks),
+    }).catch((error) => {
+      this.logger.warn("failed to persist owner doc links", {
+        error: toErrorMessage(error),
+      });
+    });
+  }
+
+  private async ownerDmDocUrls(message: IncomingMessage): Promise<string[]> {
     const direct = extractFeishuDocUrls(message.text);
-    if (direct.length > 0) return direct;
-    const recent = this.chatContext.recent(`${message.platform}:${message.chat.id}`, 30);
+    if (direct.length > 0) {
+      await this.rememberOwnerDocLinks(message.sender.id, direct);
+      return direct;
+    }
+    const recent = this.chatContext.recent(`${message.platform}:${message.chat.id}`, 200);
     const cutoff = Date.now() - 24 * 3600_000;
     const links = recent
       .filter((item) => item.senderId === message.sender.id && item.at >= cutoff)
       .flatMap((item) => extractFeishuDocUrls(item.text));
-    return [...new Set(links)].slice(-3);
+    const stored = (this.ownerDocLinks.get(message.sender.id) ?? [])
+      .filter((item) => Date.now() - item.at < 30 * 24 * 3600_000)
+      .map((item) => item.url);
+    return [...new Set([...stored, ...links])].slice(-3);
   }
 
   private async todayWorkLogContext(original: IncomingMessage): Promise<string | undefined> {
