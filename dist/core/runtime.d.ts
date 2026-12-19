@@ -125,6 +125,7 @@ export declare class ProxyRuntime {
     private readonly executionProgressCards;
     private readonly mentionDecisions;
     private readonly pendingDeleteViews;
+    private readonly docWriteConfirmations;
     private mentionDecisionsLoaded;
     private recoveryPromise?;
     private readonly missingProjectNotices;
@@ -307,6 +308,9 @@ export declare class ProxyRuntime {
     private ownerDmDocUrls;
     private todayWorkLogContext;
     private askOwnerDmWithDocTools;
+    private auditOnlineDocToolCall;
+    private confirmOnlineDocWrite;
+    private handleDocWriteConfirmAction;
     private askOpenCode;
     private safeReply;
     private safeReplyResult;

@@ -53,6 +53,7 @@ class Adapter implements PlatformAdapter {
   reads: Array<{ url: string; sheet?: string; range?: string }> = [];
   writes: Array<{ url: string; sheet?: string; range?: string; values?: unknown[][] }> = [];
   appends: Array<{ url: string; sheet?: string; values?: unknown[][] }> = [];
+  rendered = 0;
   async start(): Promise<void> {}
   async stop(): Promise<void> {}
   capabilities(): CapabilitySet {
@@ -69,6 +70,7 @@ class Adapter implements PlatformAdapter {
     return { messageId: `reply_${this.replies.length}` };
   }
   renderNotification(view: NotificationView): OutboundMessage {
+    this.rendered += 1;
     return renderNotificationCard(view);
   }
   async fetchDocumentText() { return undefined; }
@@ -126,6 +128,19 @@ class Bridge implements OpenCodeBridge {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+async function waitFor(check: () => boolean, timeoutMs = 1500): Promise<void> {
+  const start = Date.now();
+  while (!check()) {
+    if (Date.now() - start > timeoutMs) throw new Error("waitFor timeout");
+    await sleep(10);
+  }
+}
+
+function confirmTaskId(message: OutboundMessage | undefined): string | undefined {
+  const json = JSON.stringify(message);
+  return json.match(/"t":"(docwrite_[^"]+)"/)?.[1];
+}
+
 function dm(text: string): any {
   return {
     platform: "feishu",
@@ -140,7 +155,7 @@ function dm(text: string): any {
   };
 }
 
-test("owner DM explicit write request executes sheet tool and returns final answer", async () => {
+test("owner DM write request asks for card confirmation then executes and returns final answer", async () => {
   const dir = await mkdtemp(join(tmpdir(), "atme-online-doc-tool-"));
   try {
     const adapter = new Adapter();
@@ -155,9 +170,29 @@ test("owner DM explicit write request executes sheet tool and returns final answ
     }), "已把日志表 B2 改为 42。"];
     const runtime = new ProxyRuntime({ platform: adapter, bridge, loaded: config(dir) });
     await runtime.start();
-    await runtime.ingest(dm(`把 ${SHEET_URL} 这个表的 B2 改成 42`));
-    await sleep(150);
-    assert.equal(adapter.writes.length, 1);
+    void runtime.ingest(dm(`把 ${SHEET_URL} 这个表的 B2 改成 42`));
+    await waitFor(() => adapter.replies.length >= 1);
+    const card = adapter.replies[0];
+    assert.equal(card?.kind, "card");
+    assert.match(JSON.stringify(card), /确认写入在线表格/);
+    assert.match(JSON.stringify(card), /doc_write_confirm/);
+    assert.match(JSON.stringify(card), /doc_write_cancel/);
+    assert.equal(adapter.rendered, 1);
+    assert.equal(adapter.writes.length, 0);
+    const taskId = confirmTaskId(card);
+    assert.ok(taskId);
+    const confirmed = await (runtime as any).onAction({
+      platform: "feishu",
+      actionId: "confirm_1",
+      taskId,
+      action: "doc_write_confirm",
+      chatId: "p2p",
+      messageId: "card_1",
+      actor: { platform: "feishu", id: "owner" },
+    });
+    assert.equal(confirmed.ok, true);
+    assert.equal(confirmed.deleteMessage, true);
+    await waitFor(() => adapter.writes.length === 1 && adapter.replies.length >= 2);
     assert.equal(adapter.writes[0]?.range, "B2");
     assert.deepEqual(adapter.writes[0]?.values, [["42"]]);
     assert.match(JSON.stringify(adapter.replies.at(-1)), /已把日志表 B2 改为 42/);
@@ -185,7 +220,7 @@ test("owner DM read request can read range without write gate", async () => {
     const runtime = new ProxyRuntime({ platform: adapter, bridge, loaded: config(dir) });
     await runtime.start();
     await runtime.ingest(dm(`统计一下 ${SHEET_URL}`));
-    await sleep(150);
+    await waitFor(() => adapter.replies.length >= 1);
     assert.equal(adapter.reads.length, 1);
     assert.equal(adapter.reads[0]?.range, "A1:B2");
     assert.equal(adapter.writes.length, 0);
@@ -196,7 +231,7 @@ test("owner DM read request can read range without write gate", async () => {
   }
 });
 
-test("owner DM non-write message rejects tool write call", async () => {
+test("owner DM risky write shows confirmation card and cancel keeps the sheet untouched", async () => {
   const dir = await mkdtemp(join(tmpdir(), "atme-online-doc-deny-"));
   try {
     const adapter = new Adapter();
@@ -208,21 +243,38 @@ test("owner DM non-write message rejects tool write call", async () => {
       sheet: "日志",
       range: "B2",
       values: [["42"]],
-    }), "我没有修改文档。"];
+    }), "已取消，没有修改文档。"];
     const runtime = new ProxyRuntime({ platform: adapter, bridge, loaded: config(dir) });
     await runtime.start();
-    await runtime.ingest(dm(`看看这个表 ${SHEET_URL}`));
-    await sleep(150);
+    void runtime.ingest(dm(`看看这个表 ${SHEET_URL}`));
+    await waitFor(() => adapter.replies.length >= 1);
+    const card = adapter.replies[0];
+    assert.equal(card?.kind, "card");
+    assert.equal(adapter.writes.length, 0);
+    const taskId = confirmTaskId(card);
+    assert.ok(taskId);
+    const cancelled = await (runtime as any).onAction({
+      platform: "feishu",
+      actionId: "cancel_1",
+      taskId,
+      action: "doc_write_cancel",
+      chatId: "p2p",
+      messageId: "card_1",
+      actor: { platform: "feishu", id: "owner" },
+    });
+    assert.equal(cancelled.ok, true);
+    assert.equal(cancelled.deleteMessage, true);
+    await waitFor(() => adapter.replies.length >= 2);
     assert.equal(adapter.writes.length, 0);
     assert.match(JSON.stringify(adapter.replies.at(-1)), /没有修改文档/);
-    assert.match(bridge.prompts[1] ?? "", /未在消息中明确要求修改/);
+    assert.match(bridge.prompts[1] ?? "", /未确认写入/);
     await runtime.stop();
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });
 
-test("owner vague log request can inspect structure then append_row", async () => {
+test("owner non-keyword phrasing still lets AI inspect then append_row without a confirmation card", async () => {
   const dir = await mkdtemp(join(tmpdir(), "atme-online-doc-vague-"));
   try {
     const adapter = new Adapter();
@@ -239,11 +291,13 @@ test("owner vague log request can inspect structure then append_row", async () =
     ];
     const runtime = new ProxyRuntime({ platform: adapter, bridge, loaded: config(dir) });
     await runtime.start();
-    await runtime.ingest(dm(`添加今天的工作日志 ${SHEET_URL}`));
-    await sleep(250);
+    await runtime.ingest(dm(`把今天做的事补到表最后 ${SHEET_URL}`));
+    await waitFor(() => adapter.appends.length === 1 && adapter.replies.length >= 1);
     assert.equal(adapter.reads.length, 3);
     assert.equal(adapter.appends.length, 1);
     assert.deepEqual(adapter.appends[0]?.values, [["2026/12/19", "完成在线表格工具"]]);
+    assert.equal(adapter.replies.length, 1);
+    assert.equal(adapter.replies[0]?.kind, "text");
     assert.match(JSON.stringify(adapter.replies.at(-1)), /已在工作日志表末尾追加/);
     assert.equal(bridge.prompts.length, 3);
     const secondPrompt = bridge.prompts[1] ?? "";

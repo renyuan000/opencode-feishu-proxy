@@ -7,16 +7,16 @@ export const ONLINE_DOC_TOOL_INSTRUCTIONS = [
     "- 表格链接只提供工作表列表和行列数，不包含单元格内容；需要数据时先 read 指定范围，范围尽量小，不要拉整张表。",
     "- sheet 可填工作表名称或从 1 开始的序号；省略时默认第一个工作表。",
     "- range 使用 A1 表示法，如 A1、A1:F50；读取范围过大时会报错，请拆小。",
-    "- owner 说“添加今天的工作日志”“记一条记录”这类模糊要求时：先调用 structure 查看表头、最近几行样例和日期格式；再用 append_row 按表头列名提交 records（如 [{\"日期\":\"2026/12/19\",\"工作内容\":\"...\"}]），工具会自动按表头顺序生成并追加到表末尾。不需要 owner 指定 range。",
+    "- 是否需要写入由你根据 owner 的语义判断：owner 明确想添加/记录/更新表格内容时调用写操作；只是提问、查看或统计时只调用 structure/read。不要因为没有出现特定关键词就拒绝合理的“添加一行/记一下”请求，也不要擅自写入 owner 没要求的内容。",
+    "- owner 说“添加今天的工作日志”“记一条记录”“添加一行”这类要求时：先调用 structure 查看表头、最近几行样例和日期格式；再用 append_row 按表头列名提交 records（如 [{\"日期\":\"2026/12/19\",\"工作内容\":\"...\"}]），工具会自动按表头顺序生成并追加到表末尾。不需要 owner 指定 range。",
     "- 如果 owner 没提供具体内容，优先从今天与 owner 的私聊/任务记录中提取今天做过的事项；仍无法确定时先向 owner 确认内容，不要编造。日期和其他列要模仿 samples 中已有的格式。",
     "- write 用 values 覆盖 range 对应区域；append 用 values 追加原始二维数组；append_row 用 records 按表头追加；formula 在单个单元格写入公式（formula 以 = 开头）。",
-    "- 只有在 owner 当前消息里明确要求修改、更新、写入、追加、添加、填表或写公式时才允许调用 write/append/append_row/formula；只问问题或统计时只能用 structure/read。",
+    "- 只追加新行优先用 append/append_row，避免覆盖已有数据。write/formula 会修改已有行或列，系统会先给 owner 发确认卡片，owner 点击确认后才会真正写入；如果你调用后收到“owner 取消/未确认”，不要再次提交，直接告诉 owner 已取消。",
     "- 统计可以先 read 指定范围后在回答里计算，或按 owner 要求用 formula 写入公式。",
     "- 每次工具调用后系统会把执行结果作为下一条消息返回给你；请基于结果继续处理或直接回答。",
     "- 只能操作当前 owner 消息或最近私聊消息里出现的飞书文档链接。",
 ].join("\n");
 const DOC_URL_PATTERN = /https?:\/\/[^\s<>"'）)，。；]+/g;
-const WRITE_INTENT_PATTERN = /(修改|更新|编辑|写入|写回|追加|新增|添加|插入|加一行|加一条|加个|填表|填充|改成|改为|改一下|删除|删掉|清空|写公式|设置公式|套用公式|用公式|设公式|记录|登记|记一条|写日志|写日报|写周报|写总结|日报|周报|工作日志|工作总结|打卡)/;
 const WORK_SUMMARY_PATTERN = /(工作日志|工作日报|日报|周报|工作总结|日志|总结|汇报)/;
 export function isWorkSummaryRequest(text) {
     return WORK_SUMMARY_PATTERN.test(text);
@@ -26,11 +26,6 @@ export function extractFeishuDocUrls(text) {
         .map((value) => value.replace(/[),.;，。；]+$/, ""))
         .filter((url) => /\/(wiki|docx|docs|sheets)\//.test(url));
     return [...new Set(urls)];
-}
-export function isExplicitDocWriteRequest(text) {
-    if (extractFeishuDocUrls(text).length === 0)
-        return false;
-    return WRITE_INTENT_PATTERN.test(text);
 }
 function isStringArray2D(value) {
     return (Array.isArray(value) &&
@@ -275,7 +270,7 @@ export async function executeOnlineDocToolCall(platform, call, input) {
             ok: false,
             action: call.action,
             url,
-            error: "owner 未在消息中明确要求修改/写入/追加/写公式，已拒绝写操作",
+            error: "当前上下文不允许写操作，已拒绝",
         };
     }
     try {
@@ -465,5 +460,26 @@ export async function executeOnlineDocToolCall(platform, call, input) {
 export function formatOnlineDocToolResult(call, result) {
     const json = JSON.stringify({ request: call, result });
     return truncate(json, 60_000);
+}
+export function describeOnlineDocWriteCall(call) {
+    const lines = [
+        `操作：${call.action}`,
+        `工作表：${call.sheet ?? "默认工作表"}`,
+    ];
+    if (call.range)
+        lines.push(`范围：${call.range}`);
+    if (call.formula)
+        lines.push(`公式：${truncate(call.formula, 300)}`);
+    if (call.values?.length) {
+        lines.push(`写入值：${truncate(call.values
+            .slice(0, 10)
+            .map((row) => row.map((cell) => cellText(cell)).join(" | "))
+            .join(" / "), 800)}`);
+    }
+    if (call.records?.length) {
+        lines.push(`记录：${truncate(JSON.stringify(call.records.slice(0, 10)), 800)}`);
+    }
+    lines.push(`链接：${call.url}`);
+    return lines;
 }
 //# sourceMappingURL=online-doc-tool.js.map

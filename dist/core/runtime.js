@@ -32,7 +32,7 @@ import { parsePermissionReply, PermissionBridge } from "./permission-bridge.js";
 import { QuestionBridge } from "./question-bridge.js";
 import { OpenCodeStreamHub } from "./stream-hub.js";
 import { StreamingCard } from "./streaming-card.js";
-import { ONLINE_DOC_TOOL_INSTRUCTIONS, executeOnlineDocToolCall, extractFeishuDocUrls, formatOnlineDocToolResult, isExplicitDocWriteRequest, isWorkSummaryRequest, parseOnlineDocToolCall, } from "./online-doc-tool.js";
+import { ONLINE_DOC_TOOL_INSTRUCTIONS, describeOnlineDocWriteCall, executeOnlineDocToolCall, extractFeishuDocUrls, formatOnlineDocToolResult, isWorkSummaryRequest, parseOnlineDocToolCall, } from "./online-doc-tool.js";
 import { ScopedTaskLinks } from "./task-links.js";
 import { ScopedTaskEvents } from "./task-events.js";
 import { ReplyService } from "./reply-service.js";
@@ -306,6 +306,7 @@ export class ProxyRuntime {
     executionProgressCards = new Map();
     mentionDecisions = new Map();
     pendingDeleteViews = new Map();
+    docWriteConfirmations = new Map();
     mentionDecisionsLoaded = false;
     recoveryPromise;
     missingProjectNotices = new Map();
@@ -396,7 +397,14 @@ export class ProxyRuntime {
             sendToApprover: (text) => this.sendToApprover(text),
             sendOwnerNotification: (view) => this.sendOwnerNotification(view),
             sendOwnerNotificationResult: (view) => this.sendOwnerNotificationResult(view),
-            chatLabelFor: (chatId) => this.notificationService.fetchChatName(chatId),
+            chatLabelFor: async (chatId) => {
+                const configured = this.config.platforms.feishu.groups.find((group) => group.chatId === chatId);
+                if (configured?.name)
+                    return configured.name;
+                if (this.isDirectChat(chatId))
+                    return "私聊";
+                return this.notificationService.fetchChatName(chatId);
+            },
             linkTaskMessage: (chatId, messageId, taskId) => this.taskLinks.linkMessage(chatId, messageId, taskId),
             approveReply: (action, pending) => this.approveReply(action, pending),
             sentReplies: this.sentReplies,
@@ -1426,22 +1434,31 @@ export class ProxyRuntime {
         }
     }
     async resolveSenderLabel(userId, messageId) {
-        let label = "";
-        try {
-            label = (await this.options.platform.fetchUserName?.(userId)) ?? "";
-        }
-        catch {
-            label = "";
-        }
-        if (!label && messageId && this.options.platform.fetchMessage) {
+        const clean = (value) => {
+            const trimmed = value?.trim();
+            if (!trimmed || trimmed === "unknown" || /^ou_/.test(trimmed))
+                return undefined;
+            return trimmed;
+        };
+        if (messageId && this.options.platform.fetchMessage) {
             try {
-                label = (await this.options.platform.fetchMessage(messageId))?.sender.displayName ?? "";
+                const name = clean((await this.options.platform.fetchMessage(messageId))?.sender.displayName);
+                if (name)
+                    return name;
             }
             catch {
-                label = "";
+                // fall through to contact lookup
             }
         }
-        return label.trim() || undefined;
+        try {
+            const name = clean(await this.options.platform.fetchUserName?.(userId));
+            if (name)
+                return name;
+        }
+        catch {
+            // ignore and return undefined
+        }
+        return undefined;
     }
     async sendToOwner(text, sourceMessageId) {
         const ok = await this.notificationService.sendToOwner(text, sourceMessageId);
@@ -2913,6 +2930,9 @@ export class ProxyRuntime {
         if (this.groupSyncTimer)
             clearInterval(this.groupSyncTimer);
         this.groupSyncTimer = undefined;
+        for (const pending of [...this.docWriteConfirmations.values()]) {
+            pending.resolve(false);
+        }
         this.poller.stop();
         await this.dispatcher.close(5000);
         await this.drainBackground();
@@ -5879,6 +5899,10 @@ export class ProxyRuntime {
                 };
             }
         }
+        else if (action.action === "doc_write_confirm" ||
+            action.action === "doc_write_cancel") {
+            result = this.handleDocWriteConfirmAction(action);
+        }
         else if (action.action === "card_dismiss") {
             if (!(await this.approvalService.isAuthorizedActor(action.actor))) {
                 result = { ok: false, toast: "无权操作" };
@@ -6984,7 +7008,7 @@ export class ProxyRuntime {
         const chunks = splitReplyForText(value, 3_000);
         if (chunks.length === 0)
             return true;
-        const renderNotification = this.options.platform.renderNotification;
+        const renderNotification = this.options.platform.renderNotification?.bind(this.options.platform);
         let allSent = true;
         for (const [index, chunk] of chunks.entries()) {
             const label = chunks.length > 1 ? `（${index + 1}/${chunks.length}）` : "";
@@ -7104,8 +7128,8 @@ export class ProxyRuntime {
         return [`[系统补充的今日上下文，用于生成工作日志；请据此填写，不确定的内容不要编造]`, ...lines].join("\n");
     }
     async askOwnerDmWithDocTools(original, promptMessage, style, signal, stream, allowedUrls) {
-        const allowWrite = isExplicitDocWriteRequest(original.text);
         const toolResults = [];
+        const cancelledWriteSignatures = new Set();
         if (isWorkSummaryRequest(original.text)) {
             const context = await this.todayWorkLogContext(original);
             if (context)
@@ -7136,28 +7160,43 @@ export class ProxyRuntime {
             if (!call) {
                 return finalStep ? raw : raw.trim();
             }
-            const result = await executeOnlineDocToolCall(this.options.platform, call, {
-                allowedUrls,
-                allowWrite,
-            });
-            await this.audit
-                .append({
-                actor: original.sender,
-                action: "online_doc_tool",
-                details: {
+            const riskyWrite = call.action === "write" || call.action === "formula";
+            const signature = `${call.action}:${call.url}:${call.sheet ?? ""}:${call.range ?? ""}:${JSON.stringify(call.values ?? call.records ?? call.formula ?? "")}`;
+            if (riskyWrite && cancelledWriteSignatures.has(signature)) {
+                const rejected = {
+                    ok: false,
                     action: call.action,
                     url: call.url,
-                    ...(call.sheet ? { sheet: call.sheet } : {}),
-                    ...(call.range ? { range: call.range } : {}),
-                    ok: result.ok,
-                    ...(result.error ? { error: truncate(result.error, 200) } : {}),
-                },
-            })
-                .catch((error) => {
-                this.logger.warn("online doc tool audit failed", {
-                    error: toErrorMessage(error),
-                });
+                    error: "owner 已取消该写入，不要重复提交",
+                };
+                await this.auditOnlineDocToolCall(original, call, rejected);
+                toolResults.push(formatOnlineDocToolResult(call, rejected));
+                if (finalStep)
+                    return "已取消写入，未修改在线表格。";
+                continue;
+            }
+            if (riskyWrite) {
+                const confirmation = await this.confirmOnlineDocWrite(original, call, signal);
+                if (!confirmation.confirmed) {
+                    cancelledWriteSignatures.add(signature);
+                    const rejected = {
+                        ok: false,
+                        action: call.action,
+                        url: call.url,
+                        error: confirmation.reason ?? "owner 未确认写入（已取消或超时）",
+                    };
+                    await this.auditOnlineDocToolCall(original, call, rejected);
+                    toolResults.push(formatOnlineDocToolResult(call, rejected));
+                    if (finalStep)
+                        return "已取消写入，未修改在线表格。";
+                    continue;
+                }
+            }
+            const result = await executeOnlineDocToolCall(this.options.platform, call, {
+                allowedUrls,
+                allowWrite: true,
             });
+            await this.auditOnlineDocToolCall(original, call, result);
             toolResults.push(formatOnlineDocToolResult(call, result));
             if (finalStep) {
                 return result.ok
@@ -7166,6 +7205,127 @@ export class ProxyRuntime {
             }
         }
         return "在线表格操作未完成。";
+    }
+    async auditOnlineDocToolCall(original, call, result) {
+        await this.audit
+            .append({
+            actor: original.sender,
+            action: "online_doc_tool",
+            details: {
+                action: call.action,
+                url: call.url,
+                ...(call.sheet ? { sheet: call.sheet } : {}),
+                ...(call.range ? { range: call.range } : {}),
+                ok: result.ok,
+                ...(result.error ? { error: truncate(result.error, 200) } : {}),
+            },
+        })
+            .catch((error) => {
+            this.logger.warn("online doc tool audit failed", {
+                error: toErrorMessage(error),
+            });
+        });
+    }
+    async confirmOnlineDocWrite(original, call, signal) {
+        const render = this.options.platform.renderNotification?.bind(this.options.platform);
+        if (!render) {
+            return { confirmed: false, reason: "当前平台不支持确认卡片，已拒绝写操作" };
+        }
+        const id = `docwrite_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        const view = {
+            title: "确认写入在线表格",
+            headerMeta: { right: call.action },
+            sections: [
+                {
+                    title: "即将修改已有行/列",
+                    ...(call.range ? { meta: call.range } : {}),
+                    detail: describeOnlineDocWriteCall(call).join("\n"),
+                },
+            ],
+            footer: "确认后才会写入；取消不会修改表格。",
+            actions: [
+                { label: "确认写入", action: "doc_write_confirm", taskId: id, type: "primary" },
+                { label: "取消", action: "doc_write_cancel", taskId: id, type: "danger" },
+            ],
+        };
+        const rendered = render(view);
+        if (rendered.kind !== "card") {
+            return { confirmed: false, reason: "确认卡片渲染失败，已拒绝写操作" };
+        }
+        let sent;
+        try {
+            await this.sendLimiter.take();
+            sent = await this.options.platform.reply({ chatId: original.chat.id, messageId: original.messageId }, rendered);
+        }
+        catch (error) {
+            this.logger.warn("failed to send sheet write confirmation card", {
+                error: toErrorMessage(error),
+            });
+            return { confirmed: false, reason: "确认卡片发送失败，已拒绝写操作" };
+        }
+        if (sent.messageId)
+            this.notificationService.setNotificationView(sent.messageId, view);
+        const timeoutMs = Math.max(15_000, this.config.concurrency.mentionTimeoutMs - 15_000);
+        return await new Promise((resolve) => {
+            const recallCard = () => {
+                if (!sent.messageId)
+                    return;
+                this.notificationService.removeNotificationView(sent.messageId);
+                if (!this.options.platform.recallMessage)
+                    return;
+                void this.options.platform
+                    .recallMessage(`user:${this.ownerOpenId() ?? ""}`, sent.messageId)
+                    .catch(() => undefined);
+            };
+            const finish = (confirmed, reason) => {
+                const entry = this.docWriteConfirmations.get(id);
+                if (!entry)
+                    return;
+                this.docWriteConfirmations.delete(id);
+                clearTimeout(entry.timer);
+                signal.removeEventListener("abort", onAbort);
+                resolve({ confirmed, ...(reason ? { reason } : {}) });
+            };
+            const onAbort = () => {
+                finish(false, "owner 未确认写入（已取消或超时）");
+                recallCard();
+            };
+            const timer = setTimeout(() => {
+                finish(false, "owner 未确认写入（已取消或超时）");
+                recallCard();
+            }, timeoutMs);
+            timer.unref?.();
+            this.docWriteConfirmations.set(id, {
+                resolve: (confirmed) => finish(confirmed),
+                timer,
+                chatId: original.chat.id,
+                messageId: sent.messageId,
+            });
+            if (signal.aborted)
+                onAbort();
+            else
+                signal.addEventListener("abort", onAbort, { once: true });
+        });
+    }
+    handleDocWriteConfirmAction(action) {
+        if (action.actor.id !== this.ownerOpenId()) {
+            return { ok: false, toast: "无权操作" };
+        }
+        const pending = this.docWriteConfirmations.get(action.taskId);
+        if (!pending) {
+            return { ok: false, toast: "确认已失效", deleteMessage: true };
+        }
+        const confirmed = action.action === "doc_write_confirm";
+        pending.resolve(confirmed);
+        if (action.messageId) {
+            this.notificationService.removeNotificationView(action.messageId);
+        }
+        return {
+            ok: true,
+            toast: confirmed ? "已确认写入" : "已取消写入",
+            suppressToast: true,
+            deleteMessage: true,
+        };
     }
     askOpenCode(message, style, signal, depth = "answer", stream, options = {}) {
         return this.replyService.draft(message, style, signal, depth, false, {

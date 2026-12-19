@@ -49,6 +49,7 @@ class Adapter implements PlatformAdapter {
   replies: Array<{ target: { chatId: string; messageId: string }; message: OutboundMessage }> = [];
   sent: OutboundMessage[] = [];
   recalled: string[] = [];
+  rendered = 0;
   async start(): Promise<void> {}
   async stop(): Promise<void> {}
   capabilities(): CapabilitySet {
@@ -65,6 +66,7 @@ class Adapter implements PlatformAdapter {
     return { messageId: `reply_${this.replies.length}` };
   }
   renderNotification(view: NotificationView): OutboundMessage {
+    this.rendered += 1;
     return renderNotificationCard(view);
   }
   renderReplyManagement(view: Parameters<typeof renderReplyManagementCard>[0]): OutboundMessage {
@@ -120,6 +122,7 @@ test("owner DM slash command replies as closeable card and does not store comman
     });
     await sleep(80);
     assert.equal(adapter.replies.length, 1);
+    assert.equal(adapter.rendered, 1);
     const sent = adapter.replies[0]!;
     assert.deepEqual(sent.target, { chatId: "p2p", messageId: "cmd_1" });
     assert.equal(sent.message.kind, "card");
