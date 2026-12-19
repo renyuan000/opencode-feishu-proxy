@@ -555,7 +555,10 @@ export class ProxyRuntime {
             analysisTimeoutMs: this.config.concurrency.analysisTimeoutMs,
             askOpenCode: (message, style, signal) => this.askOpenCode(message, style, signal),
             approveReply: (action, pending) => this.approveReply(action, pending),
-            sendReplyManagementCard: () => this.approvalService.sendReplyManagementCard(),
+            sendReplyManagementCard: (message) => this.approvalService.sendReplyManagementCard(true, {
+                chatId: message.chat.id,
+                messageId: message.messageId,
+            }),
             setGroupResponsibility: (arg) => this.ownerGroupAdmin.setGroupResponsibility(arg),
             manageWorkspace: (arg) => this.workspaceAdmin.manageWorkspace(arg),
             diagnoseProject: (arg) => this.workspaceAdmin.diagnoseProject(arg),
@@ -4029,7 +4032,7 @@ export class ProxyRuntime {
                     }
                 }
             }
-            await this.safeReply(message, `已重新生成代答草稿，请查看审批卡。\n原始消息：${original.messageId}`);
+            await this.sendOwnerCommandReply(message, `已重新生成代答草稿，请查看审批卡。\n原始消息：${original.messageId}`);
             return true;
         }
         catch (error) {
@@ -4037,7 +4040,7 @@ export class ProxyRuntime {
                 taskId: pending.taskId,
                 error: toErrorMessage(error),
             });
-            await this.safeReply(message, `重新生成草稿失败：${toErrorMessage(error)}`);
+            await this.sendOwnerCommandReply(message, `重新生成草稿失败：${toErrorMessage(error)}`);
             return true;
         }
     }
@@ -4700,7 +4703,9 @@ export class ProxyRuntime {
             }
             return;
         }
-        this.appendOwnerDmContext(message);
+        const ownerCommand = parseOwnerCommand(message.text);
+        if (!ownerCommand)
+            this.appendOwnerDmContext(message);
         if (await this.handleDraftCorrection(message)) {
             await this.markProcessed(message);
             return;
@@ -4738,19 +4743,19 @@ export class ProxyRuntime {
             this.activeMessageIds.delete(dedupKey);
             return;
         }
-        const command = parseOwnerCommand(message.text);
+        const command = ownerCommand;
         if (command) {
             try {
                 const reply = await this.handleOwnerCommand(message, command);
                 if (reply)
-                    await this.safeReply(message, reply);
+                    await this.sendOwnerCommandReply(message, reply);
             }
             catch (error) {
                 this.logger.error("owner command failed", {
                     command: command.command,
                     error: toErrorMessage(error),
                 });
-                await this.safeReply(message, `命令失败：${toErrorMessage(error)}`);
+                await this.sendOwnerCommandReply(message, `命令失败：${toErrorMessage(error)}`);
             }
             finally {
                 this.activeMessageIds.delete(dedupKey);
@@ -6963,6 +6968,49 @@ export class ProxyRuntime {
                 error: toErrorMessage(error),
             });
         });
+    }
+    async sendOwnerCommandReply(message, text) {
+        const value = text.trim();
+        if (!value)
+            return true;
+        const chunks = splitReplyForText(value, 3_000);
+        if (chunks.length === 0)
+            return true;
+        const renderNotification = this.options.platform.renderNotification;
+        let allSent = true;
+        for (const [index, chunk] of chunks.entries()) {
+            const label = chunks.length > 1 ? `（${index + 1}/${chunks.length}）` : "";
+            try {
+                await this.sendLimiter.take();
+                if (renderNotification) {
+                    const rendered = renderNotification({
+                        title: `命令结果${label}`,
+                        sections: [{ title: "输出", body: chunk }],
+                        actions: [{ label: "关闭", action: "card_dismiss", taskId: "__notice__", type: "default" }],
+                    });
+                    await this.options.platform.reply({ chatId: message.chat.id, messageId: message.messageId }, {
+                        ...rendered,
+                        uuid: stableUuid("command-card", message.chat.id, message.messageId, String(index)),
+                    });
+                }
+                else {
+                    await this.options.platform.reply({ chatId: message.chat.id, messageId: message.messageId }, {
+                        kind: "text",
+                        text: chunk,
+                        uuid: stableUuid("command-card", message.chat.id, message.messageId, String(index)),
+                    });
+                }
+            }
+            catch (error) {
+                allSent = false;
+                this.logger.warn("failed to send owner command card", {
+                    messageId: message.messageId,
+                    chunk: index + 1,
+                    error: toErrorMessage(error),
+                });
+            }
+        }
+        return allSent;
     }
     createOwnerDmStreamingCard(message) {
         if (this.config.cards?.streaming === false)

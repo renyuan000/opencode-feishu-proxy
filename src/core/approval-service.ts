@@ -504,14 +504,21 @@ export class ApprovalService {
     return rendered.kind === "card" ? rendered.card : undefined;
   }
 
-  async sendReplyManagementCard(withNames = true): Promise<boolean> {
+  async sendReplyManagementCard(
+    withNames = true,
+    replyTo?: { chatId: string; messageId: string },
+  ): Promise<boolean> {
     const ownerId = this.options.ownerOpenId();
     if (!ownerId) return false;
     const view = await this.replyManagementView(withNames);
     const message = this.options.platform.renderReplyManagement?.(view);
     if (!message) return false;
     try {
-      await this.options.platform.send({ kind: "user", userId: ownerId }, message);
+      if (replyTo) {
+        await this.options.platform.reply(replyTo, message);
+      } else {
+        await this.options.platform.send({ kind: "user", userId: ownerId }, message);
+      }
       return true;
     } catch (error) {
       this.options.logger.warn("failed to send reply management card", {

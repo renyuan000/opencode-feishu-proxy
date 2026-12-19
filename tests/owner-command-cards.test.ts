@@ -1,0 +1,169 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { ProxyRuntime } from "../src/core/runtime.js";
+import type { LoadedConfig } from "../src/core/config.js";
+import type { PlatformAdapter } from "../src/core/ports.js";
+import type {
+  CapabilitySet,
+  NotificationView,
+  OutboundMessage,
+  OutboundTarget,
+} from "../src/core/types.js";
+import type { OpenCodeBridge } from "../src/core/opencode.js";
+import { renderNotificationCard, renderReplyManagementCard } from "../src/adapters/feishu/adapter.js";
+
+function config(stateDir: string): LoadedConfig {
+  return {
+    path: join(stateDir, "config.json"),
+    secrets: { appSecret: "s", filterApiKey: "k" },
+    config: {
+      version: 1,
+      app: { stateDir, logLevel: "error", logToFile: false },
+      platforms: { feishu: { enabled: true, appId: "cli", appSecretEnv: "X", domain: "feishu", botOpenId: "bot", me: { openId: "owner" }, approvers: [], bootstrap: { claimCodeEnv: "C", allowPrivateClaim: false, maxClaimAttemptsPer10Min: 5 }, groups: [], receiveAllGroupMessages: false, rateLimit: { sendPerSecond: 1000, burst: 1000 } } },
+      recovery: { enabled: false, onStartup: false, lookbackSeconds: 3600, maxMessages: 100, maxPlainMessagesPerGroup: 20, includeMentions: true, includeRelevantPlain: true, resumeTasks: false, resumeMaxAgeDays: 7, staleRunningMinutes: 30, nudgeHours: 0 },
+      polling: { enabled: false, intervalSeconds: 180, pageSize: 50, maxPages: 20, lookbackSeconds: 3600, overlapSeconds: 60 },
+      filter: { mode: "external", enabled: false, keywordPrefilter: true, apiKeyEnv: "K", model: "", maxMessagesPerBatch: 50, maxCharsPerMessage: 800, timeoutMs: 1000, minTaskConfidence: 0.7, minReviewConfidence: 0.5, profile: { name: "", role: "", keywords: [], excludeKeywords: [], projects: [], tasks: [] } },
+      analysis: { mode: "main_agent", timeoutMs: 1000 },
+      botReply: { enabled: false, allowNoReply: true, escalateWhenUnsure: true, analyzeBeforeEscalate: false, minAnswerConfidence: 0.6, decisionMentionText: "需要你确认", maxQuestionChars: 160, perSenderPerMinute: 6, perSenderConcurrent: 1, cooldownSeconds: 0, ownerBypass: true, overloadReply: "稍后", maxMessagesPerSenderPerRun: 20 },
+      opencode: { baseUrl: "http://127.0.0.1:19876", passwordEnv: "P", sessionTitlePrefix: "atme", keepSessions: true, sessionListVisible: true },
+      subagents: { enabled: false, analyst: "atme-analyst", executor: "atme-executor", reviewer: "atme-reviewer", maxChildrenPerTask: 3, maxChildrenGlobal: 8, depth: 1, archiveAfterDays: 7, deleteAfterDays: 30 },
+      directChat: { enabled: true, onlyOwner: true },
+      context: { enabled: true, maxMessagesPerChat: 20, maxCharsPerMessage: 300, ttlDays: 7, maxChats: 100, includeInAnalysis: false, storeAnalysisSnippets: false, storeMentions: true, storeRelevantScan: true, storeOwnerDm: true, burstWindowSeconds: 15, burstWaitMs: 0, burstMaxMessages: 5, burstMaxChars: 4000, burstGrouping: false },
+      memory: { enabled: false, extract: false, maxEntries: 2000, ttlDays: 90, pinnedKinds: ["task", "decision", "deadline"], injectLimit: 8, injectMaxChars: 2000, includeInAnalysis: false, autoExtractFromMentions: false, autoExtractFromAnalysis: false },
+      reply: { defaultStyle: "concise", maxChars: 80, detailMaxChars: 300, detailTriggers: ["详细"], requireApprovalForMentionMe: true, acknowledgeLongTasks: false, ackDelayMs: 0, ackText: "收到" },
+      concurrency: { global: 8, mentionConcurrency: 4, scanConcurrency: 1, perChat: 1, maxQueue: 100, mentionTimeoutMs: 5000, scanTimeoutMs: 5000, analysisTimeoutMs: 5000, maxRetries: 0, retryDelayMs: 1 },
+      repos: [],
+      policy: { defaultDenyGroups: true, autoReplyOnMention: false, groupWriteBack: false, requireMergeApproval: true, allowExternalModel: false, autoAnalyzeTasks: false, maxConcurrentExecutions: 2, approvalTimeoutHours: 24, executionTimeoutMinutes: 60, maxExecutionRetries: 0 },
+      budget: { maxMessagesPerRun: 500, maxTokensPerRun: 50000, maxExecutionsPerDay: 10 },
+      project: { mode: "explicit", worktree: "/repo/demo", allowlist: [], recentSessions: 20, maxAgeDays: 30, cacheSeconds: 60, bindChat: false, includeRecentSessionTitles: 5 },
+    },
+  } as unknown as LoadedConfig;
+}
+
+class Adapter implements PlatformAdapter {
+  readonly platform = "feishu";
+  replies: Array<{ target: { chatId: string; messageId: string }; message: OutboundMessage }> = [];
+  sent: OutboundMessage[] = [];
+  recalled: string[] = [];
+  async start(): Promise<void> {}
+  async stop(): Promise<void> {}
+  capabilities(): CapabilitySet {
+    return { realtimeMentions: true, allGroupMessages: true, groupHistory: false, directMessage: true, reply: true, interactiveCard: true, buttons: true, threads: false, attachmentsInbound: true, identityVerify: true };
+  }
+  async healthCheck() { return { ok: true }; }
+  async listMessages() { return { messages: [] }; }
+  async send(_t: OutboundTarget, m: OutboundMessage) {
+    this.sent.push(m);
+    return { messageId: `sent_${this.sent.length}` };
+  }
+  async reply(target: { chatId: string; messageId: string }, m: OutboundMessage) {
+    this.replies.push({ target, message: m });
+    return { messageId: `reply_${this.replies.length}` };
+  }
+  renderNotification(view: NotificationView): OutboundMessage {
+    return renderNotificationCard(view);
+  }
+  renderReplyManagement(view: Parameters<typeof renderReplyManagementCard>[0]): OutboundMessage {
+    return renderReplyManagementCard(view);
+  }
+  async recallMessage(_chatId: string, messageId: string) {
+    this.recalled.push(messageId);
+  }
+  renderApproval() { return { kind: "text" as const, text: "approval" }; }
+  async verifyActor() { return true; }
+}
+
+class Bridge implements OpenCodeBridge {
+  getClient(): any {
+    return { project: { list: async () => ({ data: [] }) }, experimental: { session: { list: async () => ({ data: [] }) } } };
+  }
+  async createSession() { return "s"; }
+  async prompt() { return "ok"; }
+  async deleteSession() {}
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test("owner DM slash command replies as closeable card and does not store command or reply in memory", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-command-card-"));
+  try {
+    const adapter = new Adapter();
+    const runtime = new ProxyRuntime({ platform: adapter, bridge: new Bridge(), loaded: config(dir) });
+    await runtime.start();
+    await runtime.ingest({
+      platform: "feishu",
+      messageId: "cmd_1",
+      chat: { id: "p2p", kind: "direct" },
+      sender: { platform: "feishu", id: "owner" },
+      senderType: "user",
+      text: "/帮助",
+      mentions: [],
+      createdAt: Date.now(),
+      rawType: "text",
+    });
+    await sleep(80);
+    assert.equal(adapter.replies.length, 1);
+    const sent = adapter.replies[0]!;
+    assert.deepEqual(sent.target, { chatId: "p2p", messageId: "cmd_1" });
+    assert.equal(sent.message.kind, "card");
+    assert.match(JSON.stringify(sent.message), /可用命令/);
+    assert.match(JSON.stringify(sent.message), /card_dismiss/);
+    assert.equal(sent.message.uuid !== undefined, true);
+
+    const actionResult = await (runtime as any).onAction({
+      platform: "feishu",
+      actionId: "close_1",
+      taskId: "__notice__",
+      action: "card_dismiss",
+      chatId: "p2p",
+      messageId: "reply_1",
+      actor: { platform: "feishu", id: "owner" },
+    });
+    assert.equal(actionResult.ok, true);
+    assert.equal(actionResult.deleteMessage, true);
+
+    await runtime.stop();
+    const context = await readFile(join(dir, "groups", "私聊__p2p", "chat-context.json"), "utf8").catch(() => "");
+    assert.doesNotMatch(context, /\/帮助/);
+    assert.equal(context.includes("可用命令"), false);
+    await assert.rejects(() => readFile(join(dir, "groups", "私聊__p2p", "sent-replies.json"), "utf8"));
+    await assert.rejects(() => readFile(join(dir, "groups", "私聊__p2p", "replies"), "utf8"));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("/回复管理 command replies as card referencing the command message", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-command-replies-card-"));
+  try {
+    const adapter = new Adapter();
+    const runtime = new ProxyRuntime({ platform: adapter, bridge: new Bridge(), loaded: config(dir) });
+    await runtime.start();
+    await runtime.ingest({
+      platform: "feishu",
+      messageId: "cmd_2",
+      chat: { id: "p2p", kind: "direct" },
+      sender: { platform: "feishu", id: "owner" },
+      senderType: "user",
+      text: "/回复管理",
+      mentions: [],
+      createdAt: Date.now(),
+      rawType: "text",
+    });
+    await sleep(80);
+    assert.equal(adapter.sent.length, 0);
+    assert.equal(adapter.replies.length, 1);
+    const sent = adapter.replies[0]!;
+    assert.deepEqual(sent.target, { chatId: "p2p", messageId: "cmd_2" });
+    assert.equal(sent.message.kind, "card");
+    const json = JSON.stringify(sent.message);
+    assert.match(json, /待处理回复/);
+    assert.match(json, /card_dismiss/);
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

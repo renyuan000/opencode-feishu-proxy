@@ -140,7 +140,7 @@ export class OwnerCommandService {
             return this.options.queryMentions(command.arg);
         }
         if (command.command === "replies") {
-            const sent = await this.options.sendReplyManagementCard();
+            const sent = await this.options.sendReplyManagementCard(message);
             return sent ? "" : "回复卡片发送失败。";
         }
         const list = this.replyPendingList();

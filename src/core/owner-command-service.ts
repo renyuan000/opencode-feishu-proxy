@@ -26,7 +26,7 @@ export interface OwnerCommandServiceOptions {
     signal: AbortSignal,
   ): Promise<string>;
   approveReply(action: PlatformAction, pending: PendingCard): Promise<boolean>;
-  sendReplyManagementCard(): Promise<boolean>;
+  sendReplyManagementCard(message: IncomingMessage): Promise<boolean>;
   setGroupResponsibility(arg: string): Promise<string>;
   manageWorkspace(arg: string): Promise<string>;
   diagnoseProject(arg: string): Promise<string>;
@@ -180,7 +180,7 @@ export class OwnerCommandService {
       return this.options.queryMentions(command.arg);
     }
     if (command.command === "replies") {
-      const sent = await this.options.sendReplyManagementCard();
+      const sent = await this.options.sendReplyManagementCard(message);
       return sent ? "" : "回复卡片发送失败。";
     }
     const list = this.replyPendingList();

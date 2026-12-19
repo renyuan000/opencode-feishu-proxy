@@ -46,7 +46,10 @@ export declare class ApprovalService {
     private resolvedCardFor;
     private cancelPendingNow;
     private pendingApprovalCard;
-    sendReplyManagementCard(withNames?: boolean): Promise<boolean>;
+    sendReplyManagementCard(withNames?: boolean, replyTo?: {
+        chatId: string;
+        messageId: string;
+    }): Promise<boolean>;
     private groupLabel;
     private replyNoticeTtlMs;
     private replyNoticeTtlText;

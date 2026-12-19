@@ -442,7 +442,7 @@ export class ApprovalService {
         const rendered = this.options.platform.renderApproval(view);
         return rendered.kind === "card" ? rendered.card : undefined;
     }
-    async sendReplyManagementCard(withNames = true) {
+    async sendReplyManagementCard(withNames = true, replyTo) {
         const ownerId = this.options.ownerOpenId();
         if (!ownerId)
             return false;
@@ -451,7 +451,12 @@ export class ApprovalService {
         if (!message)
             return false;
         try {
-            await this.options.platform.send({ kind: "user", userId: ownerId }, message);
+            if (replyTo) {
+                await this.options.platform.reply(replyTo, message);
+            }
+            else {
+                await this.options.platform.send({ kind: "user", userId: ownerId }, message);
+            }
             return true;
         }
         catch (error) {

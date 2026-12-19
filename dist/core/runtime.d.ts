@@ -302,6 +302,7 @@ export declare class ProxyRuntime {
     private discoverWorkspaceDocs;
     private resolveProject;
     private onCardActionFailure;
+    private sendOwnerCommandReply;
     private createOwnerDmStreamingCard;
     private askOpenCode;
     private safeReply;
