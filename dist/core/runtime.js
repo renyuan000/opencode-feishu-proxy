@@ -32,7 +32,7 @@ import { parsePermissionReply, PermissionBridge } from "./permission-bridge.js";
 import { QuestionBridge } from "./question-bridge.js";
 import { OpenCodeStreamHub } from "./stream-hub.js";
 import { StreamingCard } from "./streaming-card.js";
-import { ONLINE_DOC_TOOL_INSTRUCTIONS, executeOnlineDocToolCall, extractFeishuDocUrls, formatOnlineDocToolResult, isExplicitDocWriteRequest, parseOnlineDocToolCall, } from "./online-doc-tool.js";
+import { ONLINE_DOC_TOOL_INSTRUCTIONS, executeOnlineDocToolCall, extractFeishuDocUrls, formatOnlineDocToolResult, isExplicitDocWriteRequest, isWorkSummaryRequest, parseOnlineDocToolCall, } from "./online-doc-tool.js";
 import { ScopedTaskLinks } from "./task-links.js";
 import { ScopedTaskEvents } from "./task-events.js";
 import { ReplyService } from "./reply-service.js";
@@ -7070,9 +7070,47 @@ export class ProxyRuntime {
         const recent = this.chatContext.recent(`${message.platform}:${message.chat.id}`, 30);
         return [...new Set(recent.flatMap((item) => extractFeishuDocUrls(item.text)))].slice(-3);
     }
+    async todayWorkLogContext(original) {
+        const now = Date.now();
+        const dayStart = new Date(now);
+        dayStart.setHours(0, 0, 0, 0);
+        const from = dayStart.getTime();
+        const lines = [];
+        const recent = this.chatContext.recent(`${original.platform}:${original.chat.id}`, 80);
+        const today = recent.filter((item) => item.at >= from);
+        if (today.length > 0) {
+            lines.push("今天 owner 私聊记录（可能的工作内容来源）：");
+            for (const item of today.slice(-30)) {
+                lines.push(`- ${formatLocalTime(item.at)} ${item.senderName ?? item.senderId}: ${truncateMiddle(item.text, 200)}`);
+            }
+        }
+        try {
+            const tasks = (await this.tasks.list())
+                .filter((task) => task.updatedAt >= from)
+                .sort((a, b) => b.updatedAt - a.updatedAt)
+                .slice(0, 15);
+            if (tasks.length > 0) {
+                lines.push("今天更新的任务：");
+                for (const task of tasks) {
+                    lines.push(`- ${task.state}｜${truncate(task.title, 80)}｜task=${task.id}`);
+                }
+            }
+        }
+        catch {
+            // tasks unavailable; ignore
+        }
+        if (lines.length === 0)
+            return undefined;
+        return [`[系统补充的今日上下文，用于生成工作日志；请据此填写，不确定的内容不要编造]`, ...lines].join("\n");
+    }
     async askOwnerDmWithDocTools(original, promptMessage, style, signal, stream, allowedUrls) {
         const allowWrite = isExplicitDocWriteRequest(original.text);
         const toolResults = [];
+        if (isWorkSummaryRequest(original.text)) {
+            const context = await this.todayWorkLogContext(original);
+            if (context)
+                toolResults.push(context);
+        }
         const streamNormalText = (text) => {
             if (!stream)
                 return;

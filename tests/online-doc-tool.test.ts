@@ -33,6 +33,8 @@ test("write tool requires explicit owner write wording and known document url", 
   )!;
   assert.equal(isExplicitDocWriteRequest("帮我看看这个表 " + URL), false);
   assert.equal(isExplicitDocWriteRequest("把 B2 改成 x " + URL), true);
+  assert.equal(isExplicitDocWriteRequest("添加今天的工作日志 " + URL), true);
+  assert.equal(isExplicitDocWriteRequest("记录今天的工作 " + URL), true);
   const denied = await executeOnlineDocToolCall(platform, call, {
     allowedUrls: [URL],
     allowWrite: false,

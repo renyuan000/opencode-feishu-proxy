@@ -59,7 +59,13 @@ export const ONLINE_DOC_TOOL_INSTRUCTIONS = [
 
 const DOC_URL_PATTERN = /https?:\/\/[^\s<>"'）)，。；]+/g;
 const WRITE_INTENT_PATTERN =
-  /(修改|更新|编辑|写入|写回|追加|新增|添加|插入|加一行|加一条|加个|填表|填充|改成|改为|改一下|删除|删掉|清空|写公式|设置公式|套用公式|用公式|设公式)/;
+  /(修改|更新|编辑|写入|写回|追加|新增|添加|插入|加一行|加一条|加个|填表|填充|改成|改为|改一下|删除|删掉|清空|写公式|设置公式|套用公式|用公式|设公式|记录|登记|记一条|写日志|写日报|写周报|写总结|日报|周报|工作日志|工作总结|打卡)/;
+const WORK_SUMMARY_PATTERN =
+  /(工作日志|工作日报|日报|周报|工作总结|日志|总结|汇报)/;
+
+export function isWorkSummaryRequest(text: string): boolean {
+  return WORK_SUMMARY_PATTERN.test(text);
+}
 
 export function extractFeishuDocUrls(text: string): string[] {
   const urls = (text.match(DOC_URL_PATTERN) ?? [])

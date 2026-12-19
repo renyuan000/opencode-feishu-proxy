@@ -29,6 +29,7 @@ export interface OnlineDocToolResult {
     error?: string;
 }
 export declare const ONLINE_DOC_TOOL_INSTRUCTIONS: string;
+export declare function isWorkSummaryRequest(text: string): boolean;
 export declare function extractFeishuDocUrls(text: string): string[];
 export declare function isExplicitDocWriteRequest(text: string): boolean;
 export declare function parseOnlineDocToolCall(raw: string): OnlineDocToolCall | undefined;
