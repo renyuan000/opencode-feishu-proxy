@@ -13,19 +13,26 @@ export const ONLINE_DOC_TOOL_INSTRUCTIONS = [
     "- 同一条私聊消息至多执行一次写入，请把多行合并为一次请求。写入后直接汇报结果。",
     "- write 用 values 覆盖 range 对应区域；append 用 values 追加原始二维数组；append_row 用 records 按表头追加；formula 在单个单元格写入公式（formula 以 = 开头）。",
     "- 只追加新行优先用 append/append_row，避免覆盖已有数据。write/formula 会修改已有行或列，系统会先给 owner 发确认卡片，owner 点击确认后才会真正写入；如果你调用后收到“owner 取消/未确认”，不要再次提交，直接告诉 owner 已取消。",
+    "- 更新已有工作日志时：先 read 当天对应的已有行，确认哪些列已经填好；只 write 真正需要变化的列/单元格（例如只改“完成情况”），不要用 write 覆盖整行；只有新增一天/新增一行才用 append/append_row 写整行。表里已有当天行时优先更新该行，找不到当天行再追加。",
     "- structure 未返回 lastDataRow 时表示未能确定最后数据行，不能用表格总行数或样例行推断。",
     "- 统计可以先 read 指定范围后在回答里计算，或按 owner 要求用 formula 写入公式。",
     "- 每次工具调用后系统会把执行结果作为下一条消息返回给你；请基于结果继续处理或直接回答。",
     "- 只能操作当前 owner 消息或最近私聊消息里出现的飞书文档链接。",
+    "- 调用时 url 必须填写“可用文档链接”里的完整 URL，不要只填文档标题。",
 ].join("\n");
 const DOC_URL_PATTERN = /https?:\/\/[^\s<>"'）)，。；]+/g;
 const WORK_SUMMARY_PATTERN = /(工作日志|工作日报|日报|周报|工作总结|日志|总结|汇报)/;
 export function isWorkSummaryRequest(text) {
     return WORK_SUMMARY_PATTERN.test(text);
 }
+export function normalizeFeishuDocUrl(value) {
+    const trimmed = value.trim().replace(/[),.;，。；]+$/, "");
+    const cut = trimmed.search(/[?#]/);
+    return cut >= 0 ? trimmed.slice(0, cut) : trimmed;
+}
 export function extractFeishuDocUrls(text) {
     const urls = (text.match(DOC_URL_PATTERN) ?? [])
-        .map((value) => value.replace(/[),.;，。；]+$/, ""))
+        .map((value) => normalizeFeishuDocUrl(value))
         .filter((url) => /\/(wiki|docx|docs|sheets)\//.test(url));
     return [...new Set(urls)];
 }
@@ -97,7 +104,7 @@ export function parseOnlineDocToolCall(raw) {
     if (!["inspect", "structure", "read", "write", "append", "append_row", "formula"].includes(String(action))) {
         return undefined;
     }
-    const url = typeof record.url === "string" ? record.url.trim() : "";
+    const url = typeof record.url === "string" ? normalizeFeishuDocUrl(record.url) : "";
     if (!url)
         return undefined;
     const call = {
@@ -263,8 +270,9 @@ export function isSheetWrite(call) {
     return ["write", "formula", "append", "append_row"].includes(call.action);
 }
 export async function executeOnlineDocToolCall(platform, call, input) {
-    const url = call.url;
-    if (!input.allowedUrls.includes(url)) {
+    const url = normalizeFeishuDocUrl(call.url);
+    const allowedUrls = input.allowedUrls.map((item) => normalizeFeishuDocUrl(item));
+    if (!allowedUrls.includes(url)) {
         return { ok: false, action: call.action, url, error: "只能操作当前消息里的飞书文档链接" };
     }
     if (isSheetWrite(call) && !input.allowWrite) {

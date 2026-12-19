@@ -307,6 +307,8 @@ export declare class ProxyRuntime {
     private onCardActionFailure;
     private sendOwnerCommandReply;
     private createOwnerDmStreamingCard;
+    private mergeOwnerDocLinks;
+    private persistOwnerDocLinks;
     private loadOwnerDocLinks;
     private rememberOwnerDocLinks;
     private ownerDmDocUrls;

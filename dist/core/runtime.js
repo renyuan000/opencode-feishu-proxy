@@ -32,7 +32,7 @@ import { parsePermissionReply, PermissionBridge } from "./permission-bridge.js";
 import { QuestionBridge } from "./question-bridge.js";
 import { OpenCodeStreamHub } from "./stream-hub.js";
 import { StreamingCard } from "./streaming-card.js";
-import { ONLINE_DOC_TOOL_INSTRUCTIONS, chooseSheet, describeOnlineDocWriteCall, executeOnlineDocToolCall, extractFeishuDocUrls, formatOnlineDocToolResult, isSheetWrite, isWorkSummaryRequest, parseOnlineDocToolCall, } from "./online-doc-tool.js";
+import { ONLINE_DOC_TOOL_INSTRUCTIONS, chooseSheet, describeOnlineDocWriteCall, executeOnlineDocToolCall, extractFeishuDocUrls, formatOnlineDocToolResult, isSheetWrite, isWorkSummaryRequest, normalizeFeishuDocUrl, parseOnlineDocToolCall, } from "./online-doc-tool.js";
 import { ScopedTaskLinks } from "./task-links.js";
 import { ScopedTaskEvents } from "./task-events.js";
 import { ReplyService } from "./reply-service.js";
@@ -4853,6 +4853,10 @@ export class ProxyRuntime {
                 await streamCard?.cancel();
                 throw error;
             }
+            if (docUrls.length === 0 && parseOnlineDocToolCall(reply)) {
+                reply =
+                    "我没有找到可用的在线表格链接。请先把飞书表格链接发我一次，再让我修改或追加。";
+            }
             const finalReply = await this.withPermissionGuidance(message, this.sanitize(reply));
             const finalized = streamCard
                 ? await streamCard.finalize(finalReply)
@@ -7101,11 +7105,48 @@ export class ProxyRuntime {
             },
         });
     }
+    mergeOwnerDocLinks(ownerId, incoming) {
+        const cutoff = Date.now() - 30 * 24 * 3600_000;
+        const existing = (this.ownerDocLinks.get(ownerId) ?? []).filter((item) => item.at >= cutoff);
+        const merged = [...existing];
+        let changed = false;
+        for (const item of incoming) {
+            const url = normalizeFeishuDocUrl(item.url);
+            if (!url || extractFeishuDocUrls(url).length === 0)
+                continue;
+            const index = merged.findIndex((entry) => entry.url === url);
+            if (index >= 0) {
+                if (item.at > merged[index].at) {
+                    merged.splice(index, 1);
+                    merged.push({ url, at: item.at });
+                    changed = true;
+                }
+                continue;
+            }
+            merged.push({ url, at: item.at });
+            changed = true;
+        }
+        merged.sort((a, b) => a.at - b.at);
+        const next = merged.slice(-5);
+        this.ownerDocLinks.set(ownerId, next);
+        return changed;
+    }
+    async persistOwnerDocLinks() {
+        await writeJsonAtomic(join(this.stateDir, "owner-doc-links.json"), {
+            version: 1,
+            owners: Object.fromEntries(this.ownerDocLinks),
+        }).catch((error) => {
+            this.logger.warn("failed to persist owner doc links", {
+                error: toErrorMessage(error),
+            });
+        });
+    }
     async loadOwnerDocLinks() {
         const data = await readJsonFile(join(this.stateDir, "owner-doc-links.json"), { version: 1, owners: {} }).catch(() => ({
             version: 1,
             owners: {},
         }));
+        this.ownerDocLinks.clear();
         const cutoff = Date.now() - 30 * 24 * 3600_000;
         for (const [ownerId, links] of Object.entries(data.owners ?? {})) {
             if (!Array.isArray(links))
@@ -7116,32 +7157,40 @@ export class ProxyRuntime {
                 typeof item.at === "number" &&
                 item.at >= cutoff &&
                 extractFeishuDocUrls(item.url).length > 0)
+                .map((item) => ({ url: normalizeFeishuDocUrl(item.url), at: item.at }))
                 .slice(-5);
             if (kept.length > 0)
                 this.ownerDocLinks.set(ownerId, kept);
         }
+        const ownerId = this.ownerAccess.openId();
+        if (!ownerId)
+            return;
+        let changed = false;
+        for (const info of this.groupState.all()) {
+            if (info.name !== "私聊")
+                continue;
+            const messages = this.chatContext.recent(`feishu:${info.chatId}`, 500);
+            const incoming = [];
+            for (const item of messages) {
+                if (item.senderId !== ownerId || item.at < cutoff)
+                    continue;
+                for (const url of extractFeishuDocUrls(item.text)) {
+                    incoming.push({ url, at: item.at });
+                }
+            }
+            if (this.mergeOwnerDocLinks(ownerId, incoming))
+                changed = true;
+        }
+        if (changed)
+            await this.persistOwnerDocLinks();
     }
     async rememberOwnerDocLinks(ownerId, urls) {
         if (!ownerId || urls.length === 0)
             return;
         const now = Date.now();
-        const existing = (this.ownerDocLinks.get(ownerId) ?? []).filter((item) => now - item.at < 30 * 24 * 3600_000);
-        const merged = [...existing];
-        for (const url of urls) {
-            const index = merged.findIndex((item) => item.url === url);
-            if (index >= 0)
-                merged.splice(index, 1);
-            merged.push({ url, at: now });
-        }
-        this.ownerDocLinks.set(ownerId, merged.slice(-5));
-        await writeJsonAtomic(join(this.stateDir, "owner-doc-links.json"), {
-            version: 1,
-            owners: Object.fromEntries(this.ownerDocLinks),
-        }).catch((error) => {
-            this.logger.warn("failed to persist owner doc links", {
-                error: toErrorMessage(error),
-            });
-        });
+        const changed = this.mergeOwnerDocLinks(ownerId, urls.map((url) => ({ url, at: now })));
+        if (changed)
+            await this.persistOwnerDocLinks();
     }
     async ownerDmDocUrls(message) {
         const direct = extractFeishuDocUrls(message.text);
@@ -7149,8 +7198,8 @@ export class ProxyRuntime {
             await this.rememberOwnerDocLinks(message.sender.id, direct);
             return direct;
         }
-        const recent = this.chatContext.recent(`${message.platform}:${message.chat.id}`, 200);
-        const cutoff = Date.now() - 24 * 3600_000;
+        const recent = this.chatContext.recent(`${message.platform}:${message.chat.id}`, 500);
+        const cutoff = Date.now() - 30 * 24 * 3600_000;
         const links = recent
             .filter((item) => item.senderId === message.sender.id && item.at >= cutoff)
             .flatMap((item) => extractFeishuDocUrls(item.text));
@@ -7193,7 +7242,13 @@ export class ProxyRuntime {
         return [`[系统补充的今日上下文，用于生成工作日志；请据此填写，不确定的内容不要编造]`, ...lines].join("\n");
     }
     async askOwnerDmWithDocTools(original, promptMessage, style, signal, stream, allowedUrls) {
+        const urls = [...new Set(allowedUrls.map(normalizeFeishuDocUrl))];
         const toolResults = [];
+        const toolInstructions = [
+            ONLINE_DOC_TOOL_INSTRUCTIONS,
+            "可用文档链接：",
+            ...urls.map((url) => `- ${url}`),
+        ].join("\n");
         // A DM job can be retried after a remote mutation, e.g. if summarization
         // fails. Reserve before sending: an ambiguous outcome must not be replayed.
         const chatId = original.chat.id;
@@ -7226,7 +7281,7 @@ export class ProxyRuntime {
             const raw = await this.enqueueDmStep(original, signal, (stepSignal) => this.askOpenCode(promptMessage, style, stepSignal, "answer", streamNormalText, {
                 toolInstructions: finalStep
                     ? "这是最后一次回复机会：不要再调用工具，请直接用中文总结已获得的结果并回答 owner。"
-                    : ONLINE_DOC_TOOL_INSTRUCTIONS,
+                    : toolInstructions,
                 ...(toolResults.length > 0 ? { toolResults } : {}),
                 skipLengthEnforce: true,
             }), receipt ? 0 : undefined).catch((error) => {
@@ -7241,7 +7296,7 @@ export class ProxyRuntime {
             if (finalStep)
                 return receipt ?? "已达到表格操作次数上限，未执行最后一次请求。";
             signal.throwIfAborted();
-            if (isSheetWrite(call) && allowedUrls.includes(call.url)) {
+            if (isSheetWrite(call) && urls.includes(normalizeFeishuDocUrl(call.url))) {
                 // Bind the preview and the eventual request to an ID, not a tab index
                 // that could change while the owner is reading the confirmation card.
                 const info = await this.enqueueDmStep(original, signal, () => this.options.platform.inspectOnlineDocument(call.url));
@@ -7254,8 +7309,8 @@ export class ProxyRuntime {
                 }
                 call.sheet = sheet.id;
                 const needsConfirmation = call.action === "write" || call.action === "formula" ||
-                    sheets.length !== 1 || allowedUrls.length !== 1 || isWorkSummaryRequest(original.text) ||
-                    !extractFeishuDocUrls(original.text).includes(call.url);
+                    sheets.length !== 1 || urls.length !== 1 || isWorkSummaryRequest(original.text) ||
+                    !extractFeishuDocUrls(original.text).includes(normalizeFeishuDocUrl(call.url));
                 const confirmation = needsConfirmation
                     ? await this.confirmOnlineDocWrite(original, call, signal, sheet.title)
                     : { confirmed: true };
@@ -7280,7 +7335,7 @@ export class ProxyRuntime {
             let reserveAttempted = false;
             let reserved = false;
             const result = await this.enqueueDmStep(original, signal, (stepSignal) => executeOnlineDocToolCall(this.options.platform, call, {
-                allowedUrls,
+                allowedUrls: urls,
                 allowWrite: original.chat.kind === "direct" && original.sender.id === this.ownerOpenId(),
                 beforeWrite: async () => {
                     stepSignal.throwIfAborted();

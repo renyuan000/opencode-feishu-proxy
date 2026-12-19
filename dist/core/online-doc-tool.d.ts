@@ -30,6 +30,7 @@ export interface OnlineDocToolResult {
 }
 export declare const ONLINE_DOC_TOOL_INSTRUCTIONS: string;
 export declare function isWorkSummaryRequest(text: string): boolean;
+export declare function normalizeFeishuDocUrl(value: string): string;
 export declare function extractFeishuDocUrls(text: string): string[];
 export declare function parseOnlineDocToolCall(raw: string): OnlineDocToolCall | undefined;
 export declare function chooseSheet(sheets: NonNullable<OnlineDocumentInfo["sheets"]>, ref: string | undefined): NonNullable<OnlineDocumentInfo["sheets"]>[number] | undefined;
