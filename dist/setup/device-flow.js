@@ -11,7 +11,7 @@ export const ATME_ADDONS = {
             "im:chat:readonly",
             "im:chat.members:bot_access",
             "sheets:spreadsheet",
-            "docx:document",
+            "docx:document:readonly",
             "wiki:wiki:readonly",
             "im:resource",
             "contact:user.base:readonly",
