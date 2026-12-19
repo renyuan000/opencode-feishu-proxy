@@ -564,3 +564,74 @@ test("createPullRequest skips repos that already have a PR url", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("createPullRequest skips gh precheck when every target already has a PR url", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-delivery-pr-all-done-"));
+  try {
+    const notifications: NotificationView[] = [];
+    const approvals: Array<Record<string, unknown>> = [];
+    let precheckCalled = false;
+    const { service, saved } = makeService({
+      stateDir: dir,
+      notifications,
+      audits: [],
+      approvals,
+      executor: {
+        ensurePullRequestTool: async () => {
+          precheckCalled = true;
+          throw new Error("gh not logged in");
+        },
+        commitAll: async () => {
+          throw new Error("should not commit when all PRs exist");
+        },
+        createPullRequest: async () => {
+          throw new Error("should not create PR when all PRs exist");
+        },
+      },
+    });
+    const task = taskFor("t1", "awaiting_merge");
+    saved.set(task.id, task);
+    const execution: ExecutionRecord = {
+      taskId: "t1",
+      approvalPlanHash: "h",
+      repoId: "repo_a",
+      worktree: "/tmp/wt/a",
+      branch: "atme/t1",
+      baseCommit: "abc",
+      status: "succeeded",
+      commands: [],
+      deliveries: [
+        deliveryTarget({
+          repoId: "repo_a",
+          worktree: "/tmp/wt/a",
+          pushAt: Date.now(),
+          prUrl: "https://example/pr/1",
+          prAt: Date.now(),
+        }),
+        deliveryTarget({
+          repoId: "repo_b",
+          worktree: "/tmp/wt/b",
+          pushAt: Date.now(),
+          prUrl: "https://example/pr/2",
+          prAt: Date.now(),
+        }),
+      ],
+      startedAt: Date.now(),
+    };
+    await mkdir(join(dir, "executions"), { recursive: true });
+    await writeFile(join(dir, "executions", "t1.json"), JSON.stringify(execution));
+    const result = await service.createPullRequest(task, { platform: "feishu", id: "owner" });
+    assert.equal(result.ok, true);
+    assert.equal(precheckCalled, false);
+    assert.equal(saved.get("t1")?.state, "done");
+    assert.match(result.text, /repo_a.*已处理，跳过/);
+    assert.match(result.text, /repo_b.*已处理，跳过/);
+    const stored = JSON.parse(
+      await readFile(join(dir, "executions", "t1.json"), "utf8"),
+    ) as ExecutionRecord;
+    assert.equal(stored.prUrl, "https://example/pr/1");
+    assert.equal(approvals.filter((item) => item.kind === "push").length, 1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

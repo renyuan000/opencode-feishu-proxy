@@ -94,3 +94,24 @@ test("stream hub deduplicates text emitted by both message.part and session.next
   assert.ok(received.every((text) => !text.includes("你好你好")));
   hub.stop();
 });
+
+test("stream hub keeps distinct parts within the same message when one contains the other", () => {
+  const bridge = {
+    getClient: () => ({
+      event: { subscribe: async () => ({ stream: (async function* () {})() }) },
+    }),
+  } as unknown as OpenCodeBridge;
+  const hub = new OpenCodeStreamHub({ bridge, logger });
+  const received: string[] = [];
+  hub.subscribe("ses_parts", (text) => received.push(text));
+  hub.handleEvent({
+    type: "message.part.delta",
+    properties: { sessionID: "ses_parts", messageID: "m1", partID: "p1", field: "text", delta: "OK" },
+  });
+  hub.handleEvent({
+    type: "message.part.delta",
+    properties: { sessionID: "ses_parts", messageID: "m1", partID: "p2", field: "text", delta: "OK，继续" },
+  });
+  assert.equal(received.at(-1), "OK\nOK，继续");
+  hub.stop();
+});

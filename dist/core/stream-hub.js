@@ -166,19 +166,31 @@ export class OpenCodeStreamHub {
     }
     combinedText(state) {
         const entries = [...state.parts.entries()]
-            .map(([key, part]) => ({ key, text: part.text.trim(), messageId: part.messageId }))
+            .map(([key, part]) => ({
+            key,
+            text: part.text.trim(),
+            messageId: part.messageId,
+            source: key.startsWith("text:") ? "text" : "part",
+        }))
             .filter((entry) => Boolean(entry.text));
-        const kept = entries.filter((entry, index) => {
+        const kept = entries.filter((entry) => {
             if (!entry.messageId)
                 return true;
-            return !entries.some((other, otherIndex) => {
-                if (otherIndex === index)
+            return !entries.some((other) => {
+                if (other.key === entry.key)
                     return false;
-                if (other.messageId !== entry.messageId || other.key === entry.key)
+                if (other.source === entry.source)
                     return false;
-                if (other.text === entry.text)
-                    return otherIndex < index;
-                return other.text.includes(entry.text);
+                if (other.messageId && other.messageId !== entry.messageId)
+                    return false;
+                if (other.text === entry.text) {
+                    return entry.source === "text" || other.source === "part";
+                }
+                if (!other.text.includes(entry.text))
+                    return false;
+                if (other.text.length > entry.text.length)
+                    return true;
+                return false;
             });
         });
         return kept.map((entry) => entry.text).join("\n").trim();

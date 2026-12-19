@@ -451,7 +451,10 @@ export class ExecutionService {
     const lines: string[] = [];
     const urls: string[] = [];
     try {
-      if (this.options.executor.ensurePullRequestTool) {
+      if (
+        this.options.executor.ensurePullRequestTool &&
+        applicable.some((target) => !target.prUrl)
+      ) {
         await this.options.executor.ensurePullRequestTool();
       }
       for (const target of applicable) {
