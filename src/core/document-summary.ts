@@ -60,7 +60,6 @@ async function mapBatches(
   batches: string[],
 ): Promise<string[]> {
   const maxChars = input.maxChars ?? DEFAULT_SUMMARY_MAX_CHARS;
-  const sessionKey = `doc-summary:${input.chatId}`;
   const results: Array<string | undefined> = new Array(batches.length).fill(undefined);
   let cursor = 0;
   const worker = async (): Promise<void> => {
@@ -68,6 +67,7 @@ async function mapBatches(
       const index = cursor;
       cursor += 1;
       const batch = batches[index]!;
+      const sessionKey = `doc-summary:${input.chatId}:${index + 1}`;
       try {
         const completion = await input.llm.complete(
           [
@@ -152,7 +152,7 @@ export async function summarizeDocument(
           },
         ],
         undefined,
-        { sessionKey: `doc-summary:${input.chatId}`, chatId: input.chatId },
+        { sessionKey: `doc-summary:${input.chatId}:reduce`, chatId: input.chatId },
       );
       summary = completion.text.trim() || partials.join("\n").trim();
     } catch (error) {

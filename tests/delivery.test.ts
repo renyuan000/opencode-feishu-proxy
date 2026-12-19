@@ -388,12 +388,13 @@ test("createPullRequest commits, pushes and records PR url", async () => {
   try {
     const notifications: NotificationView[] = [];
     const audits: Array<Record<string, unknown>> = [];
+    const approvals: Array<Record<string, unknown>> = [];
     const calls: string[] = [];
     const { service, saved } = makeService({
       stateDir: dir,
       notifications,
       audits,
-      approvals: [],
+      approvals,
       executor: {
         commitAll: async () => {
           calls.push("commit");
@@ -433,6 +434,7 @@ test("createPullRequest commits, pushes and records PR url", async () => {
     assert.equal(audits.at(-1)?.action, "delivery_pr_created");
     const stored = JSON.parse(await readFile(join(dir, "executions", "t1.json"), "utf8")) as ExecutionRecord;
     assert.equal(stored.prUrl, "https://example/pr/1");
+    assert.equal(approvals.at(-1)?.kind, "push");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

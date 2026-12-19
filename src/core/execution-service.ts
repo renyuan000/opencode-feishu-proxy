@@ -427,6 +427,7 @@ export class ExecutionService {
     if (!this.options.executor.createPullRequest) {
       return { ok: false, text: "当前执行器不支持创建 PR" };
     }
+    const skipped = deliveries.filter((target) => !applicable.includes(target));
     const lines: string[] = [];
     const urls: string[] = [];
     try {
@@ -475,6 +476,9 @@ export class ExecutionService {
       });
       return { ok: false, text: `创建 PR 失败：${message}` };
     }
+    if (skipped.length > 0) {
+      lines.push(`未开启权限已跳过：${skipped.map((target) => target.repoId).join("、")}`);
+    }
     task.state = "done";
     task.updatedAt = Date.now();
     await this.options.tasks.save(task);
@@ -492,6 +496,19 @@ export class ExecutionService {
       taskId: task.id,
       details: { urls, branches: applicable.map((target) => target.branch) },
     });
+    const analysis = await this.options.latestAnalysis(task.id);
+    if (analysis) {
+      await this.options.approvals.append({
+        taskId: task.id,
+        analysisVersion: analysis.version,
+        planHash: analysis.planHash,
+        kind: "push",
+        decision: "approved",
+        approvedBy: actor,
+        decidedAt: Date.now(),
+        createdAt: Date.now(),
+      });
+    }
     await this.notifyTaskAction({
       title: "PR 已创建",
       task,

@@ -149,6 +149,7 @@ import {
   formatLocalTime,
   readJsonFile,
   sha256,
+  stableUuid,
   toErrorMessage,
   redactPreview,
   truncate,
@@ -7690,7 +7691,7 @@ export class ProxyRuntime {
           await this.sendLimiter.take();
           const sent = await this.options.platform.reply(
             { chatId: message.chat.id, messageId: message.messageId },
-            rendered,
+            { ...rendered, uuid: stableUuid("dm-stream-card", message.chat.id, message.messageId) },
           );
           return { ok: true, messageId: sent.messageId };
         },

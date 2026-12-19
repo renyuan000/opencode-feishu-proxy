@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -149,6 +149,13 @@ test("owner direct reply streams into one card and finalizes without duplicate t
     assert.match(JSON.stringify(last.view), /最终完整回答/);
     assert.deepEqual(adapter.recalled, []);
     await runtime.stop();
+    const sentReplies = JSON.parse(
+      await readFile(join(dir, "groups", "私聊__p2p", "sent-replies.json"), "utf8"),
+    ) as { replies: Array<{ chatId: string; senderLabel: string; text: string; sentMessageId: string }> };
+    assert.equal(sentReplies.replies[0]?.chatId, "p2p");
+    assert.equal(sentReplies.replies[0]?.senderLabel, "owner");
+    assert.equal(sentReplies.replies[0]?.text, "最终完整回答");
+    assert.equal(sentReplies.replies[0]?.sentMessageId, "card_1");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

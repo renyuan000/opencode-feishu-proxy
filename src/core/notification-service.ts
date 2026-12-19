@@ -262,19 +262,22 @@ export class NotificationService {
     sentMessageId: string,
     replyToMessageId?: string,
   ): Promise<void> {
+    const replyTo = replyToMessageId ?? message.messageId;
     this.options.archiveOutbound?.(message, {
       text,
       sentMessageId,
-      replyToMessageId: replyToMessageId ?? message.messageId,
+      replyToMessageId: replyTo,
       sourceMessageId: message.messageId,
     });
-    const openId = this.options.ownerOpenId();
-    if (!openId) return;
+    const key = `reply:${message.platform}:${message.messageId}:${sha256(text).slice(0, 12)}`;
+    this.options.outbound.add(key, message.chat.id);
+    await this.options.outbound.flush().catch(() => undefined);
     try {
       await this.options.sentReplies.add({
         platform: message.platform,
-        chatId: `user:${openId}`,
-        senderLabel: "机器人",
+        chatId: message.chat.id,
+        ...(message.chat.name ? { chatName: message.chat.name } : {}),
+        senderLabel: message.sender.displayName ?? message.sender.id,
         sourceMessageId: message.messageId,
         sentMessageId,
         text,
@@ -286,6 +289,16 @@ export class NotificationService {
         error: toErrorMessage(error),
       });
     }
+    await this.options.evidence.append({
+      ts: Date.now(),
+      platform: message.platform,
+      chatId: message.chat.id,
+      ...(message.chat.name ? { chatName: message.chat.name } : {}),
+      messageId: message.messageId,
+      direction: "outbound",
+      origin: "reply",
+      text,
+    });
   }
 
   async safeReply(

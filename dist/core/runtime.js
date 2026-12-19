@@ -73,7 +73,7 @@ import { ScopedRollingContext } from "./rolling-context.js";
 import { ProjectInstructionIndex } from "./project-instruction-index.js";
 import { ScopedMessageArchives } from "./message-archive.js";
 import { OwnerAccessService } from "./owner-access-service.js";
-import { formatLocalTime, readJsonFile, sha256, toErrorMessage, redactPreview, truncate, truncateMiddle, writeJsonAtomic, } from "./util.js";
+import { formatLocalTime, readJsonFile, sha256, stableUuid, toErrorMessage, redactPreview, truncate, truncateMiddle, writeJsonAtomic, } from "./util.js";
 const ASSISTANT_LABEL = "（助手代答）";
 const READ_ONLY_PERMISSION = [
     { permission: "edit", pattern: "*", action: "deny" },
@@ -6954,7 +6954,7 @@ export class ProxyRuntime {
                 send: async (view) => {
                     const rendered = this.options.platform.renderNotification(view);
                     await this.sendLimiter.take();
-                    const sent = await this.options.platform.reply({ chatId: message.chat.id, messageId: message.messageId }, rendered);
+                    const sent = await this.options.platform.reply({ chatId: message.chat.id, messageId: message.messageId }, { ...rendered, uuid: stableUuid("dm-stream-card", message.chat.id, message.messageId) });
                     return { ok: true, messageId: sent.messageId };
                 },
                 update: async (messageId, view) => {

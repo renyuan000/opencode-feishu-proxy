@@ -117,3 +117,48 @@ test("reduce failure falls back to joined partial summaries", async () => {
   assert.match(summary ?? "", /分片要点/);
   assert.equal((summary ?? "").match(/分片要点/g)?.length, 2);
 });
+
+test("map-reduce uses distinct persistent session keys per batch", async () => {
+  const keys: Array<string | undefined> = [];
+  const llm: LlmClient = {
+    async complete(messages, _signal, options) {
+      keys.push(options?.sessionKey);
+      const system = messages.find((message) => message.role === "system")?.content ?? "";
+      return {
+        text: system.includes("合并成") ? "总摘要" : "分片摘要",
+        model: "test-model",
+        usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+      };
+    },
+  };
+  const chunks = Array.from({ length: 4 }, (_, index) => ({
+    id: `c${index + 1}`,
+    index,
+    start: index * 100,
+    end: index * 100 + 100,
+    headingPath: [],
+    text: "内容".repeat(100),
+  }));
+  const summary = await summarizeDocument({
+    chatId: "chat",
+    llm,
+    bundle: {
+      messageId: "m1",
+      path: "/tmp/m1.txt",
+      chars: 400,
+      chunkCount: 4,
+      quality: { score: 1, chars: 400, headings: 0, replacementChars: 0, controlChars: 0, flags: [] },
+      outline: [],
+      text: chunks.map((chunk) => chunk.text).join("\n"),
+      chunks,
+    },
+    batchChars: 100,
+    maxBatches: 4,
+  });
+  assert.equal(summary, "总摘要");
+  const unique = new Set(keys);
+  assert.equal(unique.size, keys.length);
+  assert.ok(keys.includes("doc-summary:chat:reduce"));
+  assert.ok(keys.includes("doc-summary:chat:1"));
+  assert.ok(keys.includes("doc-summary:chat:2"));
+});

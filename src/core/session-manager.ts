@@ -335,6 +335,7 @@ export class SessionManager {
           }
           if (permissionOk) {
             this.options.sessions.touch(existing.sessionId);
+            await this.options.sessions.flush();
             return existing.sessionId;
           }
           replaced = existing;
@@ -410,6 +411,7 @@ export class SessionManager {
           }
           if (permissionOk) {
             this.options.sessions.touch(existing.sessionId);
+            await this.options.sessions.flush();
             return existing.sessionId;
           }
           replaced = existing;
@@ -550,6 +552,7 @@ export class SessionManager {
             });
           }
           this.options.sessions.touch(existing.sessionId);
+          await this.options.sessions.flush();
           await input.onSession?.(existing.sessionId);
           return existing.sessionId;
         }

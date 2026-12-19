@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -369,6 +369,72 @@ test("legacy one-off filter sessions are archived or deleted while active ones a
     await manager.sweepSessions();
     assert.deepEqual(deleted, ["ses_old_delete"]);
     assert.deepEqual(archived, ["ses_old_archive"]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("worker session reuse persists refreshed activity timestamp", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-sessions-touch-flush-"));
+  try {
+    const file = join(dir, "sessions.json");
+    const store = new SessionStore(file, logger);
+    await store.load();
+    let created = 0;
+    const bridge = {
+      createSession: async () => {
+        created += 1;
+        return `ses_${created}`;
+      },
+      getSession: async (sessionId: string) => ({
+        id: sessionId,
+        title: "",
+        directory: "/repo",
+      }),
+      sessionStatus: async () => "idle",
+    } as unknown as OpenCodeBridge;
+    const manager = new SessionManager({
+      bridge,
+      sessions: store,
+      config: {
+        subagents: {
+          enabled: true,
+          analyst: "a",
+          executor: "e",
+          reviewer: "r",
+          maxChildrenPerTask: 3,
+          maxChildrenGlobal: 8,
+          archiveAfterDays: 7,
+          deleteAfterDays: 30,
+        },
+        opencode: { sessionTitlePrefix: "atme" },
+      } as never,
+      logger,
+      readOnlyPermission: [],
+    });
+    const input = {
+      platform: "feishu",
+      chatId: "chat",
+      directory: "/repo",
+      title: "reply",
+      role: "reply" as const,
+    };
+    const first = await manager.createWorkerSession(input);
+    const old = Date.now() - 20 * 86400_000;
+    const map = (store as unknown as { sessions: Map<string, { updatedAt: number }> }).sessions;
+    for (const record of map.values()) record.updatedAt = old;
+    await store.flush();
+    const second = await manager.createWorkerSession(input);
+    assert.equal(second, first);
+    assert.equal(created, 2);
+    const persisted = JSON.parse(await readFile(file, "utf8")) as {
+      sessions: Record<string, { sessionId: string; updatedAt: number }>;
+    };
+    const refreshed = Object.values(persisted.sessions).filter(
+      (record) => record.sessionId === first,
+    );
+    assert.ok(refreshed.length > 0);
+    assert.ok(refreshed.every((record) => record.updatedAt > old));
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

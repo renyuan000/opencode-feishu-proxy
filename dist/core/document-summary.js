@@ -31,7 +31,6 @@ export function groupDocumentChunks(chunks, batchChars = DEFAULT_BATCH_CHARS, ma
 }
 async function mapBatches(input, batches) {
     const maxChars = input.maxChars ?? DEFAULT_SUMMARY_MAX_CHARS;
-    const sessionKey = `doc-summary:${input.chatId}`;
     const results = new Array(batches.length).fill(undefined);
     let cursor = 0;
     const worker = async () => {
@@ -39,6 +38,7 @@ async function mapBatches(input, batches) {
             const index = cursor;
             cursor += 1;
             const batch = batches[index];
+            const sessionKey = `doc-summary:${input.chatId}:${index + 1}`;
             try {
                 const completion = await input.llm.complete([
                     {
@@ -110,7 +110,7 @@ export async function summarizeDocument(input) {
                     role: "user",
                     content: truncate(partials.join("\n\n---\n\n"), 12_000),
                 },
-            ], undefined, { sessionKey: `doc-summary:${input.chatId}`, chatId: input.chatId });
+            ], undefined, { sessionKey: `doc-summary:${input.chatId}:reduce`, chatId: input.chatId });
             summary = completion.text.trim() || partials.join("\n").trim();
         }
         catch (error) {
