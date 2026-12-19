@@ -414,6 +414,8 @@ const CardsSchema = z
       .array(z.enum(["candidate", "attention", "filter", "mention", "reminder"]))
       .default(["candidate", "attention", "filter", "reminder"]),
     noticeTtlMs: z.number().int().min(10).max(60_000).optional(),
+    streaming: z.boolean().optional(),
+    streamIntervalMs: z.number().int().min(1_000).max(60_000).optional(),
   })
   .default({});
 

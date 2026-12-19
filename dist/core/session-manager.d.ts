@@ -27,6 +27,7 @@ export interface WorkerInput {
     taskId?: string;
     contextKey?: string;
     onSession?: (sessionId: string) => void | Promise<void>;
+    onTextDelta?: (text: string) => void;
 }
 export interface WorkerPromptContext {
     hydrate: boolean;
@@ -72,6 +73,7 @@ export interface SessionManagerOptions {
         sessionId: string;
     }): void | Promise<void>;
     beforeCompact?(sessionId: string, directory: string): Promise<void>;
+    subscribeSessionText?(sessionId: string, listener: (text: string) => void): () => void;
     canSpendTokens?(): boolean;
     onTokenUsage?(input: {
         role: string;

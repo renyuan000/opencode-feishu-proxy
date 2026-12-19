@@ -1304,12 +1304,18 @@ export declare const AppConfigSchema: z.ZodObject<{
     cards: z.ZodOptional<z.ZodDefault<z.ZodObject<{
         deleteAfterAction: z.ZodDefault<z.ZodArray<z.ZodEnum<["candidate", "attention", "filter", "mention", "reminder"]>, "many">>;
         noticeTtlMs: z.ZodOptional<z.ZodNumber>;
+        streaming: z.ZodOptional<z.ZodBoolean>;
+        streamIntervalMs: z.ZodOptional<z.ZodNumber>;
     }, "strip", z.ZodTypeAny, {
         deleteAfterAction: ("filter" | "candidate" | "attention" | "mention" | "reminder")[];
         noticeTtlMs?: number | undefined;
+        streaming?: boolean | undefined;
+        streamIntervalMs?: number | undefined;
     }, {
         deleteAfterAction?: ("filter" | "candidate" | "attention" | "mention" | "reminder")[] | undefined;
         noticeTtlMs?: number | undefined;
+        streaming?: boolean | undefined;
+        streamIntervalMs?: number | undefined;
     }>>>;
     ocr: z.ZodOptional<z.ZodDefault<z.ZodObject<{
         provider: z.ZodDefault<z.ZodEnum<["auto", "tesseract", "rapidocr"]>>;
@@ -1819,6 +1825,8 @@ export declare const AppConfigSchema: z.ZodObject<{
     cards?: {
         deleteAfterAction: ("filter" | "candidate" | "attention" | "mention" | "reminder")[];
         noticeTtlMs?: number | undefined;
+        streaming?: boolean | undefined;
+        streamIntervalMs?: number | undefined;
     } | undefined;
     ocr?: {
         timeoutMs: number;
@@ -2142,6 +2150,8 @@ export declare const AppConfigSchema: z.ZodObject<{
     cards?: {
         deleteAfterAction?: ("filter" | "candidate" | "attention" | "mention" | "reminder")[] | undefined;
         noticeTtlMs?: number | undefined;
+        streaming?: boolean | undefined;
+        streamIntervalMs?: number | undefined;
     } | undefined;
     ocr?: {
         timeoutMs?: number | undefined;

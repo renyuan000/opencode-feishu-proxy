@@ -139,6 +139,7 @@ export declare class ReplyService {
     }>;
     draft(message: IncomingMessage, style: ReplyStyle, signal: AbortSignal, depth?: ReplyDepth, unified?: boolean, options?: {
         shallow?: boolean;
+        stream?: (text: string) => void;
     }): Promise<string>;
     loadTaskMedia(task: TaskRecord): Promise<{
         attachments: PromptAttachment[];

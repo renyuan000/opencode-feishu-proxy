@@ -185,7 +185,9 @@
     "ackReaction": "OK"
   },
   "cards": {
-    "deleteAfterAction": ["candidate", "attention", "filter", "reminder"]
+    "deleteAfterAction": ["candidate", "attention", "filter", "reminder"],
+    "streaming": true,
+    "streamIntervalMs": 5000
   },
   "ocr": {
     "provider": "auto",

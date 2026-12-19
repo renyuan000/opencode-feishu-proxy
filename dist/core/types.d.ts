@@ -322,6 +322,7 @@ export interface NotificationSection {
     title: string;
     meta?: string;
     quote?: string;
+    body?: string;
     detail?: string;
     link?: {
         label: string;

@@ -73,6 +73,8 @@ import { OwnerCommandService } from "./owner-command-service.js";
 import { TaskAdminService } from "./task-admin.js";
 import { parsePermissionReply, PermissionBridge } from "./permission-bridge.js";
 import { QuestionBridge } from "./question-bridge.js";
+import { OpenCodeStreamHub } from "./stream-hub.js";
+import { StreamingCard } from "./streaming-card.js";
 import { ScopedTaskLinks } from "./task-links.js";
 import { ScopedTaskEvents } from "./task-events.js";
 import { ReplyService } from "./reply-service.js";
@@ -391,6 +393,7 @@ export class ProxyRuntime {
   private readonly ownerCommandService: OwnerCommandService;
   private readonly permissionBridge: PermissionBridge;
   private readonly questionBridge: QuestionBridge;
+  private readonly streamHub: OpenCodeStreamHub;
   private readonly taskAdmin: TaskAdminService;
   private readonly replyService: ReplyService;
   private readonly taskService: TaskService;
@@ -531,12 +534,17 @@ export class ProxyRuntime {
       (chatId) => this.taskLinks.database(chatId),
     );
     this.dmContext = new ScopedDmContext(this.groupState, this.logger.child("dm-context"));
+    this.streamHub = new OpenCodeStreamHub({
+      bridge: this.options.bridge,
+      logger: this.logger.child("stream-hub"),
+    });
     this.sessionManager = new SessionManager({
       bridge: this.options.bridge,
       sessions: this.sessions as unknown as SessionStore,
       config: this.config,
       logger: this.logger.child("sessions"),
       readOnlyPermission: this.readOnlyPermission,
+      subscribeSessionText: (sessionId, listener) => this.streamHub.subscribe(sessionId, listener),
       linkTaskSession: ({ chatId, taskId, role, sessionId }) =>
         this.taskLinks.linkSession(chatId, sessionId, taskId, role),
       replaceTaskSession: ({ chatId, oldSessionId, newSessionId }) =>
@@ -3076,6 +3084,7 @@ export class ProxyRuntime {
     this.heartbeatTimer = heartbeatTimer;
     void this.permissionBridge.start();
     void this.questionBridge.start();
+    this.streamHub.start();
     void this.sweepOpenCodeWatchdog();
     this.watchdogTimer = setInterval(() => {
       void this.sweepOpenCodeWatchdog();
@@ -3347,6 +3356,7 @@ export class ProxyRuntime {
     });
     this.permissionBridge.stop();
     this.questionBridge.stop();
+    this.streamHub.stop();
     if (this.watchdogTimer) clearInterval(this.watchdogTimer);
     this.watchdogTimer = undefined;
     if (this.sweepTimer) clearInterval(this.sweepTimer);
@@ -5377,9 +5387,29 @@ export class ProxyRuntime {
         try {
           if (controller.signal.aborted || this.dedup.has(dedupKey, message.chat.id)) return;
           const style = detectReplyStyle(promptMessage, this.replyOptions);
-          const reply = await this.askOpenCode(promptMessage, style, controller.signal);
+          const streamCard = this.createOwnerDmStreamingCard(message);
+          let reply: string;
+          try {
+            reply = await this.askOpenCode(
+              promptMessage,
+              style,
+              controller.signal,
+              "answer",
+              streamCard ? (text) => streamCard.push(text) : undefined,
+            );
+          } catch (error) {
+            await streamCard?.cancel();
+            throw error;
+          }
           const finalReply = await this.withPermissionGuidance(message, this.sanitize(reply));
-          const ok = await this.safeReply(message, finalReply);
+          const streamResult = streamCard ? await streamCard.finish(finalReply) : "none";
+          let ok: boolean;
+          if (streamResult === "card" && streamCard?.messageId) {
+            await this.notificationService.recordReplyCard(message, finalReply, streamCard.messageId);
+            ok = true;
+          } else {
+            ok = await this.safeReply(message, finalReply);
+          }
           if (ok) {
             await this.markProcessed(message);
             void this.dmSummaryService.refresh(message.platform, message.chat.id).catch((error) => {
@@ -7633,13 +7663,62 @@ export class ProxyRuntime {
     return resolution;
   }
 
+  private createOwnerDmStreamingCard(message: IncomingMessage): StreamingCard | undefined {
+    if (this.config.cards?.streaming === false) return undefined;
+    if (!this.options.platform.renderNotification || !this.options.platform.updateMessage) {
+      return undefined;
+    }
+    const intervalMs = this.config.cards?.streamIntervalMs ?? 5_000;
+    return new StreamingCard({
+      logger: this.logger.child("stream-card"),
+      intervalMs,
+      viewFor: (text, state) => ({
+        title: state === "streaming" ? "正在生成回复" : "回复",
+        headerMeta: { right: state === "streaming" ? "生成中" : "完成" },
+        sections: [
+          {
+            title: state === "streaming" ? "生成中" : "回答",
+            ...(state === "streaming" ? { meta: "完成后自动更新" } : {}),
+            body: text,
+          },
+        ],
+        footer: `来源：${truncate(message.text.replace(/\s+/g, " "), 80)}`,
+      }),
+      transport: {
+        send: async (view) => {
+          const rendered = this.options.platform.renderNotification!(view);
+          await this.sendLimiter.take();
+          const sent = await this.options.platform.reply(
+            { chatId: message.chat.id, messageId: message.messageId },
+            rendered,
+          );
+          return { ok: true, messageId: sent.messageId };
+        },
+        update: async (messageId, view) => {
+          const rendered = this.options.platform.renderNotification!(view);
+          await this.options.platform.updateMessage!(messageId, rendered);
+        },
+        ...(this.options.platform.recallMessage
+          ? {
+              recall: async (messageId: string) => {
+                await this.options.platform.recallMessage!(message.chat.id, messageId);
+              },
+            }
+          : {}),
+      },
+    });
+  }
+
   private askOpenCode(
     message: IncomingMessage,
     style: ReplyStyle,
     signal: AbortSignal,
     depth: ReplyDepth = "answer",
+    stream?: (text: string) => void,
   ): Promise<string> {
-    return this.replyService.draft(message, style, signal, depth);
+    return this.replyService.draft(message, style, signal, depth, false, {
+      ...(stream ? { stream } : {}),
+    });
   }
 
   private safeReply(

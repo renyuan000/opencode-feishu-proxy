@@ -125,7 +125,7 @@ export class ReplyContextService {
     signal: AbortSignal,
     images: PromptAttachment[],
     ocrText?: string,
-    options: { shallow?: boolean } = {},
+    options: { shallow?: boolean; onTextDelta?: (text: string) => void } = {},
   ): Promise<string> {
     const shallow = Boolean(options.shallow);
     if (shallow) {
@@ -176,6 +176,7 @@ export class ReplyContextService {
           ...(this.options.config.opencode.agent
             ? { agent: this.options.config.opencode.agent }
             : {}),
+          ...(options.onTextDelta ? { onTextDelta: options.onTextDelta } : {}),
         },
         text,
         signal,

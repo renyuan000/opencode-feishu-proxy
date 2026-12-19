@@ -29,6 +29,7 @@ export interface WorkerInput {
   taskId?: string;
   contextKey?: string;
   onSession?: (sessionId: string) => void | Promise<void>;
+  onTextDelta?: (text: string) => void;
 }
 
 export interface WorkerPromptContext {
@@ -75,6 +76,7 @@ export interface SessionManagerOptions {
     sessionId: string;
   }): void | Promise<void>;
   beforeCompact?(sessionId: string, directory: string): Promise<void>;
+  subscribeSessionText?(sessionId: string, listener: (text: string) => void): () => void;
   canSpendTokens?(): boolean;
   onTokenUsage?(input: {
     role: string;
@@ -723,6 +725,10 @@ export class SessionManager {
         const text = typeof promptText === "function"
           ? await promptText({ hydrate: true, sessionId })
           : promptText;
+        const unsubscribeText =
+          input.onTextDelta && this.options.subscribeSessionText
+            ? this.options.subscribeSessionText(sessionId, input.onTextDelta)
+            : undefined;
         try {
           return await this.prompt(
             sessionId,
@@ -738,6 +744,8 @@ export class SessionManager {
         } catch (error) {
           if (signal?.aborted) await this.abortOnPromptFailure(sessionId, input.directory);
           throw error;
+        } finally {
+          unsubscribeText?.();
         }
       } finally {
         release();
@@ -780,6 +788,10 @@ export class SessionManager {
         promptChars: text.length,
       });
       let result: string;
+      const unsubscribeText =
+        input.onTextDelta && this.options.subscribeSessionText
+          ? this.options.subscribeSessionText(sessionId, input.onTextDelta)
+          : undefined;
       try {
         result = await this.prompt(
           sessionId,
@@ -809,6 +821,8 @@ export class SessionManager {
           await this.resetWorkerSession(key, sessionId, "prompt_failed");
         }
         throw error;
+      } finally {
+        unsubscribeText?.();
       }
       await this.maybeCompactSession(sessionId, input);
       if (input.contextKey) {

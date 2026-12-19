@@ -60,6 +60,7 @@ export declare class ReplyContextService {
     analyzeImages(message: IncomingMessage, directory: string, images: PromptAttachment[], ocrText: string | undefined, signal: AbortSignal): Promise<string>;
     runReplyWorker(message: IncomingMessage, directory: string, prompt: (hydrate: boolean) => string, contextKey: string, signal: AbortSignal, images: PromptAttachment[], ocrText?: string, options?: {
         shallow?: boolean;
+        onTextDelta?: (text: string) => void;
     }): Promise<string>;
     loadTaskMedia(task: TaskRecord): Promise<{
         attachments: PromptAttachment[];

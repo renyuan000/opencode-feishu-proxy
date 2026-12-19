@@ -549,6 +549,9 @@ export class SessionManager {
                 const text = typeof promptText === "function"
                     ? await promptText({ hydrate: true, sessionId })
                     : promptText;
+                const unsubscribeText = input.onTextDelta && this.options.subscribeSessionText
+                    ? this.options.subscribeSessionText(sessionId, input.onTextDelta)
+                    : undefined;
                 try {
                     return await this.prompt(sessionId, {
                         directory: input.directory,
@@ -562,6 +565,9 @@ export class SessionManager {
                     if (signal?.aborted)
                         await this.abortOnPromptFailure(sessionId, input.directory);
                     throw error;
+                }
+                finally {
+                    unsubscribeText?.();
                 }
             }
             finally {
@@ -597,6 +603,9 @@ export class SessionManager {
                 promptChars: text.length,
             });
             let result;
+            const unsubscribeText = input.onTextDelta && this.options.subscribeSessionText
+                ? this.options.subscribeSessionText(sessionId, input.onTextDelta)
+                : undefined;
             try {
                 result = await this.prompt(sessionId, {
                     directory: input.directory,
@@ -622,6 +631,9 @@ export class SessionManager {
                     await this.resetWorkerSession(key, sessionId, "prompt_failed");
                 }
                 throw error;
+            }
+            finally {
+                unsubscribeText?.();
             }
             await this.maybeCompactSession(sessionId, input);
             if (input.contextKey) {

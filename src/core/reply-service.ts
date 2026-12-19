@@ -681,7 +681,7 @@ export class ReplyService {
     signal: AbortSignal,
     depth: ReplyDepth = "answer",
     unified = false,
-    options: { shallow?: boolean } = {},
+    options: { shallow?: boolean; stream?: (text: string) => void } = {},
   ): Promise<string> {
     if (signal.aborted) throw signal.reason;
     const shallow = Boolean(options.shallow);
@@ -1111,7 +1111,7 @@ export class ReplyService {
       signal,
       images,
       ocrText,
-      { shallow },
+      { shallow, ...(options.stream ? { onTextDelta: options.stream } : {}) },
     );
     return enforceReplyLength(stripModelReasoning(raw), style, this.options.replyOptions);
   }

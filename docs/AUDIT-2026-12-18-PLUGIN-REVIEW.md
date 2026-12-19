@@ -108,4 +108,4 @@
 | P1 watchdog 未排除待回答会话 | fixed | 恢复前跳过 pending permission/question 会话 |
 | 额外修复 | fixed | 空闲 filter session 自动归档回收；filter session 复用刷新活跃时间；每日 token 预算覆盖各链路 |
 
-补充（02:xx 复核）：跨聊天引用增加 owner-only 隐私门控（群聊/群任务仅显示来源会话，正文仅 owner 私聊可见）；修复 `maxPages` 截断时 `nextCursor` 丢失、filter session 缓存失效、watchdog 执行硬上限按 `executionTimeoutMinutes` 取值、非持久 LLM session 显式 deny `question`。剩余：PR 创建 hook、token 级流式卡片、map-reduce/扫描件 OCR 兜底、旧任务/审批迁入 state.db、`replaces_message_id`、插件真实加载验证。
+补充（02:xx 复核）：跨聊天引用增加 owner-only 隐私门控（群聊/群任务仅显示来源会话，正文仅 owner 私聊可见）；修复 `maxPages` 截断时 `nextCursor` 丢失、filter session 缓存失效、watchdog 执行硬上限按 `executionTimeoutMinutes` 取值、非持久 LLM session 显式 deny `question`。剩余：旧任务/审批迁入 state.db、`replaces_message_id`、插件真实加载验证。

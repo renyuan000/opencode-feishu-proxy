@@ -79,6 +79,7 @@ export declare class ProxyRuntime {
     private readonly ownerCommandService;
     private readonly permissionBridge;
     private readonly questionBridge;
+    private readonly streamHub;
     private readonly taskAdmin;
     private readonly replyService;
     private readonly taskService;
@@ -300,6 +301,7 @@ export declare class ProxyRuntime {
     private discoverWorkspaceProjects;
     private discoverWorkspaceDocs;
     private resolveProject;
+    private createOwnerDmStreamingCard;
     private askOpenCode;
     private safeReply;
     private safeReplyResult;

@@ -256,6 +256,38 @@ export class NotificationService {
     return this.sendToOwner(text);
   }
 
+  async recordReplyCard(
+    message: IncomingMessage,
+    text: string,
+    sentMessageId: string,
+    replyToMessageId?: string,
+  ): Promise<void> {
+    this.options.archiveOutbound?.(message, {
+      text,
+      sentMessageId,
+      replyToMessageId: replyToMessageId ?? message.messageId,
+      sourceMessageId: message.messageId,
+    });
+    const openId = this.options.ownerOpenId();
+    if (!openId) return;
+    try {
+      await this.options.sentReplies.add({
+        platform: message.platform,
+        chatId: `user:${openId}`,
+        senderLabel: "机器人",
+        sourceMessageId: message.messageId,
+        sentMessageId,
+        text,
+        sourceText: message.text,
+        sentAt: Date.now(),
+      });
+    } catch (error) {
+      this.options.logger.warn("failed to record owner card reply", {
+        error: toErrorMessage(error),
+      });
+    }
+  }
+
   async safeReply(
     message: IncomingMessage,
     text: string,

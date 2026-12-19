@@ -117,6 +117,7 @@ export function renderNotificationCard(view: NotificationView): OutboundMessage 
     if (index > 0) elements.push({ tag: "hr" });
     const lines = [`**${section.title}**${section.meta ? ` · ${section.meta}` : ""}`];
     if (section.quote) lines.push(`> ${section.quote}`);
+    if (section.body) lines.push(section.body);
     if (section.detail) lines.push(`<font color='grey'>${section.detail}</font>`);
     if (section.link) lines.push(`[${section.link.label}](${section.link.url})`);
     elements.push({ tag: "div", text: { tag: "lark_md", content: lines.join("\n") } });

@@ -1,0 +1,148 @@
+import { toErrorMessage } from "./util.js";
+export class OpenCodeStreamHub {
+    options;
+    sessions = new Map();
+    abort;
+    started = false;
+    unavailable = false;
+    constructor(options) {
+        this.options = options;
+    }
+    start() {
+        if (this.started)
+            return;
+        const client = this.options.bridge.getClient();
+        if (!client?.event?.subscribe) {
+            this.unavailable = true;
+            this.options.logger.warn("opencode event subscribe unavailable; streaming cards disabled");
+            return;
+        }
+        this.started = true;
+        this.abort = new AbortController();
+        void this.reconnect();
+    }
+    stop() {
+        this.abort?.abort();
+        this.abort = undefined;
+        this.started = false;
+        for (const state of this.sessions.values())
+            state.parts.clear();
+    }
+    subscribe(sessionId, listener) {
+        let state = this.sessions.get(sessionId);
+        if (!state) {
+            state = { parts: new Map(), listeners: new Set() };
+            this.sessions.set(sessionId, state);
+        }
+        if (state.listeners.size === 0)
+            state.parts.clear();
+        state.listeners.add(listener);
+        return () => {
+            const current = this.sessions.get(sessionId);
+            if (!current)
+                return;
+            current.listeners.delete(listener);
+            if (current.listeners.size === 0)
+                this.sessions.delete(sessionId);
+        };
+    }
+    activeSessionCount() {
+        return this.sessions.size;
+    }
+    async reconnect() {
+        while (!this.abort?.signal.aborted) {
+            try {
+                await this.consume();
+            }
+            catch (error) {
+                if (this.abort?.signal.aborted)
+                    break;
+                this.options.logger.warn("opencode stream event subscription failed; retrying", {
+                    error: toErrorMessage(error),
+                });
+            }
+            if (this.abort?.signal.aborted)
+                break;
+            const delay = this.options.reconnectDelayMs ?? 3000;
+            await new Promise((resolve) => {
+                const timer = setTimeout(resolve, delay);
+                timer.unref?.();
+            });
+        }
+    }
+    async consume() {
+        const client = this.options.bridge.getClient();
+        const events = await client.event.subscribe();
+        for await (const event of events.stream) {
+            if (this.abort?.signal.aborted)
+                break;
+            this.handleEvent(event);
+        }
+    }
+    handleEvent(event) {
+        if (!event || typeof event !== "object")
+            return;
+        const type = typeof event.type === "string" ? event.type : "";
+        const data = (event.data ?? event.properties ?? event);
+        const sessionId = String(data.sessionID ?? data.sessionId ?? "");
+        if (!sessionId)
+            return;
+        const state = this.sessions.get(sessionId);
+        if (!state || state.listeners.size === 0)
+            return;
+        if (type === "message.part.delta") {
+            const field = String(data.field ?? "text");
+            if (field !== "text")
+                return;
+            const delta = typeof data.delta === "string" ? data.delta : "";
+            if (!delta)
+                return;
+            const partId = String(data.partID ?? data.partId ?? "text");
+            state.parts.set(partId, `${state.parts.get(partId) ?? ""}${delta}`);
+            this.emit(sessionId, state);
+            return;
+        }
+        if (type === "session.next.text.delta") {
+            const delta = typeof data.delta === "string" ? data.delta : "";
+            if (!delta)
+                return;
+            const partId = String(data.textID ?? data.partID ?? data.textId ?? "text");
+            state.parts.set(partId, `${state.parts.get(partId) ?? ""}${delta}`);
+            this.emit(sessionId, state);
+            return;
+        }
+        if (type === "message.part.updated") {
+            const part = data.part;
+            if (!part || part.type !== "text" || part.synthetic || part.ignored)
+                return;
+            if (typeof part.text !== "string")
+                return;
+            const partId = String(part.id ?? data.partID ?? "text");
+            state.parts.set(partId, part.text);
+            this.emit(sessionId, state);
+            return;
+        }
+        if (type === "session.next.text.started") {
+            const partId = String(data.textID ?? data.partID ?? data.textId ?? "text");
+            if (!state.parts.has(partId))
+                state.parts.set(partId, "");
+        }
+    }
+    emit(sessionId, state) {
+        const text = [...state.parts.values()].filter(Boolean).join("\n").trim();
+        if (!text)
+            return;
+        for (const listener of [...state.listeners]) {
+            try {
+                listener(text);
+            }
+            catch (error) {
+                this.options.logger.warn("opencode stream listener failed", {
+                    sessionId,
+                    error: toErrorMessage(error),
+                });
+            }
+        }
+    }
+}
+//# sourceMappingURL=stream-hub.js.map

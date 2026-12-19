@@ -109,6 +109,7 @@ export class ReplyContextService {
             ...(this.options.config.opencode.agent
                 ? { agent: this.options.config.opencode.agent }
                 : {}),
+            ...(options.onTextDelta ? { onTextDelta: options.onTextDelta } : {}),
         }, text, signal, attachments);
         try {
             return await run(({ hydrate }) => prompt(hydrate), images);

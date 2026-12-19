@@ -30,6 +30,8 @@ import { OwnerCommandService } from "./owner-command-service.js";
 import { TaskAdminService } from "./task-admin.js";
 import { parsePermissionReply, PermissionBridge } from "./permission-bridge.js";
 import { QuestionBridge } from "./question-bridge.js";
+import { OpenCodeStreamHub } from "./stream-hub.js";
+import { StreamingCard } from "./streaming-card.js";
 import { ScopedTaskLinks } from "./task-links.js";
 import { ScopedTaskEvents } from "./task-events.js";
 import { ReplyService } from "./reply-service.js";
@@ -257,6 +259,7 @@ export class ProxyRuntime {
     ownerCommandService;
     permissionBridge;
     questionBridge;
+    streamHub;
     taskAdmin;
     replyService;
     taskService;
@@ -342,12 +345,17 @@ export class ProxyRuntime {
         this.taskLinks = new ScopedTaskLinks(this.groupState, this.logger.child("task-links"));
         this.taskEvents = new ScopedTaskEvents(this.groupState, this.logger.child("task-events"), (chatId) => this.taskLinks.database(chatId));
         this.dmContext = new ScopedDmContext(this.groupState, this.logger.child("dm-context"));
+        this.streamHub = new OpenCodeStreamHub({
+            bridge: this.options.bridge,
+            logger: this.logger.child("stream-hub"),
+        });
         this.sessionManager = new SessionManager({
             bridge: this.options.bridge,
             sessions: this.sessions,
             config: this.config,
             logger: this.logger.child("sessions"),
             readOnlyPermission: this.readOnlyPermission,
+            subscribeSessionText: (sessionId, listener) => this.streamHub.subscribe(sessionId, listener),
             linkTaskSession: ({ chatId, taskId, role, sessionId }) => this.taskLinks.linkSession(chatId, sessionId, taskId, role),
             replaceTaskSession: ({ chatId, oldSessionId, newSessionId }) => this.taskLinks.replaceSession(chatId, oldSessionId, newSessionId),
             unlinkTaskSession: ({ chatId, sessionId }) => this.taskLinks.unlinkSession(chatId, sessionId),
@@ -2617,6 +2625,7 @@ export class ProxyRuntime {
         this.heartbeatTimer = heartbeatTimer;
         void this.permissionBridge.start();
         void this.questionBridge.start();
+        this.streamHub.start();
         void this.sweepOpenCodeWatchdog();
         this.watchdogTimer = setInterval(() => {
             void this.sweepOpenCodeWatchdog();
@@ -2884,6 +2893,7 @@ export class ProxyRuntime {
         });
         this.permissionBridge.stop();
         this.questionBridge.stop();
+        this.streamHub.stop();
         if (this.watchdogTimer)
             clearInterval(this.watchdogTimer);
         this.watchdogTimer = undefined;
@@ -4801,9 +4811,25 @@ export class ProxyRuntime {
                     if (controller.signal.aborted || this.dedup.has(dedupKey, message.chat.id))
                         return;
                     const style = detectReplyStyle(promptMessage, this.replyOptions);
-                    const reply = await this.askOpenCode(promptMessage, style, controller.signal);
+                    const streamCard = this.createOwnerDmStreamingCard(message);
+                    let reply;
+                    try {
+                        reply = await this.askOpenCode(promptMessage, style, controller.signal, "answer", streamCard ? (text) => streamCard.push(text) : undefined);
+                    }
+                    catch (error) {
+                        await streamCard?.cancel();
+                        throw error;
+                    }
                     const finalReply = await this.withPermissionGuidance(message, this.sanitize(reply));
-                    const ok = await this.safeReply(message, finalReply);
+                    const streamResult = streamCard ? await streamCard.finish(finalReply) : "none";
+                    let ok;
+                    if (streamResult === "card" && streamCard?.messageId) {
+                        await this.notificationService.recordReplyCard(message, finalReply, streamCard.messageId);
+                        ok = true;
+                    }
+                    else {
+                        ok = await this.safeReply(message, finalReply);
+                    }
                     if (ok) {
                         await this.markProcessed(message);
                         void this.dmSummaryService.refresh(message.platform, message.chat.id).catch((error) => {
@@ -6902,8 +6928,53 @@ export class ProxyRuntime {
         }
         return resolution;
     }
-    askOpenCode(message, style, signal, depth = "answer") {
-        return this.replyService.draft(message, style, signal, depth);
+    createOwnerDmStreamingCard(message) {
+        if (this.config.cards?.streaming === false)
+            return undefined;
+        if (!this.options.platform.renderNotification || !this.options.platform.updateMessage) {
+            return undefined;
+        }
+        const intervalMs = this.config.cards?.streamIntervalMs ?? 5_000;
+        return new StreamingCard({
+            logger: this.logger.child("stream-card"),
+            intervalMs,
+            viewFor: (text, state) => ({
+                title: state === "streaming" ? "正在生成回复" : "回复",
+                headerMeta: { right: state === "streaming" ? "生成中" : "完成" },
+                sections: [
+                    {
+                        title: state === "streaming" ? "生成中" : "回答",
+                        ...(state === "streaming" ? { meta: "完成后自动更新" } : {}),
+                        body: text,
+                    },
+                ],
+                footer: `来源：${truncate(message.text.replace(/\s+/g, " "), 80)}`,
+            }),
+            transport: {
+                send: async (view) => {
+                    const rendered = this.options.platform.renderNotification(view);
+                    await this.sendLimiter.take();
+                    const sent = await this.options.platform.reply({ chatId: message.chat.id, messageId: message.messageId }, rendered);
+                    return { ok: true, messageId: sent.messageId };
+                },
+                update: async (messageId, view) => {
+                    const rendered = this.options.platform.renderNotification(view);
+                    await this.options.platform.updateMessage(messageId, rendered);
+                },
+                ...(this.options.platform.recallMessage
+                    ? {
+                        recall: async (messageId) => {
+                            await this.options.platform.recallMessage(message.chat.id, messageId);
+                        },
+                    }
+                    : {}),
+            },
+        });
+    }
+    askOpenCode(message, style, signal, depth = "answer", stream) {
+        return this.replyService.draft(message, style, signal, depth, false, {
+            ...(stream ? { stream } : {}),
+        });
     }
     safeReply(message, text, mentions, replyToMessageId) {
         return this.notificationService.safeReply(message, text, mentions, replyToMessageId);

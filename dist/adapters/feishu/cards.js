@@ -103,6 +103,8 @@ export function renderNotificationCard(view) {
         const lines = [`**${section.title}**${section.meta ? ` · ${section.meta}` : ""}`];
         if (section.quote)
             lines.push(`> ${section.quote}`);
+        if (section.body)
+            lines.push(section.body);
         if (section.detail)
             lines.push(`<font color='grey'>${section.detail}</font>`);
         if (section.link)
