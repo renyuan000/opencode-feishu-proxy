@@ -1,3 +1,4 @@
+import { consumeOpenCodeEvents } from "./opencode-events.js";
 import type { Logger } from "./logger.js";
 import type { OpenCodeBridge } from "./opencode.js";
 import { toErrorMessage } from "./util.js";
@@ -40,14 +41,20 @@ export class OpenCodeStreamHub {
     }
     this.started = true;
     this.abort = new AbortController();
-    void this.reconnect();
+    void consumeOpenCodeEvents(
+      this.options.bridge,
+      this.abort.signal,
+      this.options.logger,
+      (event) => this.handleEvent(event),
+      this.options.reconnectDelayMs,
+    );
   }
 
   stop(): void {
     this.abort?.abort();
     this.abort = undefined;
     this.started = false;
-    for (const state of this.sessions.values()) state.parts.clear();
+    this.sessions.clear();
   }
 
   subscribe(sessionId: string, listener: StreamListener): () => void {
@@ -68,36 +75,6 @@ export class OpenCodeStreamHub {
 
   activeSessionCount(): number {
     return this.sessions.size;
-  }
-
-  private async reconnect(): Promise<void> {
-    while (!this.abort?.signal.aborted) {
-      try {
-        await this.consume();
-      } catch (error) {
-        if (this.abort?.signal.aborted) break;
-        this.options.logger.warn("opencode stream event subscription failed; retrying", {
-          error: toErrorMessage(error),
-        });
-      }
-      if (this.abort?.signal.aborted) break;
-      const delay = this.options.reconnectDelayMs ?? 3000;
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, delay);
-        timer.unref?.();
-      });
-    }
-  }
-
-  private async consume(): Promise<void> {
-    const client = this.options.bridge.getClient() as unknown as {
-      event?: { subscribe(input?: { directory?: string }): Promise<{ stream: AsyncIterable<any> }> };
-    };
-    const events = await client.event!.subscribe();
-    for await (const event of events.stream) {
-      if (this.abort?.signal.aborted) break;
-      this.handleEvent(event);
-    }
   }
 
   handleEvent(event: any): void {

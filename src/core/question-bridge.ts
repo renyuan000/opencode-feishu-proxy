@@ -1,3 +1,4 @@
+import { consumeOpenCodeEvents } from "./opencode-events.js";
 import type { Logger } from "./logger.js";
 import type { OpenCodeBridge } from "./opencode.js";
 import type {
@@ -190,7 +191,12 @@ export class QuestionBridge {
     this.started = true;
     this.abort = new AbortController();
     void this.reconcilePending();
-    void this.reconnect();
+    void consumeOpenCodeEvents(
+      this.options.bridge,
+      this.abort.signal,
+      this.options.logger,
+      (event) => this.handleEvent(event),
+    );
   }
 
   stop(): void {
@@ -408,6 +414,7 @@ export class QuestionBridge {
   }
 
   async reconcilePending(): Promise<void> {
+    const signal = this.abort?.signal;
     const client = this.options.bridge.getClient() as unknown as QuestionClient;
     if (!client.question?.list) return;
     let items: any[] = [];
@@ -424,6 +431,7 @@ export class QuestionBridge {
     const reconcileStartedAt = Date.now();
     const active = new Set<string>();
     for (const item of items) {
+      if (signal?.aborted) return;
       const id = String(item?.id ?? item?.requestID ?? "");
       if (id) active.add(id);
       await this.handleAsked({
@@ -433,6 +441,7 @@ export class QuestionBridge {
       });
     }
     for (const state of this.states.values()) {
+      if (signal?.aborted) return;
       if (state.resolved || active.has(state.requestId)) continue;
       if (reconcileStartedAt - state.createdAt < 15_000) continue;
       state.resolved = "answered";
@@ -442,33 +451,6 @@ export class QuestionBridge {
       this.options.logger.info("question resolved externally", {
         requestId: state.requestId,
       });
-    }
-  }
-
-  private async reconnect(): Promise<void> {
-    while (!this.abort?.signal.aborted) {
-      try {
-        await this.consume();
-      } catch (error) {
-        this.options.logger.warn("question event stream failed; retrying", {
-          error: toErrorMessage(error),
-        });
-      }
-      if (this.abort?.signal.aborted) break;
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, 3000);
-        timer.unref?.();
-      });
-    }
-  }
-
-  private async consume(): Promise<void> {
-    const client = this.options.bridge.getClient() as unknown as QuestionClient;
-    if (!client.event?.subscribe) return;
-    const events = await client.event.subscribe();
-    for await (const event of events.stream) {
-      if (this.abort?.signal.aborted) break;
-      await this.handleEvent(event);
     }
   }
 

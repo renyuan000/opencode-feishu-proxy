@@ -115,3 +115,27 @@ test("stream hub keeps distinct parts within the same message when one contains 
   assert.equal(received.at(-1), "OK\nOK，继续");
   hub.stop();
 });
+
+test("stopping all three event consumers aborts their subscription and prevents reconnection", async () => {
+  const { QuestionBridge } = await import("../src/core/question-bridge.js");
+  const { PermissionBridge } = await import("../src/core/permission-bridge.js");
+  const signals: AbortSignal[] = [];
+  const bridge = {
+    getClient: () => ({ event: {
+      subscribe: async (_input: unknown, options?: { signal: AbortSignal }) => {
+        signals.push(options?.signal as AbortSignal);
+        return { stream: (async function* () {})() };
+      },
+    } }),
+  } as unknown as OpenCodeBridge;
+  const consumers = [
+    new OpenCodeStreamHub({ bridge, logger, reconnectDelayMs: 5 }),
+    new QuestionBridge({ bridge, logger, send: async () => ({ ok: true }) }),
+    new PermissionBridge({ bridge, logger, sendToOwner: async () => true }),
+  ];
+  for (const consumer of consumers) await consumer.start();
+  for (const consumer of consumers) consumer.stop();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(signals.length, 3);
+  assert.ok(signals.every((signal) => signal?.aborted));
+});
