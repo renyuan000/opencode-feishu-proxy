@@ -23,6 +23,8 @@
 | 群普通问题浅答 | `ScanService` → `autoReplyToGroupQuestion` | 批量筛选 reuse，`isGroupQuestionAutoReplyEligible` | `reply.groupAutoReply` 默认启用（每批 1 条、60s 冷却、`minConfidence=0.85`、`maxChars=160`） |
 | @机器人 | `BotMentionFlow` | 由必要性判断决定 `answer/need_decision/notify_owner/no_reply` | 不直答改代码/承诺/深度问题；需 owner 决策时私聊通知 |
 
+带图片或文件的 @我 代答必须走详细草稿审批，附件只影响分析深度，不授予自动发送许可。
+
 ## 资格判定（`src/core/auto-reply.ts`）
 
 `isGroupQuestionAutoReplyEligible` 全部满足才允许：

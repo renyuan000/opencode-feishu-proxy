@@ -80,8 +80,9 @@ fixed should not remain as current blockers.** Current behavior reference:
 
 - A direct owner mention that contains an image/file must not be skipped just
   because classification says `fyi`.
-- `MeMentionFlow` now forces a detailed reply for owner mentions with
-  attachments, even when the reply-necessity check declines.
+- `MeMentionFlow` prepares a detailed draft for owner mentions with
+  attachments, even when the reply-necessity check declines. The draft
+  requires owner approval before sending.
 
 ### Filter agent and @other suppression
 

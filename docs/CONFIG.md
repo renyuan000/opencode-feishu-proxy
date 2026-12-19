@@ -304,7 +304,7 @@ opencode/deepseek-v4.1-flash-free
 - `botReply.perSenderPerMinute` / `perSenderConcurrent` / `cooldownSeconds`：单个同事的刷屏保护。
 - `concurrency.scanConcurrency`：同一群批量筛选的并发数，默认 1，避免重复上下文。
 - `reply.defaultStyle`：默认极简；检测到“详细”等触发词才展开。
-- `policy.autoReplyOnMention`：默认关闭，所有 @我 先请示。
+- `policy.autoReplyOnMention`：默认关闭；快速代答另由 `reply.fastReply` 控制。@我 带附件的代答始终先请示。
 - `reply.groupAutoReply`：群聊普通消息（未 @ 我/机器人）的浅答策略；默认 `enabled=true, maxPerBatch=1, minConfidence=0.85, maxChars=160, cooldownSeconds=60`。只复用批量筛选结果，不新增逐条筛选调用；仅 related + question + 非 task + 非他人对话 + 高置信度 + 短文本 + 无承诺词 + 无深度词 + 非寒暄/致谢 + 安全校验通过才回答，回答走浅答模式：一次性只读会话，允许在工作空间内做最小范围只读查证（优先 grep/glob 定位后读相关片段），禁止命令/写入/联网，不做根因、性能、方案、重构等深度分析；每批最多 1 条；深度问题在筛选阶段拦截，不进入浅答。
 - `reply.autoReplyNotify`：自动回复给 owner 的聚合通知卡；默认 `batchMs=15000, maxItems=5, showConfidence=true, progressMs=1500`。生成超过 `progressMs` 先发「机器人正在回复」进度卡，完成后同卡原地更新为「机器人已自动回复」；多条回复合并成一张卡，带「撤回」和「接受」，群里回复不带按钮；更新失败降级新卡，全部未发送时标题为「机器人未发送」。
 - `reply.fastReply`：简短问题直接回复策略；未显式配置时默认 `enabled=true, maxChars=160, minConfidence=0.85`（显式写了 fastReply 对象但没写 `enabled` 时为关闭）。只有 actionability=question、短文本、高置信度且不含承诺/排期/上线/修改等承诺词时才直接回复，且群回复先过隐私与礼貌安全校验，命中则回退审批，其余仍走审批。

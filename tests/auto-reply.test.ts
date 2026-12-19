@@ -478,3 +478,32 @@ test("rejects casual chatter and friendly acknowledgements from group auto reply
   assert.equal(result.ok, false);
   assert.equal(result.reason, "chatter");
 });
+
+test("attachments force a detailed draft, not a public owner reply", async () => {
+  const { MeMentionFlow } = await import("../src/core/me-mention-flow.js");
+  for (const enabled of [false, true]) {
+    const input = message({ attachments: [{ kind: "image" }] });
+    const events: string[] = [];
+    const flow = new MeMentionFlow({
+      config: {
+        reply: { detailTriggers: [], defaultStyle: "concise", fastReply: { enabled, minConfidence: 0.8, maxChars: 160 } },
+        policy: { autoReplyOnMention: enabled }, filter: { minTaskConfidence: 0.7 },
+      } as unknown as AppConfig,
+      prepare: async () => ({ enriched: input, burst: [] }),
+      intentService: { classifyOne: async () => classification() } as never,
+      replyService: {
+        shouldReplyToMention: async () => ({ reply: false }),
+        createReplyTask: async () => ({ id: "t", messageIds: [input.messageId], state: "candidate" }),
+        draft: async () => "截图显示版本为 1.0。",
+        sendReplyApproval: async (_task: unknown, _source: unknown, _enriched: unknown, depth: string) => events.push(depth),
+      } as never,
+      logger: { info() {}, warn() {}, error() {} } as never,
+      taskService: {} as never, tasks: { save: async () => {} } as never,
+      audit: { append: async () => {} } as never,
+      safeReply: async () => { events.push("public"); return true; },
+      sendToApprover: async () => true, markProcessed: async () => {},
+    });
+    await flow.handle(input, new AbortController().signal);
+    assert.deepEqual(events, ["detail"]);
+  }
+});

@@ -193,8 +193,8 @@ export class MeMentionFlow {
         minConfidence: 0.85,
       },
     });
-    const forceAutoReply = hasAttachments;
-    if (autoReply || fastReply || forceAutoReply) {
+    // An attachment requires a detailed draft, never implicit permission to send.
+    if (!hasAttachments && (autoReply || fastReply)) {
       const startedAutoReply = depth !== "ack";
       if (startedAutoReply) {
         await this.options.beginAutoReply?.({
