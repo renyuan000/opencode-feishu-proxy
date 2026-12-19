@@ -508,3 +508,47 @@ test("interrupted executing task without successful execution record still waits
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("startup recovery does not commit a partial history window", async () => {
+  const { RecoveryService } = await import("../src/core/recovery-service.js");
+  const cfg = config("unused", false).config;
+  cfg.recovery.onStartup = true;
+  cfg.recovery.maxPlainMessagesPerGroup = 2;
+  const end = Date.now();
+  const messages = Array.from({ length: 4 }, (_, i) => ({
+    platform: "feishu", messageId: `m${i}`, createdAt: end - 300000 + i,
+  }));
+  const seen: string[] = [];
+  const { CursorStore } = await import("../src/core/cursor.js");
+  const cursors = new CursorStore({ file: "unused" });
+  cursors.flush = async () => {};
+  cursors.set("chat", end - 600000);
+  const tokens: Array<string | undefined> = [];
+  const recovery = new RecoveryService({
+    config: cfg, groupIds: new Set(["chat"]), logger: { info() {}, error() {}, warn() {} },
+    platform: {
+      capabilities: () => ({ groupHistory: true }),
+      listMessages: async ({ cursor }: { cursor?: string }) => {
+        tokens.push(cursor);
+        return cursor === "next"
+          ? { messages: [{ ...messages[0], messageId: "m4" }] }
+          : { messages, nextCursor: "next" };
+      },
+    },
+    dedup: { has: (key: string) => seen.includes(key) }, historyMentions: { flush: async () => {} },
+    cursors,
+    isMention: () => false,
+    ingestBatch: async (batch: IncomingMessage[]) => seen.push(...batch.map(m => `feishu:${m.messageId}`)),
+  } as never);
+  await recovery.recoverOnStartup();
+  assert.equal(cursors.get("chat"), end - 600000);
+  assert.equal(seen.length, 2);
+  await recovery.recoverOnStartup();
+  assert.equal(new Set(seen).size, 4);
+  assert.equal(cursors.get("chat"), end - 600000);
+  await recovery.recoverOnStartup();
+  assert.deepEqual(tokens, [undefined, undefined, "next"]);
+  assert.equal(new Set(seen).size, 5);
+  assert.ok(cursors.get("chat")! >= end);
+  assert.equal(cursors.getPendingPage("chat"), undefined);
+});

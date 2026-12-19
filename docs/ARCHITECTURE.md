@@ -146,7 +146,7 @@ WSL2 可能随时重启，插件启动时会做四件事：
 
 1. **同步机器人所在群**：启动时调用飞书群列表，把新加入的群补进本次白名单（`autoSyncGroups` 默认 `true`）。
 2. **补拉最近的 @我 / @机器人 消息**：`recovery.lookbackSeconds` 默认 6 小时。
-3. **少量补拉非 @ 的群消息**：每个群最多 `maxPlainMessagesPerGroup` 条（默认 50），只做项目相关筛选，不刷屏。
+3. **少量补拉非 @ 的群消息**：每次恢复每群最多 `maxPlainMessagesPerGroup` 条（默认 50）。启用轮询时仅轮询器推进游标；没有检查点时首次轮询覆盖普通消息恢复窗口。关闭轮询且同时补拉 @ 和普通消息时，截断页保留原时间窗口及分页位置，下一次启动或重连续拉。
 4. **续作未完成任务**：`analyzing` 重新分析；`candidate` 保留待 owner 按需整理，不自动分析；`awaiting_approval/needs_info` 到期提醒；`executing/verifying` 若超过 `staleRunningMinutes`：已有成功执行记录的（代码已在 worktree 完成，仅评审/交付被打断）自动恢复只读评审与交付确认；没有成功执行记录的标记中断并等你重新批准，**不会自动重放代码修改**。
 
 去重记录的是什么：

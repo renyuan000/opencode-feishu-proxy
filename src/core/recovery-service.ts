@@ -1,3 +1,4 @@
+import type { CursorStore } from "./cursor.js";
 import type { AppConfig } from "./config.js";
 import type { Logger } from "./logger.js";
 import type { PendingStore } from "./pending-store.js";
@@ -26,9 +27,9 @@ export interface RecoveryServiceOptions {
   };
   sentReplies: { hasSource(messageId: string): boolean };
   groupIds: Set<string>;
-  lastCursor?(platform: string, chatId: string): number | undefined;
-  recordCursor(chatId: string, endTime: number): Promise<void>;
+  cursors: Pick<CursorStore, "get" | "set" | "getPendingPage" | "setPendingPage" | "clearPendingPage" | "flush">;
   isMention(message: IncomingMessage): boolean;
+  shouldScanPlain?(message: IncomingMessage): boolean;
   ingest(message: IncomingMessage, force?: boolean): Promise<void>;
   ingestBatch(messages: IncomingMessage[]): Promise<void>;
   analyzeTask(task: TaskRecord): Promise<void>;
@@ -70,31 +71,36 @@ export class RecoveryService {
       this.options.logger.warn("recovery skipped: platform has no groupHistory capability");
       return;
     }
-    const endTime = Date.now();
-    const configuredStart = endTime - recovery.lookbackSeconds * 1000;
+    const now = Date.now();
+    const configuredStart = now - recovery.lookbackSeconds * 1000;
+    const { cursors } = this.options;
+    // A bounded recovery pass must never overwrite a concurrent poller's checkpoint.
+    const ownsCursor = !this.options.config.polling.enabled && recovery.includeMentions && recovery.includeRelevantPlain;
     this.options.logger.info("startup recovery pull", {
       startTime: new Date(configuredStart).toISOString(),
-      endTime: new Date(endTime).toISOString(),
+      endTime: new Date(now).toISOString(),
       groups: this.options.groupIds.size,
     });
     for (const chatId of this.options.groupIds) {
       try {
-        const cursor = this.options.lastCursor?.("feishu", chatId);
+        const pending = ownsCursor ? cursors.getPendingPage(chatId) : undefined;
+        const endTime = pending?.endTime ?? now;
+        const cursor = cursors.get(chatId);
         const cursorStart =
           cursor && cursor < endTime
             ? Math.max(cursor - 60_000, endTime - 7 * 24 * 3600_000)
             : undefined;
-        const startTime = cursorStart
-          ? Math.max(configuredStart, cursorStart)
-          : configuredStart;
+        const startTime = pending?.startTime ?? Math.max(configuredStart, cursorStart ?? 0);
         const result = await this.options.platform.listMessages({
           chatId,
           startTime,
           endTime,
+          ...(pending?.cursor ? { cursor: pending.cursor } : {}),
+          pageSize: this.options.config.polling.pageSize,
           maxPages: 20,
           maxMessages: recovery.maxMessages,
         });
-        if (result.messages.length === 0) continue;
+        if (!pending && !result.nextCursor && result.messages.length === 0) continue;
         const messageIds = result.messages.map(
           (message) => `${message.platform}:${message.messageId}`,
         );
@@ -122,9 +128,11 @@ export class RecoveryService {
           mentions.push(message);
         }
         await this.options.historyMentions.flush();
-        const plain = unprocessed
-          .filter((message) => !this.options.isMention(message))
-          .slice(-recovery.maxPlainMessagesPerGroup);
+        const plainCandidates = unprocessed.filter((message) =>
+          !this.options.isMention(message) && (this.options.shouldScanPlain?.(message) ?? true),
+        );
+        const plain = plainCandidates.slice(-recovery.maxPlainMessagesPerGroup);
+        let mentionFailed = false;
         this.options.logger.info("startup recovery classified", {
           chatId,
           unprocessed: unprocessed.length,
@@ -139,6 +147,7 @@ export class RecoveryService {
             this.options.historyMentions.add(key, chatId);
             await this.options.historyMentions.flush();
           } catch (error) {
+            mentionFailed = true;
             this.options.logger.error("historical mention processing failed; will retry", {
               messageId: message.messageId,
               chatId,
@@ -149,7 +158,23 @@ export class RecoveryService {
         if (recovery.includeRelevantPlain) {
           if (plain.length > 0) await this.options.ingestBatch(plain);
         }
-        await this.options.recordCursor(chatId, endTime);
+        if (!ownsCursor) continue;
+        const resumeToken = mentionFailed || plain.length < plainCandidates.length
+          ? pending?.cursor ?? ""
+          : result.nextCursor;
+        if (resumeToken !== undefined) {
+          // Repeat the same page until its remaining messages fit the budget.
+          // An empty token denotes the first page of the frozen time window.
+          cursors.setPendingPage(chatId, {
+            startTime,
+            endTime,
+            cursor: resumeToken,
+          });
+        } else {
+          cursors.clearPendingPage(chatId);
+          cursors.set(chatId, endTime);
+        }
+        await cursors.flush();
       } catch (error) {
         this.options.logger.error("startup recovery failed for group; continuing", {
           chatId,

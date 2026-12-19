@@ -1338,11 +1338,9 @@ export class ProxyRuntime {
       historyMentions: this.historyMentions,
       sentReplies: this.sentReplies as unknown as SentReplyStore,
       groupIds: this.groupIds,
-      lastCursor: (_platform, chatId) => this.cursors.get(chatId),
-      recordCursor: async (chatId, endTime) => {
-        this.cursors.set(chatId, endTime);
-        await this.cursors.flush();
-      },
+      cursors: this.cursors,
+      shouldScanPlain: (message) => message.senderType === "user" &&
+        message.sender.id !== this.ownerOpenId() && this.groupMode(message.chat.id) === "work",
       isMention: (message) => this.isMention(message),
       ingest: (message, force) => this.ingest(message, force),
       ingestBatch: (messages) => this.ingestBatch(messages),
@@ -1364,7 +1362,13 @@ export class ProxyRuntime {
       ),
       intervalMs: Math.max(60_000, this.config.polling.intervalSeconds * 1000),
       overlapMs: this.config.polling.overlapSeconds * 1000,
-      lookbackMs: this.config.polling.lookbackSeconds * 1000,
+      // With no checkpoint, include the recovery window in the first paged scan.
+      lookbackMs: Math.max(
+        this.config.polling.lookbackSeconds,
+        this.config.recovery.enabled && this.config.recovery.onStartup && this.config.recovery.includeRelevantPlain
+          ? this.config.recovery.lookbackSeconds
+          : 0,
+      ) * 1000,
       pageSize: this.config.polling.pageSize,
       maxPages: this.config.polling.maxPages,
       maxMessagesPerRun: this.config.budget.maxMessagesPerRun,
