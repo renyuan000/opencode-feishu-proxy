@@ -1,7 +1,7 @@
 # 文档索引
 
-Updated: 2026-12-18
-Baseline: `a3682d5`
+Updated: 2026-12-19
+Baseline: `bd7e7bd`
 Status: current
 
 本文是仓库文档总入口。文档分为 **Current / Design / History / Audit** 四类；实现状态以代码和测试为准。
@@ -24,6 +24,7 @@ Status: current
 |------|------|------|
 | [REQUIREMENTS.md](REQUIREMENTS.md) | 需求基线 | 产品目标、状态机、能力矩阵、验收标准 |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | 当前架构 | 飞书优先的插件专用 Agent Harness 架构 |
+| [AUTO-REPLY-DESIGN.md](AUTO-REPLY-DESIGN.md) | 已实现 | 群内自动回复/浅答的触发、安全边界、通知卡与撤回 |
 | [CONTEXT-ASSEMBLY-DESIGN.md](CONTEXT-ASSEMBLY-DESIGN.md) | 部分实现 | 上下文分层、画像、滚动摘要、预算 |
 | [MEMORY-DESIGN.md](MEMORY-DESIGN.md) | 设计/部分实现 | 证据、长期记忆、事件单元、会话设计 |
 | [MESSAGE-STORAGE-DESIGN.md](MESSAGE-STORAGE-DESIGN.md) | 设计/部分实现 | 消息归档、引用链、跨聊天来源、清理 |

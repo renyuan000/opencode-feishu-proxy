@@ -1,7 +1,7 @@
 # Open Issues
 
-Updated: 2026-12-18
-Baseline: `a3682d5`
+Updated: 2026-12-19
+Baseline: `bd7e7bd`
 Status: current (issues / gaps only)
 
 This file tracks known open issues and current gaps. **Historical issues already
@@ -239,6 +239,11 @@ fixed should not remain as current blockers.** Current behavior reference:
   structural reply/thread links. Remaining gap: semantic topic selection when
   there is no structure and no lexical overlap.
 
+## 保留策略决策（2026-12-19）
+
+- 设计默认：证据/原文按 720 天滚动保留（`MEMORY-DESIGN.md`、`evidence.retentionDays=720`）。
+- 当前部署配置：`messageRetention.enabled=false`（原始消息归档不做自动清理），与设计默认不同属于**部署决策**，不是代码冲突；如需清理，显式改为 `true` 并设置 `days`。
+
 ## P1 Documents / context hygiene
 
 - Extracted document text must not live in `chat-context.json`.
@@ -299,7 +304,7 @@ Conclusions:
 - 已加入本地提取质量分与 flags，不调用模型。
 - 任务分析只加载源消息/回复链明确相关的文档，避免无关最近文件注入。
 - 文档先给目录，再在预算内给章节；大文档且有目录时用便宜模型选章节，小文档不额外调用模型。
-- 扫描件 PDF 在 `pdftotext` 无文本/过少时，会渲染前若干页（默认 5 页）为 PNG 并走本地 OCR（`extractDocument` 返回 `extractor=pdf-ocr`、`pagesProcessed`）；大文档即使没有目录也会进入模型选块（展示分块预览供选择）；超大文档（超过本次预算）会生成并缓存 map-reduce 摘要（分片要点合并，缓存于 `.summary.json`，Reduce 失败回退拼接分片要点）；仍待实现扫描件逐页视觉兜底。
+- 扫描件 PDF 在 `pdftotext` 无文本/过少时，会渲染前若干页（默认 5 页）为 PNG 并走本地 OCR（`extractDocument` 返回 `extractor=pdf-ocr`、`pagesProcessed`）；大文档即使没有目录也会进入模型选块（展示分块预览供选择）；超大文档（超过本次预算）会生成并缓存 map-reduce 摘要（分片要点合并，缓存于 `.summary.json`，Reduce 失败回退拼接分片要点）；扫描件逐页视觉兜底暂缓实现（成本与评测成本高）。
 
 ## P1 Card deletion / reminder cleanup（2026-12-13 / 2026-12-16 更新）
 
@@ -348,11 +353,12 @@ Conclusions:
 - 自动回复通知卡生成中→完成同卡原地更新，撤回/接受/失败取消均更新同卡，更新失败降级新卡。
 - 代答审批卡支持卡片内表单直接编辑草稿；纯致谢/确认类 @我 跳过；已处理卡片带「关闭」。
 - 仍有少量有意保留的纯文本通知（安全告警/claim/报告正文/卡片失败兜底），未强制 CI 断言“业务通知必须用卡片”；群摘要未送达通知已持久化重试。
-- 私聊流式回复卡：长期生成超过 `cards.streamIntervalMs`（默认 5 秒，最小 1 秒）时，私聊卡片按间隔原地更新已生成文本，完成同卡显示最终回答；完成/取消后忽略迟到增量；最终更新失败撤回卡片并降级文本回复。群聊不做逐 token 流式刷屏。
+- 私聊流式回复卡：长期生成超过 `cards.streamIntervalMs`（默认 5 秒，最小 1 秒）时，私聊卡片按间隔原地更新已生成文本，完成同卡显示最终回答；完成/取消后忽略迟到增量；最终更新失败撤回卡片并降级文本回复。超长回答卡片仅显示截断预览，并补发分片文本，卡片不是唯一交付路径。群聊不做逐 token 流式刷屏。
+- 多仓库交付：每个目标仓库的 push/merge/tag/PR 进度持久化到执行记录，部分失败后重试只处理未完成仓库；创建 PR 前检查 `gh auth status`，`gh` 报已存在 PR 时复用其中的链接，并写 push 审批记录。
 
 ### P1 / 上下文、文档、运维（仍未完成）
 
-- 在线文档已支持按问题关键词选章（含无目录大文档）；任务分析中的大文档无目录时也会用模型按分块预览选块；超大文档生成并缓存 map-reduce 摘要；扫描件 PDF 已有本地 OCR 兜底（前 5 页可配置）；扫描件视觉兜底仍未完成。
+- 在线文档已支持按问题关键词选章（含无目录大文档）；任务分析中的大文档无目录时也会用模型按分块预览选块；超大文档生成并缓存 map-reduce 摘要；扫描件 PDF 已有本地 OCR 兜底（前 5 页可配置）；逐页视觉兜底**暂缓**（成本高、需多模态模型与人工评测，先观察本地 OCR 覆盖率）。
 - 跨聊天来源元数据与 owner-only 隐私门控仍部分实现。
 - `budget.maxExecutionsPerDay` 已按自然日强制；token 预算新增 `budget.maxTokensPerDay`，已覆盖 filter/reply/analysis/review/execution/bot_analysis/dm_summary 记账并在超限时拒绝新调用；单轮 `maxTokensPerRun` 仍仅覆盖筛选。
 - 轮询截断已改为跨 tick 保留 nextCursor 连续分页，完成后才推进游标；单发送人消息上限不再丢消息；群摘要关注项全部持久化并显示前 20 条；权限/问题事件只处理已知 session；question 文本回复不再吞掉普通私聊，重复提交与自动拒绝失败已保护；watchdog 恢复卡死会话前跳过待处理交互会话；群自动回复透传取消信号。

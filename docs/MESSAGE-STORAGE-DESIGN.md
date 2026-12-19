@@ -1,7 +1,7 @@
 # 消息存储与消息管理设计
 
-> Updated: 2026-12-18
-> Baseline: `a3682d5`
+> Updated: 2026-12-19
+> Baseline: `bd7e7bd`
 > Status: design
 > Note: 目标方案与当前实现差距见文内；当前运行事实以 FEATURES/ARCHITECTURE 为准。
 

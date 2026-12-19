@@ -1,9 +1,9 @@
 # opencode-atme-proxy 需求文档
 
-> Updated: 2026-11-15
-> Baseline: see document body / commit history
-> Status: design
-> Note: 原始需求基线；后续实现与设计修订以 Current/Design 文档为准。
+> Updated: 2026-12-19
+> Baseline: `bd7e7bd`
+> Status: design（原始 v0.2 需求保留；2026-12-19 实现校准见下）
+> Note: 原始需求基线；与当前实现冲突处，以本文「2026-12-19 实现校准」及 Current/Design 文档为准。
 
 
 | 项目     | 内容                                                               |
@@ -13,6 +13,23 @@
 | 状态     | 待最终确认；确认后进入 M0 能力验证，M0 只写验证脚本，不写正式业务代码 |
 | 前版     | v0.1（2026-11-15 评审稿）                                            |
 | 需求来源 | 原始需求 + 2026-11-15 范围澄清（任务闭环、多平台框架）+ v0.1 审核意见 |
+
+## 2026-12-19 实现校准（相对 v0.2）
+
+v0.2 为 2026-11-15 原始需求稿；以下条目已被后续实现取代或补齐，评审时以本节为准：
+
+| 主题 | v0.2 原文 | 当前实现 |
+|---|---|---|
+| 多平台 | 多平台框架为 P0 | 框架保留（`PlatformAdapter`/`OpenCodeBridge`/`LlmClient`），当前只实现飞书适配器 |
+| 图片/文件 | 首期不做深度提取 | 已实现图片 OCR/视觉摘要、PDF/Office/Excel/HTML 文本提取、扫描件 PDF 本地 OCR（前 5 页）、超大文档 map-reduce 摘要（见 `FILE-INGESTION-DESIGN.md`） |
+| D2 @我 自动代答 | 默认关闭，先请示 | 保留审批门禁；owner 直答由 `reply.fastReply` 控制（默认启用兜底），群内普通问题浅答由 `reply.groupAutoReply`（默认启用，每批 1 条、60s 冷却、高置信度/短文本/无承诺/非深度）控制；只有 owner 私聊允许 `question`；详见 `AUTO-REPLY-DESIGN.md` |
+| D13 状态存储 | JSON 文件 | 每群 `cache/state.db`（SQLite）保存任务快照、消息/卡片/会话映射、通知、事件；旧 JSON 首启导入；消息归档按季 `messages/YYYY/qN.db` |
+| 交互桥接 | 未涉及 | 已实现 owner-only `QuestionBridge` 与 `PermissionBridge`（SSE 订阅、15 分钟自动拒绝、会话归属过滤、watchdog 对账） |
+| 可靠性 | 未涉及 | 每日 token/执行预算、OpenCode watchdog、session 对账/空闲清理、worktree TTL、日志轮转、卡片更新重试/快速回调、owner digest 持久重试 |
+| 交付 | push/PR 二次审批 | 已实现推送分支/推送并创建 PR（需 `allowPush` 且本机 `gh` 已登录）/合并主干/打 tag/暂不处理，按目标仓库记录进度，部分失败可安全重试 |
+| 私聊回复 | 未涉及 | 长回答超过 `cards.streamIntervalMs`（默认 5s）使用流式回复卡原地更新，超长时卡片截断并补发完整文本分片 |
+
+当前完整行为以 `FEATURES.md`、`CONFIG.md`、`ARCHITECTURE.md` 与 `OPEN-ISSUES.md` 为准。
 
 ## 本版变更（相对 v0.1）
 
@@ -1085,7 +1102,7 @@ type AuditEvent = {
 | 编号 | 决策                                                                 | 理由                                    |
 |------|----------------------------------------------------------------------|-----------------------------------------|
 | D1   | 运行形态：独立守护进程为主，OpenCode 插件入口作为可选包装              | 与 OpenCode 生命周期解耦，便于重启与调试 |
-| D2   | @我 自动代答默认关闭，先请示                                          | 准确率未验证前不冒用身份                |
+| D2   | ~~@我 自动代答默认关闭，先请示~~（2026-12-19 已校准：审批门禁保留；`reply.fastReply` / `reply.groupAutoReply` 控制直答，默认高置信度/短文本/非深度/无承诺；详见 `AUTO-REPLY-DESIGN.md`） | 准确率未验证前不冒用身份                |
 | D3   | @机器人 回复不加「（助手代答）」                                         | 机器人以自身身份回答，不是代用户发言     |
 | D4   | @我 与 @机器人 同时出现时，优先 @机器人                               | 显式对机器人说话，避免双回复             |
 | D5   | 公共消息可以生成任务候选                                             | 满足「不漏任务」，但执行仍需审批           |
@@ -1096,7 +1113,7 @@ type AuditEvent = {
 | D10  | 任务分析默认用主 Agent；筛选默认复用 OpenCode 模型，可选独立低成本模型 | 质量与成本平衡                          |
 | D11  | 群内回写默认关闭                                                     | 遵守「不 @ 不打扰」                       |
 | D12  | 飞书卡片先用旧版 JSON，适配器抽象渲染                                 | 参考实现可用，降低首期风险               |
-| D13  | 状态用 JSON 文件，后续再评估 SQLite                                   | 零原生依赖，便于迁移                     |
+| D13  | ~~状态用 JSON 文件，后续再评估 SQLite~~（2026-12-19 已校准：已使用 SQLite `state.db` + 季度消息库） | 零原生依赖，便于迁移                     |
 | D14  | 审批超时 24h；执行超时可配；失败重试上限 2 次                          | 避免无限挂起与烧 token                  |
 
 ### 10.2 待确认问题（仅 5 个）

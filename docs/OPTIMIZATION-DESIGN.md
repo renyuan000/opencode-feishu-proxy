@@ -637,12 +637,11 @@ tasks/
 - OpenCode 周期 watchdog（健康/恢复通知、pending 对账、孤立 busy session 自动恢复）
 - 卡片原地更新/重试/删卡、日志轮转、worktree TTL 清理、失效与空闲 session 清理
 
-当前未实现：
+当前未实现 / 暂缓：
 
-- map-reduce 文件摘要、扫描件 OCR/视觉兜底
+- 扫描件逐页视觉兜底（本地 OCR 已实现，视觉兜底暂缓：成本高、需多模态与评测）
 - 死信队列/定时日报（owner 侧主动汇报）
-- token 级流式卡片（私聊已实现，默认 5 秒节流）
-- PR 创建 hook
+- 已实现：map-reduce 文档摘要、扫描件 PDF 本地 OCR、私聊流式回复卡（默认 5 秒节流）、PR 创建（`deliver_pr`，需仓库 `allowPush` 与 `gh` 登录）
 
 ### 20.2 是否适合当前开发
 
