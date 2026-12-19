@@ -310,9 +310,11 @@ test("owner can view and recall a sent reply from the card", async () => {
     await runtime.ingest(dm("m1", "owner", "hello"));
     await new Promise((r) => setTimeout(r, 100));
     const stored = JSON.parse(await readGroupStateFile(dir, "sent-replies.json")) as {
-      replies: Array<{ id: string; status: string }>;
+      replies: Array<{ id: string; status: string; chatName?: string; senderLabel?: string }>;
     };
     assert.equal(stored.replies.length, 1);
+    assert.equal(stored.replies[0]?.chatName, "私聊");
+    assert.equal(stored.replies[0]?.senderLabel, "owner");
     const action = {
       platform: "feishu",
       actionId: "a1",

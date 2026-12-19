@@ -1,5 +1,6 @@
 import { createLogger } from "./logger.js";
 import type { Logger } from "./logger.js";
+import { parseOwnerCommand } from "./owner-command.js";
 import { readJsonFile, writeJsonAtomic } from "./util.js";
 
 export interface SentReplyRecord {
@@ -36,6 +37,10 @@ export class SentReplyStore {
     this.logger = logger ?? createLogger({ scope: "sent-replies" });
   }
 
+  private isCommandSource(sourceText: string): boolean {
+    return typeof sourceText === "string" && parseOwnerCommand(sourceText) !== undefined;
+  }
+
   async load(): Promise<void> {
     try {
       const data = await readJsonFile<SentReplyFile>(this.file, {
@@ -43,7 +48,8 @@ export class SentReplyStore {
         replies: [],
       });
       const cutoff = Date.now() - this.ttlMs;
-      this.replies = (Array.isArray(data.replies) ? data.replies : [])
+      const loaded = Array.isArray(data.replies) ? data.replies : [];
+      const kept = loaded
         .filter(
           (item): item is SentReplyRecord =>
             Boolean(item) &&
@@ -54,7 +60,14 @@ export class SentReplyStore {
             typeof item.sentAt === "number" &&
             item.sentAt >= cutoff,
         )
-        .slice(0, this.maxEntries);
+        .filter((item) => !this.isCommandSource(item.sourceText));
+      this.replies = kept.slice(0, this.maxEntries);
+      if (kept.length !== loaded.length) {
+        this.logger.info("dropped command-sourced sent replies", {
+          dropped: loaded.length - kept.length,
+        });
+        await this.flush();
+      }
     } catch (error) {
       this.replies = [];
       this.logger.error("failed to load sent replies; starting empty", {
@@ -70,7 +83,12 @@ export class SentReplyStore {
   listRecallable(limit = 5, now = Date.now()): SentReplyRecord[] {
     const windowMs = 24 * 3600_000;
     return this.replies
-      .filter((item) => item.status === "sent" && now - item.sentAt <= windowMs)
+      .filter(
+        (item) =>
+          item.status === "sent" &&
+          now - item.sentAt <= windowMs &&
+          !this.isCommandSource(item.sourceText),
+      )
       .slice(0, Math.max(0, limit));
   }
 

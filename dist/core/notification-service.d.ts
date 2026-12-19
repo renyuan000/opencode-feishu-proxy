@@ -60,6 +60,7 @@ export declare class NotificationService {
         messageId?: string;
     }>;
     sendToApprover(text: string): Promise<boolean>;
+    private sentReplyMeta;
     recordReplyCard(message: IncomingMessage, text: string, sentMessageId: string, replyToMessageId?: string): Promise<void>;
     safeReply(message: IncomingMessage, text: string, mentions?: Array<{
         id: string;

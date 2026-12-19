@@ -199,6 +199,18 @@ export class NotificationService {
     sendToApprover(text) {
         return this.sendToOwner(text);
     }
+    sentReplyMeta(message) {
+        const isDirect = message.chat.kind === "direct";
+        const chatName = message.chat.name ?? (isDirect ? "私聊" : undefined);
+        const fallbackName = isDirect
+            ? this.options.config.platforms.feishu.me.name
+            : undefined;
+        const senderLabel = message.sender.displayName ?? fallbackName ?? message.sender.id;
+        return {
+            ...(chatName ? { chatName } : {}),
+            senderLabel,
+        };
+    }
     async recordReplyCard(message, text, sentMessageId, replyToMessageId) {
         const replyTo = replyToMessageId ?? message.messageId;
         const previous = this.options.sentReplies.latestBySource?.(message.messageId);
@@ -215,11 +227,12 @@ export class NotificationService {
         this.options.outbound.add(key, message.chat.id);
         await this.options.outbound.flush().catch(() => undefined);
         try {
+            const meta = this.sentReplyMeta(message);
             await this.options.sentReplies.add({
                 platform: message.platform,
                 chatId: message.chat.id,
-                ...(message.chat.name ? { chatName: message.chat.name } : {}),
-                senderLabel: message.sender.displayName ?? message.sender.id,
+                ...(meta.chatName ? { chatName: meta.chatName } : {}),
+                senderLabel: meta.senderLabel,
                 sourceMessageId: message.messageId,
                 sentMessageId,
                 text,
@@ -273,11 +286,12 @@ export class NotificationService {
             this.options.outbound.add(key, message.chat.id);
             await this.options.outbound.flush();
             try {
+                const meta = this.sentReplyMeta(message);
                 await this.options.sentReplies.add({
                     platform: message.platform,
                     chatId: message.chat.id,
-                    ...(message.chat.name ? { chatName: message.chat.name } : {}),
-                    senderLabel: message.sender.displayName ?? message.sender.id,
+                    ...(meta.chatName ? { chatName: meta.chatName } : {}),
+                    senderLabel: meta.senderLabel,
                     sourceMessageId: message.messageId,
                     sentMessageId: result.messageId,
                     text,

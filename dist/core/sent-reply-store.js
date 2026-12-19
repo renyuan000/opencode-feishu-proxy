@@ -1,4 +1,5 @@
 import { createLogger } from "./logger.js";
+import { parseOwnerCommand } from "./owner-command.js";
 import { readJsonFile, writeJsonAtomic } from "./util.js";
 export class SentReplyStore {
     file;
@@ -13,6 +14,9 @@ export class SentReplyStore {
         this.maxEntries = maxEntries;
         this.logger = logger ?? createLogger({ scope: "sent-replies" });
     }
+    isCommandSource(sourceText) {
+        return typeof sourceText === "string" && parseOwnerCommand(sourceText) !== undefined;
+    }
     async load() {
         try {
             const data = await readJsonFile(this.file, {
@@ -20,7 +24,8 @@ export class SentReplyStore {
                 replies: [],
             });
             const cutoff = Date.now() - this.ttlMs;
-            this.replies = (Array.isArray(data.replies) ? data.replies : [])
+            const loaded = Array.isArray(data.replies) ? data.replies : [];
+            const kept = loaded
                 .filter((item) => Boolean(item) &&
                 typeof item.id === "string" &&
                 typeof item.chatId === "string" &&
@@ -28,7 +33,14 @@ export class SentReplyStore {
                 typeof item.text === "string" &&
                 typeof item.sentAt === "number" &&
                 item.sentAt >= cutoff)
-                .slice(0, this.maxEntries);
+                .filter((item) => !this.isCommandSource(item.sourceText));
+            this.replies = kept.slice(0, this.maxEntries);
+            if (kept.length !== loaded.length) {
+                this.logger.info("dropped command-sourced sent replies", {
+                    dropped: loaded.length - kept.length,
+                });
+                await this.flush();
+            }
         }
         catch (error) {
             this.replies = [];
@@ -43,7 +55,9 @@ export class SentReplyStore {
     listRecallable(limit = 5, now = Date.now()) {
         const windowMs = 24 * 3600_000;
         return this.replies
-            .filter((item) => item.status === "sent" && now - item.sentAt <= windowMs)
+            .filter((item) => item.status === "sent" &&
+            now - item.sentAt <= windowMs &&
+            !this.isCommandSource(item.sourceText))
             .slice(0, Math.max(0, limit));
     }
     get(id) {

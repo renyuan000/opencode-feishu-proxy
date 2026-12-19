@@ -21,6 +21,7 @@ export declare class SentReplyStore {
     private replies;
     private chain;
     constructor(file: string, ttlMs?: number, maxEntries?: number, logger?: Logger);
+    private isCommandSource;
     load(): Promise<void>;
     list(limit?: number): SentReplyRecord[];
     listRecallable(limit?: number, now?: number): SentReplyRecord[];

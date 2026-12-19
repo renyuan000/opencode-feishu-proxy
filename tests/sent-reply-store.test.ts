@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -77,6 +77,57 @@ test("only unexpired, unrecalled replies are recallable", async () => {
       store.listRecallable(5).map((item) => item.id),
       ["fresh"],
     );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("drops legacy command-sourced sent replies on load", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-sent-cmd-"));
+  try {
+    const now = Date.now();
+    const file = join(dir, "sent-replies.json");
+    await writeFile(
+      file,
+      JSON.stringify({
+        version: 1,
+        replies: [
+          {
+            id: "cmd",
+            platform: "feishu",
+            chatId: "oc_dm",
+            senderLabel: "cary",
+            sourceMessageId: "m_cmd",
+            sentMessageId: "om_cmd",
+            text: "群：产品-流分装置",
+            sourceText: "/画像",
+            sentAt: now,
+            status: "sent",
+          },
+          {
+            id: "real",
+            platform: "feishu",
+            chatId: "oc_dm",
+            chatName: "私聊",
+            senderLabel: "owner",
+            sourceMessageId: "m_real",
+            sentMessageId: "om_real",
+            text: "正常回答",
+            sourceText: "帮我看看",
+            sentAt: now,
+            status: "sent",
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const store = new SentReplyStore(file, 7 * 24 * 3600_000, 50, logger);
+    await store.load();
+    assert.deepEqual(store.listRecallable(10).map((item) => item.id), ["real"]);
+    const persisted = JSON.parse(
+      await readFile(file, "utf8"),
+    ) as { replies: Array<{ id: string }> };
+    assert.deepEqual(persisted.replies.map((item) => item.id), ["real"]);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

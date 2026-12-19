@@ -259,6 +259,23 @@ export class NotificationService {
     return this.sendToOwner(text);
   }
 
+  private sentReplyMeta(message: IncomingMessage): {
+    chatName?: string;
+    senderLabel: string;
+  } {
+    const isDirect = message.chat.kind === "direct";
+    const chatName = message.chat.name ?? (isDirect ? "私聊" : undefined);
+    const fallbackName = isDirect
+      ? (this.options.config.platforms.feishu.me.name as string | undefined)
+      : undefined;
+    const senderLabel =
+      message.sender.displayName ?? fallbackName ?? message.sender.id;
+    return {
+      ...(chatName ? { chatName } : {}),
+      senderLabel,
+    };
+  }
+
   async recordReplyCard(
     message: IncomingMessage,
     text: string,
@@ -280,11 +297,12 @@ export class NotificationService {
     this.options.outbound.add(key, message.chat.id);
     await this.options.outbound.flush().catch(() => undefined);
     try {
+      const meta = this.sentReplyMeta(message);
       await this.options.sentReplies.add({
         platform: message.platform,
         chatId: message.chat.id,
-        ...(message.chat.name ? { chatName: message.chat.name } : {}),
-        senderLabel: message.sender.displayName ?? message.sender.id,
+        ...(meta.chatName ? { chatName: meta.chatName } : {}),
+        senderLabel: meta.senderLabel,
         sourceMessageId: message.messageId,
         sentMessageId,
         text,
@@ -352,11 +370,12 @@ export class NotificationService {
       this.options.outbound.add(key, message.chat.id);
       await this.options.outbound.flush();
       try {
+        const meta = this.sentReplyMeta(message);
         await this.options.sentReplies.add({
           platform: message.platform,
           chatId: message.chat.id,
-          ...(message.chat.name ? { chatName: message.chat.name } : {}),
-          senderLabel: message.sender.displayName ?? message.sender.id,
+          ...(meta.chatName ? { chatName: meta.chatName } : {}),
+          senderLabel: meta.senderLabel,
           sourceMessageId: message.messageId,
           sentMessageId: result.messageId,
           text,
