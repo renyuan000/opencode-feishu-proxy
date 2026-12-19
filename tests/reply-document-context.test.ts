@@ -160,3 +160,54 @@ test("failed online document read explains likely authorization causes", async (
   assert.match(docs[0]!, /sheets:spreadsheet:readonly/);
   assert.match(docs[0]!, /协作者/);
 });
+
+test("owner direct sheet link injects outline only without pulling full cells", async () => {
+  let fetches = 0;
+  let inspected = 0;
+  const service = new ReplyContextService({
+    config: { opencode: { sessionTitlePrefix: "atme" } } as any,
+    chatContext: {} as any,
+    platform: {
+      inspectOnlineDocument: async (url: string) => {
+        inspected += 1;
+        return {
+          url,
+          kind: "sheets",
+          token: "T1",
+          title: "工作日志",
+          sheets: [{ id: "s1", title: "日志", rowCount: 800, columnCount: 10 }],
+        };
+      },
+      fetchDocumentText: async () => {
+        fetches += 1;
+        return { title: "工作日志", text: "不应被一次性拉取", url: "https://x/sheets/T1" };
+      },
+    } as any,
+    sessionManager: {} as any,
+    llm: {} as any,
+    logger: { info() {}, warn() {}, debug() {}, error() {}, child() { return this; } } as any,
+    replyOptions: { defaultStyle: "concise", maxChars: 320, detailMaxChars: 1000, detailTriggers: [] } as any,
+    readOnlyPermission: [],
+    ownerOpenId: () => "owner",
+    documentRelevance: () => undefined,
+  } as any);
+  const message: IncomingMessage = {
+    platform: "feishu",
+    messageId: "m5",
+    chat: { id: "dm", kind: "direct" },
+    sender: { platform: "feishu", id: "owner" },
+    senderType: "user",
+    text: "这个表有什么 https://x.feishu.cn/sheets/T1",
+    mentions: [],
+    createdAt: Date.now(),
+    rawType: "text",
+  };
+  const docs = await service.loadLinkedDocuments(message, []);
+  assert.equal(inspected, 1);
+  assert.equal(fetches, 0);
+  assert.equal(docs.length, 1);
+  assert.match(docs[0]!, /在线表格：工作日志/);
+  assert.match(docs[0]!, /日志（sheetId=s1，800 行 × 10 列）/);
+  assert.match(docs[0]!, /未自动拉取单元格内容/);
+  assert.doesNotMatch(docs[0]!, /不应被一次性拉取/);
+});

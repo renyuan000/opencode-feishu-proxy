@@ -568,6 +568,27 @@ export class FeishuAdapter implements PlatformAdapter {
     return this.documentReader.fetchDocumentText(url);
   }
 
+  inspectOnlineDocument(url: string) {
+    return this.documentReader.inspectDocument(url);
+  }
+
+  readOnlineSheet(url: string, sheet: string | undefined, range: string | undefined) {
+    return this.documentReader.readSheetRange(url, sheet, range);
+  }
+
+  writeOnlineSheet(
+    url: string,
+    sheet: string | undefined,
+    range: string | undefined,
+    values: unknown[][],
+  ) {
+    return this.documentReader.writeSheetRange(url, sheet, range, values);
+  }
+
+  appendOnlineSheetRows(url: string, sheet: string | undefined, values: unknown[][]) {
+    return this.documentReader.appendSheetRows(url, sheet, values);
+  }
+
   async fetchResource(
     messageId: string,
     key: string,

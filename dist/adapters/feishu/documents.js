@@ -71,6 +71,264 @@ export class FeishuDocumentReader {
             return undefined;
         }
     }
+    parseUrl(url) {
+        const match = url.match(/(?:\/wiki\/|\/docx\/|\/docs\/|\/sheets\/)([A-Za-z0-9_-]+)/);
+        if (!match?.[1])
+            return undefined;
+        const kind = url.includes("/wiki/")
+            ? "wiki"
+            : url.includes("/docx/")
+                ? "docx"
+                : url.includes("/sheets/")
+                    ? "sheets"
+                    : "docs";
+        return { kind, token: match[1] };
+    }
+    async resolveTarget(url) {
+        const parsed = this.parseUrl(url);
+        if (!parsed)
+            return undefined;
+        if (parsed.kind !== "wiki") {
+            return { kind: parsed.kind, token: parsed.token };
+        }
+        const node = await this.options.client.request({
+            method: "GET",
+            url: "/open-apis/wiki/v2/spaces/get_node",
+            params: { token: parsed.token },
+        });
+        if (node?.code !== 0 || !node?.data?.node?.obj_token) {
+            this.options.logger.warn("Feishu wiki node read failed", {
+                url,
+                code: node?.code,
+                msg: node?.msg,
+            });
+            return undefined;
+        }
+        const objType = node.data.node.obj_type;
+        const kind = objType === "sheet" ? "sheets" : objType === "docx" ? "docx" : objType === "doc" ? "docs" : undefined;
+        if (!kind) {
+            this.options.logger.info("unsupported Feishu wiki object", { url, objType });
+            return undefined;
+        }
+        return {
+            kind,
+            token: node.data.node.obj_token,
+            ...(typeof node.data.node.title === "string" ? { title: node.data.node.title } : {}),
+        };
+    }
+    async spreadsheetMeta(token, url) {
+        const meta = await this.options.client.request({
+            method: "GET",
+            url: `/open-apis/sheets/v2/spreadsheets/${encodeURIComponent(token)}/metainfo`,
+        });
+        if (meta?.code !== 0) {
+            this.options.logger.warn("Feishu spreadsheet metainfo failed", {
+                ...(url ? { url } : {}),
+                code: meta?.code,
+                msg: meta?.msg,
+            });
+            return undefined;
+        }
+        const rawSheets = meta?.data?.sheets ?? meta?.data?.spreadsheet?.sheets ?? [];
+        if (!Array.isArray(rawSheets))
+            return undefined;
+        const sheets = [];
+        for (const sheet of rawSheets) {
+            const id = sheet?.sheet_id ?? sheet?.sheetId ?? sheet?.id;
+            if (typeof id !== "string" || !id)
+                continue;
+            const rowCount = Number(sheet.row_count ??
+                sheet.rowCount ??
+                sheet.grid_properties?.row_count ??
+                sheet.gridProperties?.rowCount ??
+                0);
+            const columnCount = Number(sheet.column_count ??
+                sheet.columnCount ??
+                sheet.grid_properties?.column_count ??
+                sheet.gridProperties?.columnCount ??
+                0);
+            sheets.push({
+                id,
+                title: typeof sheet.title === "string" && sheet.title ? sheet.title : id,
+                ...(rowCount > 0 ? { rowCount } : {}),
+                ...(columnCount > 0 ? { columnCount } : {}),
+            });
+        }
+        return {
+            ...(typeof meta?.data?.properties?.title === "string"
+                ? { title: meta.data.properties.title }
+                : meta?.data?.spreadsheet?.title
+                    ? { title: String(meta.data.spreadsheet.title) }
+                    : {}),
+            sheets,
+        };
+    }
+    resolveSheet(sheets, ref) {
+        const value = (ref ?? "").trim();
+        if (!value)
+            return sheets[0];
+        if (/^\d+$/.test(value))
+            return sheets[Number(value) - 1];
+        return (sheets.find((sheet) => sheet.id === value || sheet.title === value) ??
+            sheets.find((sheet) => sheet.title.toLowerCase() === value.toLowerCase()));
+    }
+    normalizeRange(sheetId, range) {
+        const value = (range ?? "").trim();
+        if (!value)
+            return `${sheetId}!A1`;
+        if (value.includes("!"))
+            return value;
+        return `${sheetId}!${value}`;
+    }
+    async inspectDocument(url) {
+        try {
+            const target = await this.resolveTarget(url);
+            if (!target)
+                return undefined;
+            if (target.kind === "sheets") {
+                const meta = await this.spreadsheetMeta(target.token, url);
+                if (!meta)
+                    return undefined;
+                return {
+                    url,
+                    kind: "sheets",
+                    token: target.token,
+                    ...(target.title ?? meta.title ? { title: target.title ?? meta.title } : {}),
+                    sheets: meta.sheets,
+                };
+            }
+            return {
+                url,
+                kind: target.kind,
+                token: target.token,
+                ...(target.title ? { title: target.title } : {}),
+            };
+        }
+        catch (error) {
+            this.options.logger.warn("Feishu document inspect failed", { url, error: toErrorMessage(error) });
+            return undefined;
+        }
+    }
+    async readSheetRange(url, sheetRef, range) {
+        try {
+            const target = await this.resolveTarget(url);
+            if (!target || target.kind !== "sheets")
+                return undefined;
+            const meta = await this.spreadsheetMeta(target.token, url);
+            if (!meta)
+                return undefined;
+            const sheet = this.resolveSheet(meta.sheets, sheetRef);
+            if (!sheet)
+                return undefined;
+            const fullRange = this.normalizeRange(sheet.id, range);
+            const response = await this.options.client.request({
+                method: "GET",
+                url: `/open-apis/sheets/v2/spreadsheets/${encodeURIComponent(target.token)}/values/${encodeURIComponent(fullRange)}`,
+                params: { valueRenderOption: "ToString", dateTimeRenderOption: "FormattedString" },
+            });
+            if (response?.code !== 0) {
+                this.options.logger.warn("Feishu sheet range read failed", {
+                    url,
+                    range: fullRange,
+                    code: response?.code,
+                    msg: response?.msg,
+                });
+                return undefined;
+            }
+            const values = response?.data?.valueRange?.values ?? response?.data?.values ?? [];
+            return {
+                url,
+                sheetId: sheet.id,
+                sheetTitle: sheet.title,
+                range: fullRange,
+                values: Array.isArray(values) ? values : [],
+            };
+        }
+        catch (error) {
+            this.options.logger.warn("Feishu sheet range read failed", { url, error: toErrorMessage(error) });
+            return undefined;
+        }
+    }
+    async writeSheetRange(url, sheetRef, range, values) {
+        try {
+            const target = await this.resolveTarget(url);
+            if (!target || target.kind !== "sheets")
+                return undefined;
+            const meta = await this.spreadsheetMeta(target.token, url);
+            if (!meta)
+                return undefined;
+            const sheet = this.resolveSheet(meta.sheets, sheetRef);
+            if (!sheet)
+                return undefined;
+            const fullRange = this.normalizeRange(sheet.id, range);
+            const response = await this.options.client.request({
+                method: "PUT",
+                url: `/open-apis/sheets/v2/spreadsheets/${encodeURIComponent(target.token)}/values`,
+                data: { valueRange: { range: fullRange, values } },
+            });
+            if (response?.code !== 0) {
+                this.options.logger.warn("Feishu sheet range write failed", {
+                    url,
+                    range: fullRange,
+                    code: response?.code,
+                    msg: response?.msg,
+                });
+                return undefined;
+            }
+            const updatedCells = response?.data?.updatedCells;
+            return {
+                url,
+                sheetId: sheet.id,
+                range: fullRange,
+                ...(typeof updatedCells === "number" ? { updatedCells } : {}),
+            };
+        }
+        catch (error) {
+            this.options.logger.warn("Feishu sheet range write failed", { url, error: toErrorMessage(error) });
+            return undefined;
+        }
+    }
+    async appendSheetRows(url, sheetRef, values) {
+        try {
+            const target = await this.resolveTarget(url);
+            if (!target || target.kind !== "sheets")
+                return undefined;
+            const meta = await this.spreadsheetMeta(target.token, url);
+            if (!meta)
+                return undefined;
+            const sheet = this.resolveSheet(meta.sheets, sheetRef);
+            if (!sheet)
+                return undefined;
+            const width = values.reduce((max, row) => Math.max(max, Array.isArray(row) ? row.length : 0), 1);
+            const range = `${sheet.id}!A1:${columnLetter(width)}1`;
+            const response = await this.options.client.request({
+                method: "POST",
+                url: `/open-apis/sheets/v2/spreadsheets/${encodeURIComponent(target.token)}/values_append`,
+                data: { valueRange: { range, values } },
+            });
+            if (response?.code !== 0) {
+                this.options.logger.warn("Feishu sheet append failed", {
+                    url,
+                    range,
+                    code: response?.code,
+                    msg: response?.msg,
+                });
+                return undefined;
+            }
+            const updatedRange = response?.data?.tableRange ??
+                response?.data?.updatedRange ??
+                response?.data?.valueRange?.range;
+            return {
+                url,
+                sheetId: sheet.id,
+                ...(typeof updatedRange === "string" ? { updatedRange } : {}),
+            };
+        }
+        catch (error) {
+            this.options.logger.warn("Feishu sheet append failed", { url, error: toErrorMessage(error) });
+            return undefined;
+        }
+    }
     async readSpreadsheet(token, url) {
         try {
             const meta = await this.options.client.request({

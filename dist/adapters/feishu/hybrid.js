@@ -65,6 +65,18 @@ export class HybridFeishuAdapter {
     fetchDocumentText(url) {
         return this.adapter.fetchDocumentText(url);
     }
+    inspectOnlineDocument(url) {
+        return this.adapter.inspectOnlineDocument(url);
+    }
+    readOnlineSheet(url, sheet, range) {
+        return this.adapter.readOnlineSheet(url, sheet, range);
+    }
+    writeOnlineSheet(url, sheet, range, values) {
+        return this.adapter.writeOnlineSheet(url, sheet, range, values);
+    }
+    appendOnlineSheetRows(url, sheet, values) {
+        return this.adapter.appendOnlineSheetRows(url, sheet, values);
+    }
     fetchResource(messageId, key, kind) {
         return this.adapter.fetchResource(messageId, key, kind);
     }

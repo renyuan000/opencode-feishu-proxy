@@ -54,7 +54,7 @@
 | 连接 | 协议 | 用途 |
 |---|---|---|
 | 飞书事件 | WebSocket（双向长连接） | 实时事件：消息、@、卡片回调、撤回、进群 |
-| 飞书 API | HTTPS REST | 发/回复消息、更新/撤回卡片、拉历史、下载资源、读文档 |
+| 飞书 API | HTTPS REST | 发/回复消息、更新/撤回卡片、拉历史、下载资源、读文档；owner 私聊显式请求时读写在线表格范围/公式 |
 | OpenCode API | HTTP | session 管理、prompt、权限/问题作答、健康检查 |
 | OpenCode 事件 | SSE（单向推送） | 权限请求、question 请求、session 状态、流式文本增量 |
 | 外部筛选模型（可选） | HTTPS | 仅 `filter.mode="external"` 且允许外部模型时直连 |

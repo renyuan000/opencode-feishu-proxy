@@ -1,0 +1,37 @@
+export type OnlineDocumentKind = "sheets" | "docx" | "docs";
+
+export interface OnlineSheetInfo {
+  id: string;
+  title: string;
+  rowCount?: number;
+  columnCount?: number;
+}
+
+export interface OnlineDocumentInfo {
+  url: string;
+  kind: OnlineDocumentKind;
+  token: string;
+  title?: string;
+  sheets?: OnlineSheetInfo[];
+}
+
+export interface OnlineSheetReadResult {
+  url: string;
+  sheetId: string;
+  sheetTitle?: string;
+  range: string;
+  values: unknown[][];
+}
+
+export interface OnlineSheetWriteResult {
+  url: string;
+  sheetId: string;
+  range: string;
+  updatedCells?: number;
+}
+
+export interface OnlineSheetAppendResult {
+  url: string;
+  sheetId: string;
+  updatedRange?: string;
+}

@@ -479,6 +479,18 @@ export class FeishuAdapter {
     async fetchDocumentText(url) {
         return this.documentReader.fetchDocumentText(url);
     }
+    inspectOnlineDocument(url) {
+        return this.documentReader.inspectDocument(url);
+    }
+    readOnlineSheet(url, sheet, range) {
+        return this.documentReader.readSheetRange(url, sheet, range);
+    }
+    writeOnlineSheet(url, sheet, range, values) {
+        return this.documentReader.writeSheetRange(url, sheet, range, values);
+    }
+    appendOnlineSheetRows(url, sheet, values) {
+        return this.documentReader.appendSheetRows(url, sheet, values);
+    }
     async fetchResource(messageId, key, kind = "image") {
         const resource = this.client.im?.v1?.messageResource;
         if (!resource || typeof resource.get !== "function") {

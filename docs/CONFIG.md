@@ -30,7 +30,7 @@ atme-proxy init --auto-filter-model
 扫码会预填：
 
 - 机器人能力（`preset: false` 的最小机器人模板）
-- scopes：`im:message.group_at_msg:readonly`、`im:message.group_msg`、`im:message.p2p_msg:readonly`、`im:message:readonly`、`im:message:send_as_bot`、`im:chat:readonly`、`im:chat.members:bot_access`、`sheets:spreadsheet:readonly`、`docx:document:readonly`、`wiki:wiki:readonly`、`im:resource`、`contact:user.base:readonly`
+- scopes：`im:message.group_at_msg:readonly`、`im:message.group_msg`、`im:message.p2p_msg:readonly`、`im:message:readonly`、`im:message:send_as_bot`、`im:chat:readonly`、`im:chat.members:bot_access`、`sheets:spreadsheet`、`docx:document`、`wiki:wiki:readonly`、`im:resource`、`contact:user.base:readonly`
 - 事件：`im.message.receive_v1`、`im.message.recalled_v1`、`im.chat.member.bot.added_v1`、`im.chat.member.bot.deleted_v1`、`im.chat.updated_v1`
 - 回调：`card.action.trigger`
 
@@ -159,7 +159,8 @@ ATME_OPENCODE_URL=http://127.0.0.1:19876
 - 超大文档（超过本次分析文档字符预算）会按分块做 map-reduce 摘要（复用筛选模型链、每批最多 8000 字符、最多 6 批），结果缓存到文档目录 `.summary.json`（`chars` 不匹配时视为失效）；文档重新保存会清除旧摘要。
 - **私聊流式回复卡**：owner 私聊由 OpenCode 生成回答时，超过 `cards.streamIntervalMs`（默认 5 秒，最小 1 秒）后把当前已生成文本呈现为一张回复卡并按同一间隔原地更新；完成后同卡更新为最终回答；若在首个间隔内就生成完成则不创建卡片、沿用原文本回复。回答超过卡片上限（3500 字）时卡片只显示末尾预览，并自动补发分片文本，避免截断丢内容。流式期间拒绝迟到增量，最终更新失败重试一次后撤回卡片并降级文本回复；群聊不做逐 token 流式。
 - **交付幂等**：每个目标仓库的 push/merge/tag/PR 进度写入执行记录，多仓库部分失败后重试只处理未完成仓库；`gh pr create` 前检查登录态，遇到已存在 PR 时复用链接。
-- **在线文档读取**：`/docx/`、`/wiki/`、`/sheets/`、`/docs/` 链接会被读取；docx 用 `raw_content`，旧 doc 用 `doc/v2/raw_content`，sheet 用 `metainfo` + `values`（按实际行列数，最多前 10 张/2000 行/52 列），wiki 先 `get_node` 再按 `obj_type` 分派。owner 私聊实时拉取并刷新 `document-cache.json`，群聊仍用 7 天缓存并按相关度门控。读取失败会在上下文里提示可能缺少应用权限或机器人未被添加为协作者。仅支持读取，不包含在线文档写回。
+- **在线文档读取与表格写入**：`/docx/`、`/wiki/`、`/sheets/`、`/docs/` 链接会被识别。owner 私聊里表格链接默认只注入**工作表列表/行列数**，不会自动拉取整张表；需要数据时由模型通过 `feishu_sheet` 工具按范围读取（单次最多 5000 单元格、80KB），文档/ wiki 先 `get_node` 再按 `obj_type` 分派。`write`/`append`/`formula` 写操作只有在 owner 当前私聊消息里明确说出“修改/更新/写入/追加/填表/写公式”等写意图且链接在当前消息中时才允许执行；只问问题/统计时只能用 `read`。写入调用飞书 `sheets/v2/.../values`、`values_append`；公式以 `=SUM(...)` 形式写入单元格。群聊不开放写入和工具调用。读取/写入失败会提示应用 scope 或协作者权限问题。
+- **飞书开放平台权限（编辑在线表格必需）**：在「权限管理」开通并发布版本：`sheets:spreadsheet`（读+写，替代 `sheets:spreadsheet:readonly`）、如需改文档加 `docx:document`（替代 `docx:document:readonly`）、wiki 读取用 `wiki:wiki:readonly`（或 `wiki:wiki`）。同时把机器人 `任元的研发助手 bot` 加为文档/表格协作者并给「可编辑」。只开只读 scope 时 API 会返回无权限；改完 scope 需重新发布应用并由管理员审批。
 - 扫描件 PDF 在 `pdftotext` 文本为空或过少（<80 可见字符）时，用 `pdftoppm` 渲染前 5 页并走本地 OCR（`ocr.provider/language/timeoutMs/maxChars` 生效，结果 `extractor=pdf-ocr` 且 `pagesProcessed` 记录页号）；OCR 不可用时回退原始 `pdftotext` 结果。
 - 同一任务只保留一张卡片：候选卡、分析/执行进度卡、任务状态卡与开发审批卡会原地复用同一 `messageId`，不再重复发新卡；分析中收到相关补充会原地更新进度卡，并在同一分析会话上下文里续跑。
 - `context.taskMergeWindowSeconds` / `context.taskMergeMaxMessages`（默认 300 秒 / 8 条）：同一发送人在 `@我`/`@机器人` 前后连续、中间无他人打断的消息会合并进同一任务上下文；任务分析中后续相同发送人的关联消息会追加为补充并更新卡片，不再新建重复候选任务。

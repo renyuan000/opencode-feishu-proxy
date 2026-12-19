@@ -75,6 +75,14 @@ import { parsePermissionReply, PermissionBridge } from "./permission-bridge.js";
 import { QuestionBridge } from "./question-bridge.js";
 import { OpenCodeStreamHub } from "./stream-hub.js";
 import { StreamingCard } from "./streaming-card.js";
+import {
+  ONLINE_DOC_TOOL_INSTRUCTIONS,
+  executeOnlineDocToolCall,
+  extractFeishuDocUrls,
+  formatOnlineDocToolResult,
+  isExplicitDocWriteRequest,
+  parseOnlineDocToolCall,
+} from "./online-doc-tool.js";
 import { ScopedTaskLinks } from "./task-links.js";
 import { ScopedTaskEvents } from "./task-events.js";
 import { ReplyService } from "./reply-service.js";
@@ -5406,15 +5414,27 @@ export class ProxyRuntime {
           if (controller.signal.aborted || this.dedup.has(dedupKey, message.chat.id)) return;
           const style = detectReplyStyle(promptMessage, this.replyOptions);
           const streamCard = this.createOwnerDmStreamingCard(message);
+          const stream = streamCard ? (text: string) => streamCard.push(text) : undefined;
           let reply: string;
           try {
-            reply = await this.askOpenCode(
-              promptMessage,
-              style,
-              controller.signal,
-              "answer",
-              streamCard ? (text) => streamCard.push(text) : undefined,
-            );
+            const docUrls = this.ownerDmDocUrls(message);
+            reply =
+              docUrls.length > 0 && this.options.platform.inspectOnlineDocument
+                ? await this.askOwnerDmWithDocTools(
+                    message,
+                    promptMessage,
+                    style,
+                    controller.signal,
+                    stream,
+                    docUrls,
+                  )
+                : await this.askOpenCode(
+                    promptMessage,
+                    style,
+                    controller.signal,
+                    "answer",
+                    stream,
+                  );
           } catch (error) {
             await streamCard?.cancel();
             throw error;
@@ -7814,15 +7834,96 @@ export class ProxyRuntime {
     });
   }
 
+  private ownerDmDocUrls(message: IncomingMessage): string[] {
+    const direct = extractFeishuDocUrls(message.text);
+    if (direct.length > 0) return direct;
+    const recent = this.chatContext.recent(`${message.platform}:${message.chat.id}`, 30);
+    return [...new Set(recent.flatMap((item) => extractFeishuDocUrls(item.text)))].slice(-3);
+  }
+
+  private async askOwnerDmWithDocTools(
+    original: IncomingMessage,
+    promptMessage: IncomingMessage,
+    style: ReplyStyle,
+    signal: AbortSignal,
+    stream: ((text: string) => void) | undefined,
+    allowedUrls: string[],
+  ): Promise<string> {
+    const allowWrite = isExplicitDocWriteRequest(original.text);
+    const toolResults: string[] = [];
+    const streamNormalText = (text: string): void => {
+      if (!stream) return;
+      const trimmed = text.trimStart();
+      if (trimmed.startsWith("{") || trimmed.startsWith("```")) return;
+      stream(text);
+    };
+    for (let step = 0; step < 5; step += 1) {
+      if (signal.aborted) throw signal.reason;
+      const finalStep = step === 4;
+      const raw = await this.askOpenCode(
+        promptMessage,
+        style,
+        signal,
+        "answer",
+        streamNormalText,
+        {
+          ...(finalStep
+            ? {
+                toolInstructions:
+                  "这是最后一次回复机会：不要再调用工具，请直接用中文总结已获得的结果并回答 owner。",
+              }
+            : { toolInstructions: ONLINE_DOC_TOOL_INSTRUCTIONS }),
+          ...(toolResults.length > 0 ? { toolResults } : {}),
+          skipLengthEnforce: true,
+        },
+      );
+      const call = parseOnlineDocToolCall(raw);
+      if (!call) {
+        return finalStep ? raw : raw.trim();
+      }
+      const result = await executeOnlineDocToolCall(this.options.platform, call, {
+        allowedUrls,
+        allowWrite,
+      });
+      await this.audit
+        .append({
+          actor: original.sender,
+          action: "online_doc_tool",
+          details: {
+            action: call.action,
+            url: call.url,
+            ...(call.sheet ? { sheet: call.sheet } : {}),
+            ...(call.range ? { range: call.range } : {}),
+            ok: result.ok,
+            ...(result.error ? { error: truncate(result.error, 200) } : {}),
+          },
+        })
+        .catch((error) => {
+          this.logger.warn("online doc tool audit failed", {
+            error: toErrorMessage(error),
+          });
+        });
+      toolResults.push(formatOnlineDocToolResult(call, result));
+      if (finalStep) {
+        return result.ok
+          ? `已执行在线表格操作（${call.action}），但未生成最终文字总结。`
+          : `在线表格操作失败：${result.error ?? "未知错误"}`;
+      }
+    }
+    return "在线表格操作未完成。";
+  }
+
   private askOpenCode(
     message: IncomingMessage,
     style: ReplyStyle,
     signal: AbortSignal,
     depth: ReplyDepth = "answer",
     stream?: (text: string) => void,
+    options: { toolInstructions?: string; toolResults?: string[]; skipLengthEnforce?: boolean } = {},
   ): Promise<string> {
     return this.replyService.draft(message, style, signal, depth, false, {
       ...(stream ? { stream } : {}),
+      ...options,
     });
   }
 

@@ -1,0 +1,221 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { ProxyRuntime } from "../src/core/runtime.js";
+import type { LoadedConfig } from "../src/core/config.js";
+import type { PlatformAdapter } from "../src/core/ports.js";
+import type {
+  CapabilitySet,
+  NotificationView,
+  OutboundMessage,
+  OutboundTarget,
+} from "../src/core/types.js";
+import type { OpenCodeBridge } from "../src/core/opencode.js";
+import { renderNotificationCard } from "../src/adapters/feishu/adapter.js";
+
+const SHEET_URL = "https://x.feishu.cn/sheets/Abc123";
+
+function config(stateDir: string): LoadedConfig {
+  return {
+    path: join(stateDir, "config.json"),
+    secrets: { appSecret: "s", filterApiKey: "k" },
+    config: {
+      version: 1,
+      app: { stateDir, logLevel: "error", logToFile: false },
+      platforms: { feishu: { enabled: true, appId: "cli", appSecretEnv: "X", domain: "feishu", botOpenId: "bot", me: { openId: "owner" }, approvers: [], bootstrap: { claimCodeEnv: "C", allowPrivateClaim: false, maxClaimAttemptsPer10Min: 5 }, groups: [], receiveAllGroupMessages: false, rateLimit: { sendPerSecond: 1000, burst: 1000 } } },
+      recovery: { enabled: false, onStartup: false, lookbackSeconds: 3600, maxMessages: 100, maxPlainMessagesPerGroup: 20, includeMentions: true, includeRelevantPlain: true, resumeTasks: false, resumeMaxAgeDays: 7, staleRunningMinutes: 30, nudgeHours: 0 },
+      polling: { enabled: false, intervalSeconds: 180, pageSize: 50, maxPages: 20, lookbackSeconds: 3600, overlapSeconds: 60 },
+      filter: { mode: "external", enabled: false, keywordPrefilter: true, apiKeyEnv: "K", model: "", maxMessagesPerBatch: 50, maxCharsPerMessage: 800, timeoutMs: 1000, minTaskConfidence: 0.7, minReviewConfidence: 0.5, profile: { name: "", role: "", keywords: [], excludeKeywords: [], projects: [], tasks: [] } },
+      analysis: { mode: "main_agent", timeoutMs: 1000 },
+      botReply: { enabled: false, allowNoReply: true, escalateWhenUnsure: true, analyzeBeforeEscalate: false, minAnswerConfidence: 0.6, decisionMentionText: "需要你确认", maxQuestionChars: 160, perSenderPerMinute: 6, perSenderConcurrent: 1, cooldownSeconds: 0, ownerBypass: true, overloadReply: "稍后", maxMessagesPerSenderPerRun: 20 },
+      opencode: { baseUrl: "http://127.0.0.1:19876", passwordEnv: "P", sessionTitlePrefix: "atme", keepSessions: true, sessionListVisible: true },
+      subagents: { enabled: false, analyst: "atme-analyst", executor: "atme-executor", reviewer: "atme-reviewer", maxChildrenPerTask: 3, maxChildrenGlobal: 8, depth: 1, archiveAfterDays: 7, deleteAfterDays: 30 },
+      directChat: { enabled: true, onlyOwner: true },
+      context: { enabled: false, maxMessagesPerChat: 20, maxCharsPerMessage: 300, ttlDays: 7, maxChats: 100, includeInAnalysis: false, storeAnalysisSnippets: false, storeMentions: true, storeRelevantScan: true, storeOwnerDm: false, burstWindowSeconds: 15, burstWaitMs: 0, burstMaxMessages: 5, burstMaxChars: 4000, burstGrouping: false },
+      memory: { enabled: false, extract: false, maxEntries: 2000, ttlDays: 90, pinnedKinds: ["task", "decision", "deadline"], injectLimit: 8, injectMaxChars: 2000, includeInAnalysis: false, autoExtractFromMentions: false, autoExtractFromAnalysis: false },
+      reply: { defaultStyle: "concise", maxChars: 320, detailMaxChars: 1000, detailTriggers: ["详细"], requireApprovalForMentionMe: true, acknowledgeLongTasks: false, ackDelayMs: 0, ackText: "收到" },
+      cards: { deleteAfterAction: [], streaming: false },
+      concurrency: { global: 8, mentionConcurrency: 4, scanConcurrency: 1, perChat: 1, maxQueue: 100, mentionTimeoutMs: 5000, scanTimeoutMs: 5000, analysisTimeoutMs: 5000, maxRetries: 0, retryDelayMs: 1 },
+      repos: [],
+      policy: { defaultDenyGroups: true, autoReplyOnMention: false, groupWriteBack: false, requireMergeApproval: true, allowExternalModel: false, autoAnalyzeTasks: false, maxConcurrentExecutions: 2, approvalTimeoutHours: 24, executionTimeoutMinutes: 60, maxExecutionRetries: 0 },
+      budget: { maxMessagesPerRun: 500, maxTokensPerRun: 50000, maxExecutionsPerDay: 10 },
+      project: { mode: "explicit", worktree: "/repo/demo", allowlist: [], recentSessions: 20, maxAgeDays: 30, cacheSeconds: 60, bindChat: false, includeRecentSessionTitles: 5 },
+    },
+  } as unknown as LoadedConfig;
+}
+
+class Adapter implements PlatformAdapter {
+  readonly platform = "feishu";
+  replies: OutboundMessage[] = [];
+  sent: OutboundMessage[] = [];
+  reads: Array<{ url: string; sheet?: string; range?: string }> = [];
+  writes: Array<{ url: string; sheet?: string; range?: string; values?: unknown[][] }> = [];
+  appends: Array<{ url: string; sheet?: string; values?: unknown[][] }> = [];
+  async start(): Promise<void> {}
+  async stop(): Promise<void> {}
+  capabilities(): CapabilitySet {
+    return { realtimeMentions: true, allGroupMessages: true, groupHistory: false, directMessage: true, reply: true, interactiveCard: true, buttons: true, threads: false, attachmentsInbound: true, identityVerify: true };
+  }
+  async healthCheck() { return { ok: true }; }
+  async listMessages() { return { messages: [] }; }
+  async send(_t: OutboundTarget, m: OutboundMessage) {
+    this.sent.push(m);
+    return { messageId: `sent_${this.sent.length}` };
+  }
+  async reply(_t: { chatId: string; messageId: string }, m: OutboundMessage) {
+    this.replies.push(m);
+    return { messageId: `reply_${this.replies.length}` };
+  }
+  renderNotification(view: NotificationView): OutboundMessage {
+    return renderNotificationCard(view);
+  }
+  async fetchDocumentText() { return undefined; }
+  renderApproval() { return { kind: "text" as const, text: "approval" }; }
+  async verifyActor() { return true; }
+  async inspectOnlineDocument(url: string) {
+    return {
+      url,
+      kind: "sheets" as const,
+      token: "Abc123",
+      title: "工作日志",
+      sheets: [{ id: "s_log", title: "日志", rowCount: 800, columnCount: 10 }],
+    };
+  }
+  async readOnlineSheet(url: string, sheet: string | undefined, range: string | undefined) {
+    this.reads.push({ url, sheet, range });
+    return {
+      url,
+      sheetId: "s_log",
+      sheetTitle: "日志",
+      range: `s_log!${range}`,
+      values: [["日期", "事项"], ["12/19", "测试"]],
+    };
+  }
+  async writeOnlineSheet(
+    url: string,
+    sheet: string | undefined,
+    range: string | undefined,
+    values: unknown[][],
+  ) {
+    this.writes.push({ url, sheet, range, values });
+    return { url, sheetId: "s_log", range: `s_log!${range}`, updatedCells: 1 };
+  }
+  async appendOnlineSheetRows(url: string, sheet: string | undefined, values: unknown[][]) {
+    this.appends.push({ url, sheet, values });
+    return { url, sheetId: "s_log", updatedRange: "s_log!A801:B801" };
+  }
+}
+
+class Bridge implements OpenCodeBridge {
+  prompts: string[] = [];
+  responses: string[] = [];
+  getClient(): any {
+    return { project: { list: async () => ({ data: [] }) }, experimental: { session: { list: async () => ({ data: [] }) } } };
+  }
+  async createSession() { return "ses_1"; }
+  async prompt(_id: string, input: { text: string }) {
+    this.prompts.push(input.text);
+    return this.responses.shift() ?? "默认回复";
+  }
+  async deleteSession() {}
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function dm(text: string): any {
+  return {
+    platform: "feishu",
+    messageId: `m_${Math.random().toString(36).slice(2)}`,
+    chat: { id: "p2p", kind: "direct" },
+    sender: { platform: "feishu", id: "owner" },
+    senderType: "user",
+    text,
+    mentions: [],
+    createdAt: Date.now(),
+    rawType: "text",
+  };
+}
+
+test("owner DM explicit write request executes sheet tool and returns final answer", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-online-doc-tool-"));
+  try {
+    const adapter = new Adapter();
+    const bridge = new Bridge();
+    bridge.responses = [JSON.stringify({
+      tool: "feishu_sheet",
+      action: "write",
+      url: SHEET_URL,
+      sheet: "日志",
+      range: "B2",
+      values: [["42"]],
+    }), "已把日志表 B2 改为 42。"];
+    const runtime = new ProxyRuntime({ platform: adapter, bridge, loaded: config(dir) });
+    await runtime.start();
+    await runtime.ingest(dm(`把 ${SHEET_URL} 这个表的 B2 改成 42`));
+    await sleep(150);
+    assert.equal(adapter.writes.length, 1);
+    assert.equal(adapter.writes[0]?.range, "B2");
+    assert.deepEqual(adapter.writes[0]?.values, [["42"]]);
+    assert.match(JSON.stringify(adapter.replies.at(-1)), /已把日志表 B2 改为 42/);
+    assert.equal(bridge.prompts.length, 2);
+    assert.match(bridge.prompts[0]!, /在线表格工具规则/);
+    assert.ok(bridge.prompts[0]!.includes("未自动拉取单元格内容"));
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("owner DM read request can read range without write gate", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-online-doc-read-"));
+  try {
+    const adapter = new Adapter();
+    const bridge = new Bridge();
+    bridge.responses = [JSON.stringify({
+      tool: "feishu_sheet",
+      action: "read",
+      url: SHEET_URL,
+      sheet: "1",
+      range: "A1:B2",
+    }), "共 1 条测试记录。"];
+    const runtime = new ProxyRuntime({ platform: adapter, bridge, loaded: config(dir) });
+    await runtime.start();
+    await runtime.ingest(dm(`统计一下 ${SHEET_URL}`));
+    await sleep(150);
+    assert.equal(adapter.reads.length, 1);
+    assert.equal(adapter.reads[0]?.range, "A1:B2");
+    assert.equal(adapter.writes.length, 0);
+    assert.match(JSON.stringify(adapter.replies.at(-1)), /共 1 条测试记录/);
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("owner DM non-write message rejects tool write call", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-online-doc-deny-"));
+  try {
+    const adapter = new Adapter();
+    const bridge = new Bridge();
+    bridge.responses = [JSON.stringify({
+      tool: "feishu_sheet",
+      action: "write",
+      url: SHEET_URL,
+      sheet: "日志",
+      range: "B2",
+      values: [["42"]],
+    }), "我没有修改文档。"];
+    const runtime = new ProxyRuntime({ platform: adapter, bridge, loaded: config(dir) });
+    await runtime.start();
+    await runtime.ingest(dm(`看看这个表 ${SHEET_URL}`));
+    await sleep(150);
+    assert.equal(adapter.writes.length, 0);
+    assert.match(JSON.stringify(adapter.replies.at(-1)), /没有修改文档/);
+    assert.match(bridge.prompts[1] ?? "", /未在消息中明确要求修改/);
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

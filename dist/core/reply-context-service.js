@@ -516,7 +516,7 @@ export class ReplyContextService {
     }
     async loadLinkedDocuments(message, extra = []) {
         const platform = this.options.platform;
-        if (!platform.fetchDocumentText)
+        if (!platform.fetchDocumentText && !platform.inspectOnlineDocument)
             return [];
         const text = [message.text, ...extra].join("\n");
         const urls = [...text.matchAll(/https?:\/\/[^\s<>"'）)，。；]+/g)]
@@ -534,8 +534,47 @@ export class ReplyContextService {
                 });
                 const ownerDirect = message.chat.kind === "direct" &&
                     message.sender.id === this.options.ownerOpenId();
+                if (platform.inspectOnlineDocument &&
+                    (/\/sheets\//.test(url) || /\/wiki\//.test(url))) {
+                    const info = await platform.inspectOnlineDocument(url);
+                    if (!info) {
+                        this.options.documentRefs?.record(message.chat.id, {
+                            url,
+                            ...(message.messageId ? { messageId: message.messageId } : {}),
+                            ...(message.sender.id ? { senderId: message.sender.id } : {}),
+                            status: "failed",
+                        });
+                        docs.push(`在线文档未能读取：${url}\n可能原因：飞书应用缺少对应文档读取权限（docx:document:readonly / sheets:spreadsheet:readonly / wiki:wiki:readonly）或编辑权限（sheets:spreadsheet / docx:document / wiki:wiki），或机器人未被添加为文档协作者。`);
+                        continue;
+                    }
+                    if (info.kind === "sheets" && info.sheets) {
+                        this.options.documentRefs?.record(message.chat.id, {
+                            url,
+                            ...(info.title ? { title: info.title } : {}),
+                            ...(message.messageId ? { messageId: message.messageId } : {}),
+                            ...(message.sender.id ? { senderId: message.sender.id } : {}),
+                            status: "fetched",
+                            cached: false,
+                        });
+                        const sheetList = info.sheets
+                            .map((sheet, index) => {
+                            const size = sheet.rowCount && sheet.columnCount
+                                ? `，${sheet.rowCount} 行 × ${sheet.columnCount} 列`
+                                : "";
+                            return `${index + 1}. ${sheet.title}（sheetId=${sheet.id}${size}）`;
+                        })
+                            .join("\n");
+                        docs.push([
+                            `在线表格：${info.title ?? "未命名"}（${url}）`,
+                            "工作表：",
+                            sheetList || "（未获取到工作表）",
+                            "说明：未自动拉取单元格内容；需要数据时请按需读取指定范围（如 A1:F50），不要一次性拉取整张表。",
+                        ].join("\n"));
+                        continue;
+                    }
+                }
                 const cached = ownerDirect ? undefined : this.options.documentCache?.get(message.chat.id, url);
-                const doc = cached ?? (await platform.fetchDocumentText(url));
+                const doc = cached ?? (await platform.fetchDocumentText?.(url));
                 if (!doc?.text) {
                     this.options.documentRefs?.record(message.chat.id, {
                         url,

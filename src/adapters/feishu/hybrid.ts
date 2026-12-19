@@ -113,6 +113,27 @@ export class HybridFeishuAdapter implements PlatformAdapter {
     return this.adapter.fetchDocumentText(url);
   }
 
+  inspectOnlineDocument(url: string) {
+    return this.adapter.inspectOnlineDocument(url);
+  }
+
+  readOnlineSheet(url: string, sheet: string | undefined, range: string | undefined) {
+    return this.adapter.readOnlineSheet(url, sheet, range);
+  }
+
+  writeOnlineSheet(
+    url: string,
+    sheet: string | undefined,
+    range: string | undefined,
+    values: unknown[][],
+  ) {
+    return this.adapter.writeOnlineSheet(url, sheet, range, values);
+  }
+
+  appendOnlineSheetRows(url: string, sheet: string | undefined, values: unknown[][]) {
+    return this.adapter.appendOnlineSheetRows(url, sheet, values);
+  }
+
   fetchResource(
     messageId: string,
     key: string,
