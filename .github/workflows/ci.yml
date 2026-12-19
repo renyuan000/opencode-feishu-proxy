@@ -16,5 +16,7 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - run: npm run e2e:execution
+      - run: npm run plugin:smoke
       - run: npm run build
       - run: git diff --exit-code -- dist

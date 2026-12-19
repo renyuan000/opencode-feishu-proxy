@@ -376,12 +376,12 @@ export class ProxyRuntime {
         this.approvals = new ScopedApprovals(this.groupState, async (taskId) => {
             const task = await this.tasks.get(taskId);
             return task?.chatId;
-        });
+        }, (chatId) => this.taskLinks.database(chatId));
         this.audit = new ScopedAudit(this.groupState, async (taskId) => {
             const task = await this.tasks.get(taskId);
             return task?.chatId;
         });
-        this.pending = new ScopedPending(this.groupState, this.logger.child("pending"));
+        this.pending = new ScopedPending(this.groupState, this.logger.child("pending"), (chatId) => this.taskLinks.database(chatId));
         this.sentReplies = new ScopedSentReplies(this.groupState, 7 * 24 * 3600_000, 50, this.logger.child("sent-replies"));
         this.approvalService = new ApprovalService({
             config: this.config,
@@ -946,6 +946,7 @@ export class ProxyRuntime {
                     replyToMessageId: input.replyToMessageId,
                     sourceMessageId: input.sourceMessageId,
                     traceId: input.sourceMessageId ?? input.sentMessageId,
+                    ...(input.replacesMessageId ? { replacesMessageId: input.replacesMessageId } : {}),
                 });
             },
         });
@@ -1031,6 +1032,7 @@ export class ProxyRuntime {
             ingest: (message, force) => this.ingest(message, force),
             ingestBatch: (messages) => this.ingestBatch(messages),
             analyzeTask: (task) => this.analyzeTask(task),
+            resumeExecution: (task) => this.executionService.resumePostExecution(task),
             track: (promise) => this.track(promise),
             cancelTaskRuns: (taskId) => this.taskLinks.cancelRuns(taskId),
             sendToOwner: (text) => this.sendToOwner(text),

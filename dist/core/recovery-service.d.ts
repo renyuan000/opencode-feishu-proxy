@@ -29,6 +29,7 @@ export interface RecoveryServiceOptions {
     ingest(message: IncomingMessage, force?: boolean): Promise<void>;
     ingestBatch(messages: IncomingMessage[]): Promise<void>;
     analyzeTask(task: TaskRecord): Promise<void>;
+    resumeExecution?(task: TaskRecord): Promise<boolean>;
     track<T>(promise: Promise<T>): Promise<T>;
     cancelTaskRuns?(taskId: string): void;
     sendToOwner(text: string): Promise<boolean>;

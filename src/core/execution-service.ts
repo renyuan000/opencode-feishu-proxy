@@ -786,6 +786,60 @@ export class ExecutionService {
     }
   }
 
+  async resumePostExecution(task: TaskRecord): Promise<boolean> {
+    if (task.state !== "executing" && task.state !== "verifying") return false;
+    const analysis = await this.options.latestAnalysis(task.id);
+    if (!analysis) return false;
+    const execution = await this.readExecution(task);
+    if (!execution || execution.status !== "succeeded") return false;
+    const release = await this.slots.acquire();
+    try {
+      const latest = await this.options.tasks.get(task.id).catch(() => undefined);
+      if (latest?.state === "canceled") return false;
+      task.state = "verifying";
+      task.updatedAt = Date.now();
+      await this.options.tasks.save(task);
+      await this.options.onExecutionStage?.(task, "评审执行", "恢复中断后的只读评审与交付");
+      const review = await this.reviewExecution({
+        task,
+        analysis,
+        directory: execution.worktree,
+        summary: execution.testResult?.summary ?? execution.diffStat ?? "",
+        ...(execution.diffStat ? { diffStat: execution.diffStat } : {}),
+      });
+      if (review?.verdict === "changes") {
+        task.state = "needs_info";
+        task.updatedAt = Date.now();
+        await this.options.tasks.save(task);
+        await this.notifyTaskAction({
+          title: "任务评审未通过",
+          task,
+          detail: `工作空间：${execution.worktree}\n${review.text}`,
+          footer: "可直接重新分析或归档；不会删除任务和审计。",
+          actions: [
+            { label: "重新分析", action: "task_reanalyze", taskId: task.id },
+            { label: "归档/不再提醒", action: "task_archive", taskId: task.id },
+          ],
+        });
+      } else {
+        await this.finishAfterReview(task, execution, {
+          detail: `工作空间：${execution.worktree}\n${execution.testResult?.summary ?? ""}\n${execution.diffStat ?? ""}`,
+          ...(review?.text ? { reviewText: review.text } : {}),
+        });
+      }
+      await this.options.audit.append({
+        actor: { system: true },
+        action: "execution_resumed",
+        taskId: task.id,
+        details: { worktree: execution.worktree, status: execution.status },
+      });
+      await this.options.sessionManager.archiveTaskChildren(task.id);
+      return true;
+    } finally {
+      release();
+    }
+  }
+
   private async isTaskCanceled(task: TaskRecord): Promise<boolean> {
     const latest = await this.options.tasks.get(task.id).catch(() => undefined);
     return latest?.state === "canceled";

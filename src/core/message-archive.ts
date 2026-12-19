@@ -54,6 +54,7 @@ export interface ArchivedMessage {
   recalledAt?: number;
   deletedAt?: number;
   quoteInvalidatedAt?: number;
+  replacesMessageId?: string;
 }
 
 export class MessageArchive {
@@ -98,6 +99,7 @@ export class MessageArchive {
         original_text TEXT,
         recalled_at INTEGER,
         deleted_at INTEGER,
+        replaces_message_id TEXT,
         updated_at INTEGER NOT NULL,
         PRIMARY KEY (chat_id, message_id)
       );
@@ -144,6 +146,7 @@ export class MessageArchive {
       ["original_text", "TEXT"],
       ["recalled_at", "INTEGER"],
       ["deleted_at", "INTEGER"],
+      ["replaces_message_id", "TEXT"],
     ];
     for (const [name, type] of additions) {
       if (!columns.has(name)) this.db.exec(`ALTER TABLE messages ADD COLUMN ${name} ${type}`);
@@ -267,6 +270,7 @@ export class MessageArchive {
     threadId?: string;
     sourceMessageId?: string;
     traceId?: string;
+    replacesMessageId?: string;
   }): void {
     const exists = this.db
       .prepare("SELECT 1 FROM messages WHERE chat_id = ? AND message_id = ?")
@@ -279,8 +283,8 @@ export class MessageArchive {
           chat_id, message_id, platform, sender_id, sender_name, text, at,
           received_at, seq, direction, reply_to_message_id, reply_to_chat_id,
           thread_id, source_message_id, mentions_json, mention_names_json,
-          addressed_to_json, attachments_json, trace_id, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'outbound', ?, ?, ?, ?, '[]', '[]', '[]', '[]', ?, ?)`,
+          addressed_to_json, attachments_json, trace_id, replaces_message_id, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'outbound', ?, ?, ?, ?, '[]', '[]', '[]', '[]', ?, ?, ?)`,
       )
       .run(
         input.chatId,
@@ -297,6 +301,7 @@ export class MessageArchive {
         input.threadId ?? null,
         input.sourceMessageId ?? null,
         input.traceId ?? null,
+        input.replacesMessageId ?? null,
         now,
       );
   }
@@ -315,8 +320,8 @@ export class MessageArchive {
           addressed_to_json, attachments_json, quote_message_id, quote_chat_id,
           quote_platform, quote_sender_id, quote_sender_name, quote_text,
           quote_at, quote_invalidated_at, trace_id, original_text, recalled_at,
-          deleted_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          deleted_at, replaces_message_id, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         message.chatId,
@@ -349,6 +354,7 @@ export class MessageArchive {
         message.originalText ?? null,
         message.recalledAt ?? null,
         message.deletedAt ?? null,
+        message.replacesMessageId ?? null,
         Date.now(),
       );
   }
@@ -541,6 +547,9 @@ export class MessageArchive {
       ...(typeof row.original_text === "string" ? { originalText: row.original_text } : {}),
       ...(typeof row.recalled_at === "number" ? { recalledAt: row.recalled_at } : {}),
       ...(typeof row.deleted_at === "number" ? { deletedAt: row.deleted_at } : {}),
+      ...(typeof row.replaces_message_id === "string"
+        ? { replacesMessageId: row.replaces_message_id }
+        : {}),
       ...(typeof row.quote_invalidated_at === "number"
         ? { quoteInvalidatedAt: row.quote_invalidated_at }
         : {}),

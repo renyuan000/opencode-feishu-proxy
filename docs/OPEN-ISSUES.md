@@ -321,8 +321,8 @@ Conclusions:
 
 ### P0 / Harness reliability（仍未完成）
 
-- Real Feishu + real OpenCode 完整 E2E 仍未成为强制 CI 门禁（已有只读 `e2e:smoke` 脚本与手动 `E2E Smoke (read-only)` workflow；"审批→执行→测试→diff"完整链路仍需专用回归）。
-- 旧任务（`needs_info/group_scan`）与旧 OpenCode session 缺少自动清理/迁移；启动时已对账失效 session 映射并清理 child session；`subagents.enabled=false` 时 child session 同样登记并可按 TTL 清理，关闭 `keepSessions` 时执行结束即移除映射；长期空闲 filter session 已自动归档回收；coordinator/group/worker 长期空闲 session 也已按 `archiveAfterDays/deleteAfterDays` 自动归档/清理，复用时刷新活跃时间；原始消息 retention 当前配置 `enabled=false`。
+- 本地“审批→执行→测试→diff”固定门禁已加入 CI（`npm run e2e:execution`，真实临时 git 仓 + worktree）；真实飞书 + 真实 OpenCode 的完整闭环仍需手动/专用环境回归（只读 `e2e:smoke` 与手动 workflow 已提供）。
+- 旧任务（`needs_info/group_scan`）与旧 OpenCode session 缺少自动清理/迁移；启动时已对账失效 session 映射并清理 child session；`subagents.enabled=false` 时 child session 同样登记并可按 TTL 清理，关闭 `keepSessions` 时执行结束即移除映射；长期空闲 filter session 已自动归档回收；coordinator/group/worker 长期空闲 session 也已按 `archiveAfterDays/deleteAfterDays` 自动归档/清理，复用时刷新活跃时间；原始消息 retention 当前配置 `enabled=false`；旧 pending/审批 JSON 首次读取已导入 `state.db`（JSON 保留镜像）。
 - 旧筛选失败批次（无 `cardMessageId`）的兼容迁移：基本已 moot（`loadFailedBatches` 超过 1 小时即丢弃，旧批次早已过期）。
 
 ### 已完成（2026-12-18 校准）
@@ -359,9 +359,10 @@ Conclusions:
 ### P1 / 上下文、文档、运维（仍未完成）
 
 - 在线文档已支持按问题关键词选章（含无目录大文档）；任务分析中的大文档无目录时也会用模型按分块预览选块；超大文档生成并缓存 map-reduce 摘要；扫描件 PDF 已有本地 OCR 兜底（前 5 页可配置）；逐页视觉兜底**暂缓**（成本高、需多模态模型与人工评测，先观察本地 OCR 覆盖率）。
+- i18n 最小骨架仍未实现（`docs/I18N-BACKLOG.md` 明确记录）；用户可见文案和 prompt 仍以中文为主。
 - 跨聊天来源元数据与 owner-only 隐私门控仍部分实现。
 - `budget.maxExecutionsPerDay` 已按自然日强制；token 预算新增 `budget.maxTokensPerDay`，已覆盖 filter/reply/analysis/review/execution/bot_analysis/dm_summary 记账并在超限时拒绝新调用；单轮 `maxTokensPerRun` 仍仅覆盖筛选。
-- 轮询截断已改为跨 tick 保留 nextCursor 连续分页，完成后才推进游标；单发送人消息上限不再丢消息；群摘要关注项全部持久化并显示前 20 条；权限/问题事件只处理已知 session；question 文本回复不再吞掉普通私聊，重复提交与自动拒绝失败已保护；watchdog 恢复卡死会话前跳过待处理交互会话；群自动回复透传取消信号。
-- worktree TTL 清理、日志轮转、Question 桥接、OpenCode watchdog、卡片回调快速响应、群摘要失败重试与关注项持久化、跨聊天引用隐私门控已实现；Mock 飞书集成、插件模式真实加载验证仍未完成（插件 smoke 步骤见 docs/OPS.md）。
+- 轮询截断已改为跨 tick 保留 nextCursor 连续分页（分页状态持久化到 `cursors.json`，重启后续拉），完成后才推进游标；单发送人消息上限不再丢消息；群摘要关注项全部持久化并显示前 20 条；权限/问题事件只处理已知 session；question 文本回复不再吞掉普通私聊，重复提交与自动拒绝失败已保护；watchdog 恢复卡死会话前跳过待处理交互会话；群自动回复透传取消信号。
+- worktree TTL 清理、日志轮转、Question 桥接、OpenCode watchdog、卡片回调快速响应、群摘要失败重试与关注项持久化、跨聊天引用隐私门控已实现；Mock 飞书集成测试（`tests/feishu-mock-integration.test.ts`）、插件模块结构 smoke（`npm run plugin:smoke`）与真实插件加载脚本（`--live`）已提供；真实 OpenCode SSE 事件回放 fixture 测试与 `probe:events` 脚本已提供；`replaces_message_id` 与 pending/审批迁入 `state.db` 已完成；`verifying` 中断可安全恢复评审/交付。
 - `docs/INDEX.md` 已建，但历史快照（`BACKLOG`/`HANDOFF`/旧审计）仍需定期归档清理。
 - i18n 仍为外部化债务（见 `docs/I18N-BACKLOG.md`）。

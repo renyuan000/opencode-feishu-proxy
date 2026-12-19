@@ -84,6 +84,10 @@ export class SentReplyStore {
     );
   }
 
+  latestBySource(sourceMessageId: string): SentReplyRecord | undefined {
+    return this.replies.find((item) => item.sourceMessageId === sourceMessageId);
+  }
+
   listBySource(sourceMessageId: string): SentReplyRecord[] {
     return this.replies.filter(
       (item) => item.status === "sent" && item.sourceMessageId === sourceMessageId,

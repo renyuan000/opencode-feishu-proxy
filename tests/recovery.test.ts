@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -391,6 +391,118 @@ test("needs_info task notification suppresses immediate recovery duplicate", asy
     await runtime.recoverOnStartup();
     await new Promise((r) => setTimeout(r, 150));
     assert.ok(!adapter.sent.some((text) => text.includes("未完成任务提醒")));
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("resumes interrupted verifying tasks when a successful execution record exists", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-recovery-resume-"));
+  try {
+    const groupDir = await ensureTestGroup(dir, "chat");
+    const store = taskStore(dir);
+    await store.load();
+    const staleAt = Date.now() - 10 * 60_000;
+    await store.save({
+      ...task("verifying", staleAt),
+      id: "task_resume",
+      dedupKey: "dedup_resume",
+      createdAt: staleAt,
+      updatedAt: staleAt,
+    });
+    await store.close();
+    await mkdir(join(groupDir, "analyses", "task_resume"), { recursive: true });
+    await writeFile(join(groupDir, "analyses", "task_resume", "index.json"), JSON.stringify({ version: 1 }));
+    await writeFile(
+      join(groupDir, "analyses", "task_resume", "1.json"),
+      JSON.stringify({
+        taskId: "task_resume",
+        version: 1,
+        needsInfo: false,
+        deliverable: "code",
+        goal: "test",
+        scope: [],
+        outOfScope: [],
+        repos: ["repo"],
+        files: [],
+        plan: [],
+        commands: [],
+        risks: [],
+        openQuestions: [],
+        acceptanceCriteria: [],
+        model: "test",
+        createdAt: staleAt,
+        planHash: "hash",
+      }),
+    );
+    await mkdir(join(groupDir, "executions"), { recursive: true });
+    await writeFile(
+      join(groupDir, "executions", "task_resume.json"),
+      JSON.stringify({
+        taskId: "task_resume",
+        approvalPlanHash: "hash",
+        repoId: "repo",
+        worktree: "/tmp/wt-resume",
+        branch: "atme/task_resume",
+        baseCommit: "abc",
+        status: "succeeded",
+        commands: [],
+        testResult: { passed: true, summary: "passed" },
+        diffStat: "M feature.txt",
+        deliveries: [
+          {
+            repoId: "repo",
+            repoPath: "/tmp/repo",
+            defaultBranch: "main",
+            worktree: "/tmp/wt-resume",
+            branch: "atme/task_resume",
+            baseCommit: "abc",
+            allowPush: false,
+            allowMerge: false,
+            allowTag: false,
+          },
+        ],
+        startedAt: staleAt,
+        finishedAt: staleAt + 1000,
+      }),
+    );
+    const adapter = new Adapter();
+    const runtime = new ProxyRuntime({ platform: adapter, bridge: new Bridge(), loaded: config(dir) });
+    await runtime.start();
+    await runtime.recoverOnStartup();
+    const reloaded = taskStore(dir);
+    await reloaded.load();
+    const resumed = await reloaded.get("task_resume");
+    assert.equal(resumed?.state, "done");
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("interrupted executing task without successful execution record still waits for re-approval", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-recovery-noresume-"));
+  try {
+    await ensureTestGroup(dir, "chat");
+    const store = taskStore(dir);
+    await store.load();
+    const staleAt = Date.now() - 10 * 60_000;
+    await store.save({
+      ...task("executing", staleAt),
+      id: "task_stuck",
+      dedupKey: "dedup_stuck",
+      createdAt: staleAt,
+      updatedAt: staleAt,
+    });
+    await store.close();
+    const adapter = new Adapter();
+    const runtime = new ProxyRuntime({ platform: adapter, bridge: new Bridge(), loaded: config(dir) });
+    await runtime.start();
+    await runtime.recoverOnStartup();
+    const reloaded = taskStore(dir);
+    await reloaded.load();
+    assert.equal((await reloaded.get("task_stuck"))?.state, "awaiting_approval");
     await runtime.stop();
   } finally {
     await rm(dir, { recursive: true, force: true });

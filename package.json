@@ -27,7 +27,10 @@
     "check": "npm run typecheck && npm test",
     "demo": "tsx src/scripts/demo.ts",
     "prepare": "node scripts/prepare.mjs",
-    "e2e:smoke": "tsx src/scripts/e2e-smoke.ts"
+    "e2e:smoke": "tsx src/scripts/e2e-smoke.ts",
+    "probe:events": "tsx src/scripts/probe-events.ts",
+    "plugin:smoke": "tsx src/scripts/plugin-smoke.ts",
+    "e2e:execution": "tsx src/scripts/e2e-execution.ts"
   },
   "engines": {
     "node": ">=20.11"

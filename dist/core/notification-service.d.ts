@@ -31,6 +31,7 @@ export interface NotificationServiceOptions {
         sentMessageId: string;
         replyToMessageId?: string;
         sourceMessageId?: string;
+        replacesMessageId?: string;
     }): void;
 }
 export declare class NotificationService {

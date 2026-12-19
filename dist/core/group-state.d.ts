@@ -4,12 +4,12 @@ import { type GroupSummary } from "./group-context.js";
 import { type MemoryInput, type MemoryQuery, type MemoryRecord, type MemoryKind } from "./memory-store.js";
 import { EvidenceStore, type EvidenceRecord } from "./evidence-store.js";
 import { TaskStore } from "./task-store.js";
-import { type PendingCard } from "./pending-store.js";
+import { type PendingCard, type PendingSqlite } from "./pending-store.js";
 import { type SessionKind, type SessionMeta, type SessionRecord } from "./session-store.js";
 import { type SentReplyRecord } from "./sent-reply-store.js";
 import { type CursorRecord } from "./cursor.js";
 import { type BoundProject } from "./project-store.js";
-import { ApprovalStore } from "./approval-store.js";
+import { ApprovalStore, type ApprovalSqlite } from "./approval-store.js";
 import { AuditLog } from "./audit.js";
 export declare function groupDirName(chatId: string, name?: string): string;
 export declare function shortGroupId(chatId: string): string;
@@ -143,8 +143,9 @@ export declare class ScopedTasks {
 export declare class ScopedPending {
     private readonly layout;
     private readonly logger?;
+    private readonly dbFor?;
     private readonly stores;
-    constructor(layout: GroupStateLayout, logger?: Logger | undefined);
+    constructor(layout: GroupStateLayout, logger?: Logger | undefined, dbFor?: ((chatId: string) => PendingSqlite | undefined) | undefined);
     load(): Promise<void>;
     private store;
     get(key: string): PendingCard | undefined;
@@ -186,6 +187,7 @@ export declare class ScopedSentReplies {
     get(id: string): SentReplyRecord | undefined;
     hasSource(sourceMessageId: string): boolean;
     listBySource(sourceMessageId: string): SentReplyRecord[];
+    latestBySource(sourceMessageId: string): SentReplyRecord | undefined;
     markRecalled(id: string, at?: number): Promise<boolean>;
     flush(): Promise<void>;
 }
@@ -202,6 +204,13 @@ export declare class ScopedCursors {
         messageId?: string;
         messageTime?: number;
     }): void;
+    getPendingPage(chatId: string): import("./cursor.js").PendingPage | undefined;
+    setPendingPage(chatId: string, page: {
+        cursor: string;
+        startTime: number;
+        endTime: number;
+    }): void;
+    clearPendingPage(chatId: string): void;
     flush(): Promise<void>;
 }
 export declare class ScopedProjects {
@@ -219,8 +228,9 @@ export declare class ScopedProjects {
 export declare class ScopedApprovals {
     private readonly layout;
     private readonly chatForTask;
+    private readonly dbFor?;
     private readonly stores;
-    constructor(layout: GroupStateLayout, chatForTask: (taskId: string) => Promise<string | undefined>);
+    constructor(layout: GroupStateLayout, chatForTask: (taskId: string) => Promise<string | undefined>, dbFor?: ((chatId: string) => ApprovalSqlite | undefined) | undefined);
     private storeForTask;
     list(taskId: string): Promise<import("./types.js").ApprovalRecord[]>;
     latest(taskId: string, kind: Parameters<ApprovalStore["latest"]>[1]): Promise<import("./types.js").ApprovalRecord | undefined>;

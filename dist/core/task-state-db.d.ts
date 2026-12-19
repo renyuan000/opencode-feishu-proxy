@@ -1,5 +1,6 @@
 import type { Logger } from "./logger.js";
 import type { TaskEvent } from "./task-events.js";
+import type { ApprovalRecord } from "./types.js";
 export interface TaskRun {
     id: string;
     taskId: string;
@@ -44,6 +45,11 @@ export declare class TaskStateDb {
     private readonly logger;
     private readonly db;
     constructor(path: string, chatId: string, logger?: Logger);
+    listPendingCards(): Array<[string, Record<string, unknown>]>;
+    replacePendingCards(entries: Array<[string, Record<string, unknown>]>): void;
+    listApprovals(taskId: string): ApprovalRecord[];
+    appendApproval(record: ApprovalRecord): void;
+    replaceLatestApproval(record: ApprovalRecord): void;
     markLegacyTasksImported(): void;
     private ensureTombstoneColumns;
     private ensureTaskColumns;

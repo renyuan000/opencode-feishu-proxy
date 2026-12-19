@@ -2,6 +2,7 @@
 
 > Updated: 2026-12-19
 > Baseline: `bd7e7bd`
+> Note: `replaces_message_id` 已实现（消息库列 + 修正回复写入）；pending/审批记录已写入每群 `state.db` 并首次导入旧 JSON。
 > Status: design
 > Note: 目标方案与当前实现差距见文内；当前运行事实以 FEATURES/ARCHITECTURE 为准。
 
@@ -507,4 +508,4 @@ P2：
 
 仍未实现：
 
-- 修正回复 `replaces_message_id`、私聊历史回填、审批/pending 全面迁入 `state.db`、跨群任务/审批全局索引、跨季度引用远程补链。
+- 私聊历史回填、跨群任务/审批全局索引、跨季度引用远程补链；`replaces_message_id` 与 pending/审批迁入 `state.db` 已完成（JSON 保留镜像）。

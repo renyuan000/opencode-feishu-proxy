@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import type { Logger } from "./logger.js";
 import { createLogger } from "./logger.js";
 import type { TaskEvent } from "./task-events.js";
+import type { ApprovalRecord } from "./types.js";
 import { toErrorMessage } from "./util.js";
 
 interface LegacyLinks {
@@ -170,6 +171,21 @@ export class TaskStateDb {
       );
       CREATE INDEX IF NOT EXISTS idx_outbox_pending
         ON outbox(status, next_at);
+      CREATE TABLE IF NOT EXISTS pending_cards (
+        card_key TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL,
+        data TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS approvals (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        task_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        data TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_approvals_task
+        ON approvals(task_id, seq);
     `);
     this.db.exec("DROP TABLE IF EXISTS message_index; DROP TABLE IF EXISTS message_events;");
     this.ensureTaskColumns();
@@ -177,6 +193,71 @@ export class TaskStateDb {
     this.ensureLinkIndexes();
     this.backupBeforeMigration();
     this.migrateLegacy();
+  }
+
+  listPendingCards(): Array<[string, Record<string, unknown>]> {
+    const rows = this.db
+      .prepare("SELECT card_key, data FROM pending_cards ORDER BY updated_at")
+      .all() as Array<{ card_key: string; data: string }>;
+    const result: Array<[string, Record<string, unknown>]> = [];
+    for (const row of rows) {
+      try {
+        const parsed = JSON.parse(row.data) as Record<string, unknown>;
+        if (parsed && typeof parsed === "object") result.push([row.card_key, parsed]);
+      } catch {
+        // skip malformed pending card
+      }
+    }
+    return result;
+  }
+
+  replacePendingCards(entries: Array<[string, Record<string, unknown>]>): void {
+    const replace = this.db.transaction((items: Array<[string, Record<string, unknown>]>) => {
+      this.db.prepare("DELETE FROM pending_cards").run();
+      const insert = this.db.prepare(
+        "INSERT INTO pending_cards(card_key, task_id, data, updated_at) VALUES (?, ?, ?, ?)",
+      );
+      const now = Date.now();
+      for (const [key, card] of items) {
+        insert.run(key, String(card.taskId ?? ""), JSON.stringify(card), now);
+      }
+    });
+    replace(entries);
+  }
+
+  listApprovals(taskId: string): ApprovalRecord[] {
+    const rows = this.db
+      .prepare("SELECT data FROM approvals WHERE task_id = ? ORDER BY seq")
+      .all(taskId) as Array<{ data: string }>;
+    const records: ApprovalRecord[] = [];
+    for (const row of rows) {
+      try {
+        const parsed = JSON.parse(row.data) as ApprovalRecord;
+        if (parsed && typeof parsed.taskId === "string") records.push(parsed);
+      } catch {
+        // skip malformed approval record
+      }
+    }
+    return records;
+  }
+
+  appendApproval(record: ApprovalRecord): void {
+    this.db
+      .prepare("INSERT INTO approvals(task_id, kind, data, created_at) VALUES (?, ?, ?, ?)")
+      .run(record.taskId, record.kind, JSON.stringify(record), record.createdAt || Date.now());
+  }
+
+  replaceLatestApproval(record: ApprovalRecord): void {
+    const row = this.db
+      .prepare("SELECT seq FROM approvals WHERE task_id = ? AND kind = ? ORDER BY seq DESC LIMIT 1")
+      .get(record.taskId, record.kind) as { seq: number } | undefined;
+    if (row) {
+      this.db
+        .prepare("UPDATE approvals SET data = ?, created_at = ? WHERE seq = ?")
+        .run(JSON.stringify(record), record.createdAt || Date.now(), row.seq);
+      return;
+    }
+    this.appendApproval(record);
   }
 
   markLegacyTasksImported(): void {

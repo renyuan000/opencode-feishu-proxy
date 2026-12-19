@@ -30,6 +30,27 @@ export class PollingService {
     { cursor: string; startTime: number; endTime: number }
   >();
 
+  private getPendingPage(chatId: string): { cursor: string; startTime: number; endTime: number } | undefined {
+    const stored = this.options.cursors.getPendingPage?.(chatId);
+    if (stored) return { cursor: stored.cursor, startTime: stored.startTime, endTime: stored.endTime };
+    return this.pendingPages.get(chatId);
+  }
+
+  private async setPendingPage(
+    chatId: string,
+    page: { cursor: string; startTime: number; endTime: number },
+  ): Promise<void> {
+    this.pendingPages.set(chatId, page);
+    this.options.cursors.setPendingPage?.(chatId, page);
+    await this.options.cursors.flush();
+  }
+
+  private async clearPendingPage(chatId: string): Promise<void> {
+    this.pendingPages.delete(chatId);
+    this.options.cursors.clearPendingPage?.(chatId);
+    await this.options.cursors.flush();
+  }
+
   constructor(private readonly options: PollingOptions) {
     this.logger = options.logger ?? createLogger({ scope: "poller" });
     this.enabledGroups = options.groups
@@ -75,7 +96,7 @@ export class PollingService {
   }
 
   private async pollGroup(chatId: string, name?: string): Promise<void> {
-    const pending = this.pendingPages.get(chatId);
+    const pending = this.getPendingPage(chatId);
     const endTime = pending?.endTime ?? Date.now();
     const cursor = pending ? undefined : this.options.cursors.get(chatId);
     const startTime = pending
@@ -98,7 +119,7 @@ export class PollingService {
         await this.options.onBatch(result.messages);
       }
       if (result.nextCursor && !(pending && result.messages.length === 0 && pending.cursor === result.nextCursor)) {
-        this.pendingPages.set(chatId, {
+        await this.setPendingPage(chatId, {
           cursor: result.nextCursor,
           startTime,
           endTime,
@@ -112,7 +133,7 @@ export class PollingService {
         });
         return;
       }
-      this.pendingPages.delete(chatId);
+      await this.clearPendingPage(chatId);
       const last = result.messages.reduce<IncomingMessage | undefined>(
         (latest, message) =>
           !latest || message.createdAt >= latest.createdAt ? message : latest,

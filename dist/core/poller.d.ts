@@ -27,6 +27,9 @@ export declare class PollingService {
     private readonly logger;
     private readonly enabledGroups;
     private readonly pendingPages;
+    private getPendingPage;
+    private setPendingPage;
+    private clearPendingPage;
     constructor(options: PollingOptions);
     start(): void;
     stop(): void;

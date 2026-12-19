@@ -28,6 +28,7 @@ export interface NotificationServiceOptions {
       sentMessageId: string;
       replyToMessageId?: string;
       sourceMessageId?: string;
+      replacesMessageId?: string;
     },
   ): void;
 }
@@ -170,6 +171,7 @@ export class NotificationService {
     const openId = this.options.ownerOpenId();
     if (!openId) return { ok: false };
     try {
+      const previous = this.options.sentReplies.latestBySource?.(message.messageId);
       await this.options.sendLimiter.take();
       const result = await this.options.platform.reply(
         { chatId: message.chat.id, messageId: replyToMessageId ?? message.messageId },
@@ -180,6 +182,7 @@ export class NotificationService {
         sentMessageId: result.messageId,
         replyToMessageId: replyToMessageId ?? message.messageId,
         sourceMessageId: message.messageId,
+        ...(previous ? { replacesMessageId: previous.sentMessageId } : {}),
       });
       try {
         await this.options.sentReplies.add({
@@ -263,11 +266,15 @@ export class NotificationService {
     replyToMessageId?: string,
   ): Promise<void> {
     const replyTo = replyToMessageId ?? message.messageId;
+    const previous = this.options.sentReplies.latestBySource?.(message.messageId);
     this.options.archiveOutbound?.(message, {
       text,
       sentMessageId,
       replyToMessageId: replyTo,
       sourceMessageId: message.messageId,
+      ...(previous && previous.sentMessageId !== sentMessageId
+        ? { replacesMessageId: previous.sentMessageId }
+        : {}),
     });
     const key = `reply:${message.platform}:${message.messageId}:${sha256(text).slice(0, 12)}`;
     this.options.outbound.add(key, message.chat.id);
@@ -329,6 +336,7 @@ export class NotificationService {
       return { ok: true };
     }
     try {
+      const previous = this.options.sentReplies.latestBySource?.(message.messageId);
       await this.options.sendLimiter.take();
       const result = await this.options.platform.reply(
         { chatId: message.chat.id, messageId: replyToMessageId ?? message.messageId },
@@ -339,6 +347,7 @@ export class NotificationService {
         sentMessageId: result.messageId,
         replyToMessageId: replyToMessageId ?? message.messageId,
         sourceMessageId: message.messageId,
+        ...(previous ? { replacesMessageId: previous.sentMessageId } : {}),
       });
       this.options.outbound.add(key, message.chat.id);
       await this.options.outbound.flush();

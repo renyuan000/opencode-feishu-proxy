@@ -164,3 +164,35 @@ test("archiving is idempotent by chat and message id", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("records replaces_message_id when a reply supersedes a previous reply", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-message-archive-replaces-"));
+  try {
+    const archive = new MessageArchive(join(dir, "messages.db"), logger as never);
+    archive.append(message("m1", "源消息", 100));
+    archive.appendOutbound({
+      chatId: "chat",
+      platform: "feishu",
+      messageId: "bot1",
+      text: "第一版回复",
+      sourceMessageId: "m1",
+      replyToMessageId: "m1",
+    });
+    archive.appendOutbound({
+      chatId: "chat",
+      platform: "feishu",
+      messageId: "bot2",
+      text: "修正后回复",
+      sourceMessageId: "m1",
+      replyToMessageId: "m1",
+      replacesMessageId: "bot1",
+    });
+    const first = archive.find("chat", ["bot1"])[0];
+    const second = archive.find("chat", ["bot2"])[0];
+    assert.equal(first?.replacesMessageId, undefined);
+    assert.equal(second?.replacesMessageId, "bot1");
+    archive.close();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

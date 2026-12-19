@@ -147,7 +147,7 @@ WSL2 可能随时重启，插件启动时会做四件事：
 1. **同步机器人所在群**：启动时调用飞书群列表，把新加入的群补进本次白名单（`autoSyncGroups` 默认 `true`）。
 2. **补拉最近的 @我 / @机器人 消息**：`recovery.lookbackSeconds` 默认 6 小时。
 3. **少量补拉非 @ 的群消息**：每个群最多 `maxPlainMessagesPerGroup` 条（默认 50），只做项目相关筛选，不刷屏。
-4. **续作未完成任务**：`analyzing` 重新分析；`candidate` 保留待 owner 按需整理，不自动分析；`awaiting_approval/needs_info` 到期提醒；`executing/verifying` 若超过 `staleRunningMinutes` 则标记中断并等你重新批准，**不会自动重放代码修改**。
+4. **续作未完成任务**：`analyzing` 重新分析；`candidate` 保留待 owner 按需整理，不自动分析；`awaiting_approval/needs_info` 到期提醒；`executing/verifying` 若超过 `staleRunningMinutes`：已有成功执行记录的（代码已在 worktree 完成，仅评审/交付被打断）自动恢复只读评审与交付确认；没有成功执行记录的标记中断并等你重新批准，**不会自动重放代码修改**。
 
 去重记录的是什么：
 
@@ -204,17 +204,17 @@ groups/<群名__短ID>/
   memory/             本群记忆分片 + history/
   replies/            本群证据（YYYY-MM.jsonl + pointer.json + index.jsonl）
   evidence/           本群历史聊天证据
-  cache/state.db      本群任务、事件、通知、消息索引（当前实际路径）
+  cache/state.db      本群任务、事件、通知、消息索引、pending 卡与审批记录（SQLite 事实源）
   messages/           本群消息，按年/季拆分（YYYY/qN.db）
   jobs/               本群持久任务记录
   analyses/           本群分析
-  approvals/          本群审批（部分仍为 JSON，待迁入 state.db）
+  approvals/          本群审批 JSON 镜像（旧数据首次读取时导入 state.db）
   executions/         本群执行
   reviews/            本群评审
-  pending.json        本群待审批卡（待迁入 state.db）
+  pending.json        本群待审批卡 JSON 镜像（SQLite pending_cards 为事实源）
   sessions.json       本群 coordinator/group/worker/child 映射
   sent-replies.json   本群已发送回复
-  cursors.json        本群游标
+  cursors.json        本群游标与未完成分页状态
   dedup.json          本群去重
   outbound.json       本群发送幂等
   history-mentions.json 本群历史 mention
@@ -266,7 +266,7 @@ groups/<群名__短ID>/
 - 卡片/通知：审批、代答、自动代答、候选、提醒、筛选、关注、摘要、权限、模型异常均已卡片化；同一任务候选/进度/状态/审批卡共用同一卡片并持久化，支持原地更新、失败降级、自动删卡；自动回复先发进度卡后同卡更新，可撤回/接受
 - 群内自动参与：批量筛选复用 + 普通群问题浅答 + 相互关联上下文合并（@我/@机器人 前后同发送人连续消息合并进同一任务，轮询主分类跳过已关联消息）
 - 交付：执行成功+评审通过后进入交付待确认，由 owner 二次确认推送分支/合并主干/打 tag/暂不处理
-- 恢复：启动补拉、失败筛选批次合并、未完成任务续作、旧卡操作兜底；执行中断不自动重放；分析按 session 活动状态超时（busy/retry 续期），超时收留晚到结果或干净 abort；prompt 超时自动 abort 并重置持久 worker 会话映射；启动对账失效 session 映射
+- 恢复：启动补拉、失败筛选批次合并、未完成任务续作、旧卡操作兜底；已有成功执行记录的 `verifying` 任务自动恢复评审/交付，未完成执行的不会自动重放；轮询未完成分页状态持久化在 `cursors.json`；分析按 session 活动状态超时（busy/retry 续期），超时收留晚到结果或干净 abort；prompt 超时自动 abort 并重置持久 worker 会话映射；启动对账失效 session 映射
 - 交互桥接：权限请求与问题请求（单选/多选/多题/自定义输入）推送 owner 卡片，支持按钮/私聊文本回复；15 分钟未处理自动拒绝并通知；仅 owner 私聊允许 `question`，其余链路显式 deny
 - Watchdog：每 60 秒检查 OpenCode 健康、pending 权限/问题、持久 session 状态；服务异常/恢复主动通知；无在途 prompt 但 `busy/retry` 超过 60 秒或单次 prompt 超过 45 分钟硬上限的持久会话自动 abort+归档+重置并通知
 - 观测：被动模型健康统计 `model-health.json`；筛选模型链超时/熔断/降级；心跳、doctor/status --json、logs -f；`proxy.log` 20MB×5 轮转；`token-budget.json` 按日统计各链路 token
@@ -280,7 +280,7 @@ P0（必须先做）：
 - **真实 E2E 固定门禁**：已有只读 `e2e:smoke`（真实飞书+OpenCode）；"审批→执行→测试→diff"完整闭环尚未在真实环境固定回归。
 - **旧数据清理**：启动时可对账失效 session 映射并清理 child session；长期空闲 filter session 自动归档回收；主/coordinator/worker 长期空闲 session 仍靠手动脚本；旧任务数据迁移未接入；原始消息 retention 当前配置关闭。
 - **任务分析 late-result / 原 session 续跑增强**：已实现超时收留晚到结果 + 干净 abort；分析中补充触发重跑已复用原进度卡，进一步"只追加 session 消息不重跑"未做。
-- **重启恢复**：待审批卡片与进度/状态卡可恢复并原地更新；正在执行的会话不会自动续跑。
+- **重启恢复**：待审批卡片与进度/状态卡可恢复并原地更新；有待恢复执行记录时恢复评审/交付，正在执行的代码修改不会自动重放。
 
 P1：
 

@@ -185,3 +185,66 @@ test("poll continues paginated results across ticks without advancing cursor ear
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("persists truncated pagination state across poller restarts", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-poll-"));
+  try {
+    const file = join(dir, "cursors.json");
+    const tokens: Array<string | undefined> = [];
+    const platform = adapter(true);
+    platform.listMessages = async (input) => {
+      tokens.push(input.cursor);
+      if (!input.cursor) return { messages: [message("m1")], nextCursor: "page_2" };
+      return { messages: [message("m2")] };
+    };
+    const firstCursors = new CursorStore({ file });
+    await firstCursors.load();
+    const firstSeen: string[] = [];
+    const firstPoller = new PollingService({
+      enabled: true,
+      platform,
+      cursors: firstCursors,
+      groups: [{ chatId: "chat1", enabled: true }],
+      intervalMs: 60000,
+      overlapMs: 60000,
+      lookbackMs: 3600000,
+      pageSize: 1,
+      maxPages: 5,
+      maxMessagesPerRun: 1,
+      onBatch: async (messages) => {
+        firstSeen.push(...messages.map((item) => item.messageId));
+      },
+    });
+    await firstPoller.tick();
+    assert.deepEqual(firstSeen, ["m1"]);
+    assert.equal(firstCursors.get("chat1"), undefined);
+    assert.equal(firstCursors.getPendingPage("chat1")?.cursor, "page_2");
+
+    const secondCursors = new CursorStore({ file });
+    await secondCursors.load();
+    assert.equal(secondCursors.getPendingPage("chat1")?.cursor, "page_2");
+    const secondSeen: string[] = [];
+    const secondPoller = new PollingService({
+      enabled: true,
+      platform,
+      cursors: secondCursors,
+      groups: [{ chatId: "chat1", enabled: true }],
+      intervalMs: 60000,
+      overlapMs: 60000,
+      lookbackMs: 3600000,
+      pageSize: 1,
+      maxPages: 5,
+      maxMessagesPerRun: 1,
+      onBatch: async (messages) => {
+        secondSeen.push(...messages.map((item) => item.messageId));
+      },
+    });
+    await secondPoller.tick();
+    assert.deepEqual(secondSeen, ["m2"]);
+    assert.equal(tokens[1], "page_2");
+    assert.equal(secondCursors.getPendingPage("chat1"), undefined);
+    assert.ok((secondCursors.get("chat1") ?? 0) > 0);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

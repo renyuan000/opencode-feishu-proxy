@@ -1,0 +1,13 @@
+{"type":"session.status","properties":{"sessionID":"ses_known","status":{"type":"busy"}}}
+{"type":"message.part.delta","properties":{"sessionID":"ses_known","messageID":"msg_1","partID":"part_1","field":"text","delta":"你好"}}
+{"type":"session.next.text.delta","properties":{"sessionID":"ses_known","assistantMessageID":"msg_1","textID":"text_1","delta":"你好"}}
+{"type":"message.part.delta","properties":{"sessionID":"ses_known","messageID":"msg_1","partID":"part_1","field":"text","delta":"世界"}}
+{"type":"message.part.updated","properties":{"sessionID":"ses_known","part":{"id":"part_2","type":"text","text":"补充段落"},"time":1}}
+{"type":"permission.asked","properties":{"id":"perm_replay_1","sessionID":"ses_known","permission":"bash","patterns":["git status"]}}
+{"type":"permission.asked","properties":{"id":"perm_unknown","sessionID":"ses_other","permission":"bash","patterns":["rm -rf /"]}}
+{"type":"permission.v2.asked","properties":{"id":"perm_replay_2","sessionID":"ses_known","action":"external_directory","resources":["/repo/*"]}}
+{"type":"permission.replied","properties":{"requestID":"perm_replay_2"}}
+{"type":"question.asked","properties":{"id":"q_replay_1","sessionID":"ses_known","questions":[{"question":"要用哪个环境？","header":"环境","options":[{"label":"测试"},{"label":"生产"}]}]}}
+{"type":"question.asked","properties":{"id":"q_unknown","sessionID":"ses_other","questions":[{"question":"忽略？","options":[{"label":"是"}]}]}}
+{"type":"question.replied","properties":{"requestID":"q_replay_1","answers":[["测试"]]}}
+{"type":"session.idle","properties":{"sessionID":"ses_known"}}

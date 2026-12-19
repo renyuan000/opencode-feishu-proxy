@@ -112,6 +112,7 @@ export declare class ExecutionService {
     private reserveExecutionBudget;
     private ensureExecutionBudget;
     executeTask(task: TaskRecord, planHash: string): Promise<void>;
+    resumePostExecution(task: TaskRecord): Promise<boolean>;
     private isTaskCanceled;
     private finishCanceledExecution;
     private executeInWorkspace;

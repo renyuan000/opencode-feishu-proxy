@@ -26,6 +26,11 @@ interface PendingFile {
   cards: Record<string, PendingCard>;
 }
 
+export interface PendingSqlite {
+  listPendingCards(): Array<[string, Record<string, unknown>]>;
+  replacePendingCards(entries: Array<[string, Record<string, unknown>]>): void;
+}
+
 export class PendingStore {
   private cards = new Map<string, PendingCard>();
   private dirty = false;
@@ -34,22 +39,56 @@ export class PendingStore {
   constructor(
     private readonly file: string,
     logger?: Logger,
+    private readonly sqlite?: PendingSqlite,
   ) {
     this.logger = logger ?? createLogger({ scope: "pending" });
   }
 
-  async load(): Promise<void> {
+  private async loadLegacyFile(): Promise<Map<string, PendingCard>> {
+    const cards = new Map<string, PendingCard>();
     try {
       const data = await readJsonFile<PendingFile>(this.file, { version: 1, cards: {} });
       for (const [key, card] of Object.entries(data.cards ?? {})) {
         if (card && typeof card.taskId === "string" && typeof card.planHash === "string") {
-          this.cards.set(key, card);
+          cards.set(key, card);
         }
       }
     } catch (error) {
       this.logger.error("failed to load pending cards; starting empty", {
         error: toErrorMessage(error),
       });
+    }
+    return cards;
+  }
+
+  async load(): Promise<void> {
+    const legacy = await this.loadLegacyFile();
+    if (!this.sqlite) {
+      this.cards = legacy;
+      return;
+    }
+    const rows = this.sqlite.listPendingCards();
+    if (rows.length > 0) {
+      const cards = new Map<string, PendingCard>();
+      for (const [key, raw] of rows) {
+        const card = raw as unknown as PendingCard;
+        if (card && typeof card.taskId === "string" && typeof card.planHash === "string") {
+          cards.set(key, card);
+        }
+      }
+      this.cards = cards;
+      if (legacy.size > 0) {
+        // JSON mirror may contain a newer key if SQLite was partially migrated; prefer union.
+        for (const [key, card] of legacy) {
+          if (!this.cards.has(key)) this.cards.set(key, card);
+        }
+      }
+      return;
+    }
+    this.cards = legacy;
+    if (legacy.size > 0) {
+      this.dirty = true;
+      await this.flush();
     }
   }
 
@@ -88,6 +127,9 @@ export class PendingStore {
 
   async flush(): Promise<void> {
     if (!this.dirty) return;
+    this.sqlite?.replacePendingCards(
+      [...this.cards.entries()].map(([key, card]) => [key, card as unknown as Record<string, unknown>]),
+    );
     await writeJsonAtomic(this.file, {
       version: 1,
       cards: Object.fromEntries(this.cards),

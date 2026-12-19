@@ -7,6 +7,22 @@ export class PollingService {
     logger;
     enabledGroups;
     pendingPages = new Map();
+    getPendingPage(chatId) {
+        const stored = this.options.cursors.getPendingPage?.(chatId);
+        if (stored)
+            return { cursor: stored.cursor, startTime: stored.startTime, endTime: stored.endTime };
+        return this.pendingPages.get(chatId);
+    }
+    async setPendingPage(chatId, page) {
+        this.pendingPages.set(chatId, page);
+        this.options.cursors.setPendingPage?.(chatId, page);
+        await this.options.cursors.flush();
+    }
+    async clearPendingPage(chatId) {
+        this.pendingPages.delete(chatId);
+        this.options.cursors.clearPendingPage?.(chatId);
+        await this.options.cursors.flush();
+    }
     constructor(options) {
         this.options = options;
         this.logger = options.logger ?? createLogger({ scope: "poller" });
@@ -52,7 +68,7 @@ export class PollingService {
         }
     }
     async pollGroup(chatId, name) {
-        const pending = this.pendingPages.get(chatId);
+        const pending = this.getPendingPage(chatId);
         const endTime = pending?.endTime ?? Date.now();
         const cursor = pending ? undefined : this.options.cursors.get(chatId);
         const startTime = pending
@@ -76,7 +92,7 @@ export class PollingService {
                 await this.options.onBatch(result.messages);
             }
             if (result.nextCursor && !(pending && result.messages.length === 0 && pending.cursor === result.nextCursor)) {
-                this.pendingPages.set(chatId, {
+                await this.setPendingPage(chatId, {
                     cursor: result.nextCursor,
                     startTime,
                     endTime,
@@ -90,7 +106,7 @@ export class PollingService {
                 });
                 return;
             }
-            this.pendingPages.delete(chatId);
+            await this.clearPendingPage(chatId);
             const last = result.messages.reduce((latest, message) => !latest || message.createdAt >= latest.createdAt ? message : latest, undefined);
             this.options.cursors.set(chatId, endTime, {
                 ...(last ? { messageId: last.messageId, messageTime: last.createdAt } : {}),

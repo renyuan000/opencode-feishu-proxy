@@ -17,12 +17,18 @@ export interface PendingCard {
     sentMessageId?: string;
     createdAt: number;
 }
+export interface PendingSqlite {
+    listPendingCards(): Array<[string, Record<string, unknown>]>;
+    replacePendingCards(entries: Array<[string, Record<string, unknown>]>): void;
+}
 export declare class PendingStore {
     private readonly file;
+    private readonly sqlite?;
     private cards;
     private dirty;
     private readonly logger;
-    constructor(file: string, logger?: Logger);
+    constructor(file: string, logger?: Logger, sqlite?: PendingSqlite | undefined);
+    private loadLegacyFile;
     load(): Promise<void>;
     get(key: string): PendingCard | undefined;
     findForTask(taskId: string): PendingCard | undefined;

@@ -9,9 +9,17 @@ export interface CursorRecord {
   lastMessageTime?: number;
 }
 
+export interface PendingPage {
+  cursor: string;
+  startTime: number;
+  endTime: number;
+  updatedAt?: number;
+}
+
 interface CursorFile {
   version: 1;
   cursors: Record<string, CursorRecord>;
+  pendingPages?: Record<string, PendingPage>;
 }
 
 export interface CursorStoreOptions {
@@ -22,6 +30,7 @@ export interface CursorStoreOptions {
 
 export class CursorStore {
   private cursors = new Map<string, CursorRecord>();
+  private pendingPages = new Map<string, PendingPage>();
   private dirty = false;
   private readonly logger: Logger;
   private readonly now: () => number;
@@ -44,6 +53,16 @@ export class CursorStore {
           typeof value.updatedAt === "number"
         ) {
           this.cursors.set(key, value);
+        }
+      }
+      for (const [key, value] of Object.entries(data.pendingPages ?? {})) {
+        if (
+          value &&
+          typeof value.cursor === "string" &&
+          typeof value.startTime === "number" &&
+          typeof value.endTime === "number"
+        ) {
+          this.pendingPages.set(key, value);
         }
       }
     } catch (error) {
@@ -80,11 +99,27 @@ export class CursorStore {
     this.dirty = true;
   }
 
+  getPendingPage(chatId: string): PendingPage | undefined {
+    return this.pendingPages.get(chatId);
+  }
+
+  setPendingPage(chatId: string, page: PendingPage): void {
+    this.pendingPages.set(chatId, { ...page, updatedAt: this.now() });
+    this.dirty = true;
+  }
+
+  clearPendingPage(chatId: string): void {
+    if (this.pendingPages.delete(chatId)) this.dirty = true;
+  }
+
   async flush(): Promise<void> {
     if (!this.dirty) return;
     await writeJsonAtomic(this.options.file, {
       version: 1,
       cursors: Object.fromEntries(this.cursors),
+      ...(this.pendingPages.size > 0
+        ? { pendingPages: Object.fromEntries(this.pendingPages) }
+        : {}),
     } satisfies CursorFile);
     this.dirty = false;
   }

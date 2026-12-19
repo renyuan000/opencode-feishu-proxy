@@ -3,6 +3,7 @@ import { readJsonFile, writeJsonAtomic, toErrorMessage } from "./util.js";
 export class CursorStore {
     options;
     cursors = new Map();
+    pendingPages = new Map();
     dirty = false;
     logger;
     now;
@@ -22,6 +23,14 @@ export class CursorStore {
                     typeof value.lastEndTime === "number" &&
                     typeof value.updatedAt === "number") {
                     this.cursors.set(key, value);
+                }
+            }
+            for (const [key, value] of Object.entries(data.pendingPages ?? {})) {
+                if (value &&
+                    typeof value.cursor === "string" &&
+                    typeof value.startTime === "number" &&
+                    typeof value.endTime === "number") {
+                    this.pendingPages.set(key, value);
                 }
             }
         }
@@ -51,12 +60,26 @@ export class CursorStore {
         });
         this.dirty = true;
     }
+    getPendingPage(chatId) {
+        return this.pendingPages.get(chatId);
+    }
+    setPendingPage(chatId, page) {
+        this.pendingPages.set(chatId, { ...page, updatedAt: this.now() });
+        this.dirty = true;
+    }
+    clearPendingPage(chatId) {
+        if (this.pendingPages.delete(chatId))
+            this.dirty = true;
+    }
     async flush() {
         if (!this.dirty)
             return;
         await writeJsonAtomic(this.options.file, {
             version: 1,
             cursors: Object.fromEntries(this.cursors),
+            ...(this.pendingPages.size > 0
+                ? { pendingPages: Object.fromEntries(this.pendingPages) }
+                : {}),
         });
         this.dirty = false;
     }

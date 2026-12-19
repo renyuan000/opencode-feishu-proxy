@@ -5,6 +5,12 @@ export interface CursorRecord {
     lastMessageId?: string;
     lastMessageTime?: number;
 }
+export interface PendingPage {
+    cursor: string;
+    startTime: number;
+    endTime: number;
+    updatedAt?: number;
+}
 export interface CursorStoreOptions {
     file: string;
     logger?: Logger;
@@ -13,6 +19,7 @@ export interface CursorStoreOptions {
 export declare class CursorStore {
     private readonly options;
     private cursors;
+    private pendingPages;
     private dirty;
     private readonly logger;
     private readonly now;
@@ -24,5 +31,8 @@ export declare class CursorStore {
         messageId?: string;
         messageTime?: number;
     }): void;
+    getPendingPage(chatId: string): PendingPage | undefined;
+    setPendingPage(chatId: string, page: PendingPage): void;
+    clearPendingPage(chatId: string): void;
     flush(): Promise<void>;
 }

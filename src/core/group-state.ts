@@ -7,12 +7,12 @@ import { GroupContextStore, type GroupSummary } from "./group-context.js";
 import { MemoryStore, type MemoryInput, type MemoryQuery, type MemoryRecord, type MemoryKind } from "./memory-store.js";
 import { EvidenceStore, type EvidenceRecord } from "./evidence-store.js";
 import { TaskStore } from "./task-store.js";
-import { PendingStore, type PendingCard } from "./pending-store.js";
+import { PendingStore, type PendingCard, type PendingSqlite } from "./pending-store.js";
 import { SessionStore, type SessionKind, type SessionMeta, type SessionRecord } from "./session-store.js";
 import { SentReplyStore, type SentReplyRecord } from "./sent-reply-store.js";
 import { CursorStore, type CursorRecord } from "./cursor.js";
 import { ProjectStore, type BoundProject } from "./project-store.js";
-import { ApprovalStore } from "./approval-store.js";
+import { ApprovalStore, type ApprovalSqlite } from "./approval-store.js";
 import { DedupStore } from "./dedup.js";
 import { AuditLog } from "./audit.js";
 import { readJsonFile } from "./util.js";
@@ -543,6 +543,7 @@ export class ScopedPending {
   constructor(
     private readonly layout: GroupStateLayout,
     private readonly logger?: Logger,
+    private readonly dbFor?: (chatId: string) => PendingSqlite | undefined,
   ) {}
 
   async load(): Promise<void> {
@@ -555,6 +556,7 @@ export class ScopedPending {
     const store = new PendingStore(
       join(chatId ? this.layout.dirFor(chatId) : this.layout.unassignedPath(), "pending.json"),
       this.logger,
+      chatId && this.dbFor ? this.dbFor(chatId) : undefined,
     );
     this.stores.set(chatId, store);
     return store;
@@ -734,6 +736,14 @@ export class ScopedSentReplies {
     return [...this.stores.values()].flatMap((store) => store.listBySource(sourceMessageId));
   }
 
+  latestBySource(sourceMessageId: string): SentReplyRecord | undefined {
+    const matches = [...this.stores.values()]
+      .map((store) => store.latestBySource(sourceMessageId))
+      .filter((item): item is SentReplyRecord => Boolean(item));
+    if (matches.length === 0) return undefined;
+    return matches.sort((a, b) => b.sentAt - a.sentAt)[0];
+  }
+
   async markRecalled(id: string, at = Date.now()): Promise<boolean> {
     for (const store of this.stores.values()) {
       if (await store.markRecalled(id, at)) return true;
@@ -779,6 +789,18 @@ export class ScopedCursors {
 
   set(chatId: string, lastEndTime: number, last?: { messageId?: string; messageTime?: number }): void {
     this.store(chatIdOf(chatId)).set(chatId, lastEndTime, last);
+  }
+
+  getPendingPage(chatId: string) {
+    return this.store(chatIdOf(chatId)).getPendingPage(chatId);
+  }
+
+  setPendingPage(chatId: string, page: { cursor: string; startTime: number; endTime: number }): void {
+    this.store(chatIdOf(chatId)).setPendingPage(chatId, page);
+  }
+
+  clearPendingPage(chatId: string): void {
+    this.store(chatIdOf(chatId)).clearPendingPage(chatId);
   }
 
   async flush(): Promise<void> {
@@ -829,6 +851,7 @@ export class ScopedApprovals {
   constructor(
     private readonly layout: GroupStateLayout,
     private readonly chatForTask: (taskId: string) => Promise<string | undefined>,
+    private readonly dbFor?: (chatId: string) => ApprovalSqlite | undefined,
   ) {}
 
   private async storeForTask(taskId: string): Promise<ApprovalStore> {
@@ -836,7 +859,10 @@ export class ScopedApprovals {
     const key = chatId || "_unassigned";
     const existing = this.stores.get(key);
     if (existing) return existing;
-    const store = new ApprovalStore(chatId ? this.layout.dirFor(chatId) : join(this.layout.rootPath(), "_unassigned"));
+    const store = new ApprovalStore(
+      chatId ? this.layout.dirFor(chatId) : join(this.layout.rootPath(), "_unassigned"),
+      chatId && this.dbFor ? this.dbFor(chatId) : undefined,
+    );
     this.stores.set(key, store);
     return store;
   }

@@ -118,6 +118,7 @@ export class NotificationService {
         if (!openId)
             return { ok: false };
         try {
+            const previous = this.options.sentReplies.latestBySource?.(message.messageId);
             await this.options.sendLimiter.take();
             const result = await this.options.platform.reply({ chatId: message.chat.id, messageId: replyToMessageId ?? message.messageId }, { kind: "text", text, uuid: stableUuid("owner-reply", message.messageId, sha256(text).slice(0, 16)) });
             this.options.archiveOutbound?.(message, {
@@ -125,6 +126,7 @@ export class NotificationService {
                 sentMessageId: result.messageId,
                 replyToMessageId: replyToMessageId ?? message.messageId,
                 sourceMessageId: message.messageId,
+                ...(previous ? { replacesMessageId: previous.sentMessageId } : {}),
             });
             try {
                 await this.options.sentReplies.add({
@@ -199,11 +201,15 @@ export class NotificationService {
     }
     async recordReplyCard(message, text, sentMessageId, replyToMessageId) {
         const replyTo = replyToMessageId ?? message.messageId;
+        const previous = this.options.sentReplies.latestBySource?.(message.messageId);
         this.options.archiveOutbound?.(message, {
             text,
             sentMessageId,
             replyToMessageId: replyTo,
             sourceMessageId: message.messageId,
+            ...(previous && previous.sentMessageId !== sentMessageId
+                ? { replacesMessageId: previous.sentMessageId }
+                : {}),
         });
         const key = `reply:${message.platform}:${message.messageId}:${sha256(text).slice(0, 12)}`;
         this.options.outbound.add(key, message.chat.id);
@@ -254,6 +260,7 @@ export class NotificationService {
             return { ok: true };
         }
         try {
+            const previous = this.options.sentReplies.latestBySource?.(message.messageId);
             await this.options.sendLimiter.take();
             const result = await this.options.platform.reply({ chatId: message.chat.id, messageId: replyToMessageId ?? message.messageId }, { kind: "text", text, ...(mentions?.length ? { mentions } : {}), uuid: stableUuid(key) });
             this.options.archiveOutbound?.(message, {
@@ -261,6 +268,7 @@ export class NotificationService {
                 sentMessageId: result.messageId,
                 replyToMessageId: replyToMessageId ?? message.messageId,
                 sourceMessageId: message.messageId,
+                ...(previous ? { replacesMessageId: previous.sentMessageId } : {}),
             });
             this.options.outbound.add(key, message.chat.id);
             await this.options.outbound.flush();

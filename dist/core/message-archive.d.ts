@@ -42,6 +42,7 @@ export interface ArchivedMessage {
     recalledAt?: number;
     deletedAt?: number;
     quoteInvalidatedAt?: number;
+    replacesMessageId?: string;
 }
 export declare class MessageArchive {
     private readonly logger;
@@ -85,6 +86,7 @@ export declare class MessageArchive {
         threadId?: string;
         sourceMessageId?: string;
         traceId?: string;
+        replacesMessageId?: string;
     }): void;
     importArchived(message: ArchivedMessage): void;
     attachQuote(chatId: string, messageId: string, quote: QuoteSnapshot): void;

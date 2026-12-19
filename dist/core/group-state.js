@@ -456,10 +456,12 @@ export class ScopedTasks {
 export class ScopedPending {
     layout;
     logger;
+    dbFor;
     stores = new Map();
-    constructor(layout, logger) {
+    constructor(layout, logger, dbFor) {
         this.layout = layout;
         this.logger = logger;
+        this.dbFor = dbFor;
     }
     async load() {
         for (const info of this.layout.all())
@@ -469,7 +471,7 @@ export class ScopedPending {
         const existing = this.stores.get(chatId);
         if (existing)
             return existing;
-        const store = new PendingStore(join(chatId ? this.layout.dirFor(chatId) : this.layout.unassignedPath(), "pending.json"), this.logger);
+        const store = new PendingStore(join(chatId ? this.layout.dirFor(chatId) : this.layout.unassignedPath(), "pending.json"), this.logger, chatId && this.dbFor ? this.dbFor(chatId) : undefined);
         this.stores.set(chatId, store);
         return store;
     }
@@ -624,6 +626,14 @@ export class ScopedSentReplies {
     listBySource(sourceMessageId) {
         return [...this.stores.values()].flatMap((store) => store.listBySource(sourceMessageId));
     }
+    latestBySource(sourceMessageId) {
+        const matches = [...this.stores.values()]
+            .map((store) => store.latestBySource(sourceMessageId))
+            .filter((item) => Boolean(item));
+        if (matches.length === 0)
+            return undefined;
+        return matches.sort((a, b) => b.sentAt - a.sentAt)[0];
+    }
     async markRecalled(id, at = Date.now()) {
         for (const store of this.stores.values()) {
             if (await store.markRecalled(id, at))
@@ -667,6 +677,15 @@ export class ScopedCursors {
     set(chatId, lastEndTime, last) {
         this.store(chatIdOf(chatId)).set(chatId, lastEndTime, last);
     }
+    getPendingPage(chatId) {
+        return this.store(chatIdOf(chatId)).getPendingPage(chatId);
+    }
+    setPendingPage(chatId, page) {
+        this.store(chatIdOf(chatId)).setPendingPage(chatId, page);
+    }
+    clearPendingPage(chatId) {
+        this.store(chatIdOf(chatId)).clearPendingPage(chatId);
+    }
     async flush() {
         await Promise.all([...this.stores.values()].map((store) => store.flush()));
     }
@@ -707,10 +726,12 @@ export class ScopedProjects {
 export class ScopedApprovals {
     layout;
     chatForTask;
+    dbFor;
     stores = new Map();
-    constructor(layout, chatForTask) {
+    constructor(layout, chatForTask, dbFor) {
         this.layout = layout;
         this.chatForTask = chatForTask;
+        this.dbFor = dbFor;
     }
     async storeForTask(taskId) {
         const chatId = (await this.chatForTask(taskId)) ?? "";
@@ -718,7 +739,7 @@ export class ScopedApprovals {
         const existing = this.stores.get(key);
         if (existing)
             return existing;
-        const store = new ApprovalStore(chatId ? this.layout.dirFor(chatId) : join(this.layout.rootPath(), "_unassigned"));
+        const store = new ApprovalStore(chatId ? this.layout.dirFor(chatId) : join(this.layout.rootPath(), "_unassigned"), chatId && this.dbFor ? this.dbFor(chatId) : undefined);
         this.stores.set(key, store);
         return store;
     }

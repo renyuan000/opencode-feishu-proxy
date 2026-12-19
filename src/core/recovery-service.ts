@@ -32,6 +32,7 @@ export interface RecoveryServiceOptions {
   ingest(message: IncomingMessage, force?: boolean): Promise<void>;
   ingestBatch(messages: IncomingMessage[]): Promise<void>;
   analyzeTask(task: TaskRecord): Promise<void>;
+  resumeExecution?(task: TaskRecord): Promise<boolean>;
   track<T>(promise: Promise<T>): Promise<T>;
   cancelTaskRuns?(taskId: string): void;
   sendToOwner(text: string): Promise<boolean>;
@@ -319,6 +320,28 @@ export class RecoveryService {
       if (task.state === "executing" || task.state === "verifying") {
         const staleMs = recovery.staleRunningMinutes * 60_000;
         if (now - task.updatedAt < staleMs) continue;
+        if (this.options.resumeExecution) {
+          try {
+            const resumedPost = await this.options.resumeExecution(task);
+            if (resumedPost) {
+              resumed++;
+              const labels = (await this.options.describeTask?.(task)) ?? {
+                chatLabel: task.chatName ?? "群",
+                senderLabel: task.requester.displayName ?? "成员",
+              };
+              resumedDetails.push({ task, chatLabel: labels.chatLabel, action: "恢复评审/交付" });
+              this.options.logger.info("resumed interrupted execution verification", {
+                taskId: task.id,
+              });
+              continue;
+            }
+          } catch (error) {
+            this.options.logger.warn("resume interrupted execution failed", {
+              taskId: task.id,
+              error: toErrorMessage(error),
+            });
+          }
+        }
         task.state = "awaiting_approval";
         task.updatedAt = now;
         await this.options.tasks.save(task);
@@ -331,7 +354,7 @@ export class RecoveryService {
           "执行中断",
           task.state,
           task,
-          "上次执行被中断，已暂停等待你重新批准；不会自动重放代码修改。",
+          "上次执行被中断且没有可恢复的已完成执行记录，已暂停等待你重新批准；不会自动重放代码修改。",
           labels,
         );
         continue;

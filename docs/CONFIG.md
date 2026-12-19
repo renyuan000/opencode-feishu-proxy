@@ -143,7 +143,7 @@ ATME_OPENCODE_URL=http://127.0.0.1:19876
 - `reply.defaultStyle=concise`，默认 ≤320 字；对方说「详细/展开/步骤/why/how」才展开。
 - `concurrency.mentionConcurrency=4`：同一群 @ 消息并发数。
 - `concurrency.scanConcurrency=1`：同群批量筛选串行，避免上下文串台。
-- `polling.intervalSeconds` 默认 300 秒；单群独立游标，上一轮未完成时跳过下一轮；单轮被 `maxMessagesPerRun`/`maxPages` 截断时保留 `nextCursor`，下个 tick 继续分页，全部取完后才推进时间游标，不再丢消息；飞书分页大小使用 `pageSize`。
+- `polling.intervalSeconds` 默认 300 秒；单群独立游标，上一轮未完成时跳过下一轮；单轮被 `maxMessagesPerRun`/`maxPages` 截断时把 `nextCursor/startTime/endTime` 持久化到 `cursors.json` 的 `pendingPages`，下个 tick（含重启后）继续分页，全部取完后才推进时间游标，不再丢消息；飞书分页大小使用 `pageSize`。
 - `filter.primaryTimeoutMs` 默认 35 秒；`filter.finalTimeoutMs` 默认 70 秒；模型链外层 fallback 超时上限为 120 秒，避免外层过早截断内层真实错误。
 - `filter.primaryCooldownMs` 默认 5 分钟；`filter.primaryBlockAfter` 默认 2，避免一次抖动就进入长时间冷却。
 - `cards.deleteAfterAction` 默认 `["candidate","attention","filter","reminder"]`：这些卡片操作成功后回调返回并撤回原卡；审批卡、回复管理卡、删除确认卡按语义保留/替换；代答忽略、自动代答接受/撤回和 `reply_done` 会删卡。
@@ -176,6 +176,8 @@ ATME_OPENCODE_URL=http://127.0.0.1:19876
 - **执行预算**：`budget.maxExecutionsPerDay` 真正生效，按自然日计数持久化在 `stateDir/execution-budget.json`；超限时任务标记失败并说明，不会创建工作区或执行；`budget.maxTokensPerRun` 用于批量筛选单轮 token 上限。
 - **Token 预算**：`budget.maxTokensPerDay`（不填/0 不限）按自然日记录 filter/reply/analysis/review/execution/bot_analysis/dm_summary 的 token 到 `stateDir/token-budget.json`，超限后拒绝新的 OpenCode prompt/筛选调用并私聊 owner 告警一次（次日自动归零）。
 - **Worktree 清理**：`policy.worktreeTtlDays`（默认 30）配合每分钟 sweep，清理终态/归档且超过 TTL 的 worktree；仅当 worktree 无未提交改动且分支已合入主分支才移除，dirty/未合并/待交付（hold/push）一律保留。
+- **执行中断恢复**：`recovery.resumeTasks=true` 时，超过 `staleRunningMinutes` 的 `executing/verifying` 任务若已有 `status=succeeded` 的执行记录，会自动恢复只读评审与交付卡（不重跑代码修改）；没有成功执行记录的仍回到待审批等待重新批准。
+- **Task 状态与消息存储**：pending 卡与审批记录写入每群 `cache/state.db`（`pending_cards` / `approvals`），旧 `pending.json` / `approvals/*.json` 首次读取时导入，JSON 继续作为镜像写出；机器人修正回复写入 `messages.replaces_message_id`。
 - **Session 对账**：启动时用 `session.get` 对账持久 session 映射，OpenCode 已不存在的映射自动删除；child session 清理不再受 `subagents.enabled` 限制（按 `archiveAfterDays`/`deleteAfterDays` 归档/删除）；长期空闲的 filter/coordinator/group/worker session 超过 `archiveAfterDays` 自动归档并移除映射（busy/retry 或近期活跃的保留）；历史一次性 `filter:<timestamp>` session 每 6 小时清理一次（跳过登记/活跃/busy/近期/已归档，按 `deleteAfterDays` 删除或归档）。
 - **日志轮转**：内置按大小轮转（默认 20MB × 5 份）。
 - 模型质量告警：同一模型 10 分钟内失败达到阈值（默认 2 次），且距上次告警超过 15 分钟时，会私聊发送「模型质量告警」卡片，列出当前尝试模型、失败次数、筛选链/分析/扫描/回复模型配置和切换建议；卡片按钮点击后才会修改 `config.json` 对应模型字段（全部/分析+回复/仅筛选），保留其它字段与文件权限，无实际变化时不写盘也不重启；有变化时原地更新同一张卡片并自动重启 `atme-proxy`（仅 systemd 或设置 `ATME_SELF_RESTART=1` 时自动重启，插件/前台模式提示手动重启）；重启完成后原卡片自动更新为“模型切换已生效”并提供「关闭」按钮，更新失败重试最多 3 次并保留 pending（状态持久化在 `model-switch-pending.json`/`model-alert-card.json`）；`/模型` 可随时查看各模型成功率、超时次数与推荐切换。
