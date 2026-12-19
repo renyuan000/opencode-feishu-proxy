@@ -11,7 +11,7 @@
 
 - Node.js ≥ 20.11（已在 24.x 验证），npm ≥ 10
 - OpenCode 1.x，且 `opencode serve --port 19876` 已启动
-- 飞书自建应用，已开通所需权限与长连接事件
+- 飞书自建应用，已开通所需权限与长连接事件。扫码创建时表格默认只读；可选写入权限与协作者要求见 [CONFIG.md](CONFIG.md)。
 - Git（开发执行需要）
 - WSL2 下无需入站端口；机器人只主动连飞书和 localhost OpenCode
 

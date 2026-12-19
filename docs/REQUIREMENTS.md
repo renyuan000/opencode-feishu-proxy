@@ -23,6 +23,7 @@ v0.2 为 2026-11-15 原始需求稿；以下条目已被后续实现取代或补
 | 多平台 | 多平台框架为 P0 | 框架保留（`PlatformAdapter`/`OpenCodeBridge`/`LlmClient`），当前只实现飞书适配器 |
 | 图片/文件 | 首期不做深度提取 | 已实现图片 OCR/视觉摘要、PDF/Office/Excel/HTML 文本提取、扫描件 PDF 本地 OCR（前 5 页）、超大文档 map-reduce 摘要（见 `FILE-INGESTION-DESIGN.md`） |
 | D2 @我 自动代答 | 默认关闭，先请示 | 保留审批门禁；owner 直答由 `reply.fastReply` 控制（默认启用兜底），群内普通问题浅答由 `reply.groupAutoReply`（默认启用，每批 1 条、60s 冷却、高置信度/短文本/无承诺/非深度）控制；只有 owner 私聊允许 `question`；详见 `AUTO-REPLY-DESIGN.md` |
+| 在线表格 | 未涉及 | 默认申请只读权限。写入仅限 owner 私聊，每条消息至多一次；覆盖、公式、工作日志、目标有歧义或沿用历史链接时先确认，结果不明不自动重试。见 `CONFIG.md` |
 | D13 状态存储 | JSON 文件 | 每群 `cache/state.db`（SQLite）保存任务快照、消息/卡片/会话映射、通知、事件；旧 JSON 首启导入；消息归档按季 `messages/YYYY/qN.db` |
 | 交互桥接 | 未涉及 | 已实现 owner-only `QuestionBridge` 与 `PermissionBridge`（SSE 订阅、15 分钟自动拒绝、会话归属过滤、watchdog 对账） |
 | 可靠性 | 未涉及 | 每日 token/执行预算、OpenCode watchdog、session 对账/空闲清理、worktree TTL、日志轮转、卡片更新重试/快速回调、owner digest 持久重试 |

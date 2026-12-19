@@ -11,3 +11,8 @@ test("bot addons include bot capability, scopes, events and card callback", () =
   assert.ok(ATME_ADDONS.events.items.tenant.includes("im.message.recalled_v1"));
   assert.ok(ATME_ADDONS.callbacks.items.includes("card.action.trigger"));
 });
+
+test("registration requests read-only spreadsheets by default", () => {
+  assert.ok(ATME_ADDONS.scopes.tenant.includes("sheets:spreadsheet:readonly"));
+  assert.ok(!ATME_ADDONS.scopes.tenant.includes("sheets:spreadsheet"));
+});
