@@ -98,3 +98,47 @@ test("card action handler error returns friendly error toast", async () => {
   assert.equal((response as any).toast.type, "error");
   assert.match((response as any).toast.content, /操作失败/);
 });
+
+test("slow background failure notifies owner when no card update is returned", async () => {
+  const failures: Array<{ action: string; message: string }> = [];
+  let release: ((result: PlatformActionResult) => void) | undefined;
+  await runCardActionWithFastAck({
+    action,
+    run: () =>
+      new Promise<PlatformActionResult>((resolve) => {
+        release = resolve;
+      }),
+    adapter: { recallMessage: async () => undefined },
+    logger,
+    timeoutMs: 20,
+    onBackgroundFailure: (input) => {
+      failures.push({ action: input.action.action, message: input.message });
+    },
+  });
+  release?.({ ok: false, toast: "仓库未开启推送权限" });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.deepEqual(failures, [
+    { action: "approve", message: "仓库未开启推送权限" },
+  ]);
+});
+
+test("slow background handler error notifies owner", async () => {
+  const failures: Array<{ action: string; message: string }> = [];
+  let reject: ((error: Error) => void) | undefined;
+  await runCardActionWithFastAck({
+    action,
+    run: () =>
+      new Promise<PlatformActionResult>((_resolve, rejectPromise) => {
+        reject = rejectPromise;
+      }),
+    adapter: { recallMessage: async () => undefined },
+    logger,
+    timeoutMs: 20,
+    onBackgroundFailure: (input) => {
+      failures.push({ action: input.action.action, message: input.message });
+    },
+  });
+  reject?.(new Error("boom"));
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.deepEqual(failures, [{ action: "approve", message: "boom" }]);
+});

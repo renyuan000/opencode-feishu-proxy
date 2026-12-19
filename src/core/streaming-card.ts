@@ -19,6 +19,11 @@ export interface StreamingCardOptions {
 
 export type StreamingCardFinishResult = "card" | "none" | "failed";
 
+export interface StreamingCardFinalizeResult {
+  result: StreamingCardFinishResult;
+  truncated: boolean;
+}
+
 const DEFAULT_STREAM_INTERVAL_MS = 5_000;
 const DEFAULT_STREAM_MAX_CHARS = 3_500;
 
@@ -126,16 +131,29 @@ export class StreamingCard {
     }
   }
 
+  private get maxCharsValue(): number {
+    return this.maxChars;
+  }
+
   async finish(finalText: string): Promise<StreamingCardFinishResult> {
-    if (this.finished) return this.cardId ? "card" : "none";
+    return (await this.finalize(finalText)).result;
+  }
+
+  async finalize(finalText: string): Promise<StreamingCardFinalizeResult> {
+    if (this.finished) {
+      return { result: this.cardId ? "card" : "none", truncated: false };
+    }
     this.finished = true;
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = undefined;
     }
     await this.chain.catch(() => undefined);
-    if (!this.cardId || this.disabled || this.failed) return "none";
+    if (!this.cardId || this.disabled || this.failed) {
+      return { result: "none", truncated: false };
+    }
     const text = finalText.trim() || this.latest;
+    const truncated = text.length > this.maxCharsValue;
     let delivered: "card" | "failed" = "failed";
     for (let attempt = 1; attempt <= 2; attempt += 1) {
       try {
@@ -160,11 +178,11 @@ export class StreamingCard {
         }
       }
     }
-    if (delivered === "card") return "card";
+    if (delivered === "card") return { result: "card", truncated };
     if (this.options.transport.recall) {
       await this.options.transport.recall(this.cardId).catch(() => undefined);
     }
-    return "failed";
+    return { result: "failed", truncated };
   }
 
   async cancel(): Promise<void> {

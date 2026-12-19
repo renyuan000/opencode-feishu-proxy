@@ -280,6 +280,12 @@ export interface DeliveryTarget {
   allowPush: boolean;
   allowMerge: boolean;
   allowTag: boolean;
+  pushAt?: number;
+  mergeAt?: number;
+  tagAt?: number;
+  tagName?: string;
+  prUrl?: string;
+  prAt?: number;
 }
 
 export interface DeliveryRecord {

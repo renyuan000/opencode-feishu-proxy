@@ -316,8 +316,23 @@ export class ExecutionService {
         ? `task-${task.id}`.replace(/[^A-Za-z0-9._/-]/g, "_")
         : undefined;
     const lines: string[] = [];
+    const completed = (target: DeliveryTarget): boolean => {
+      if (kind === "push") return Boolean(target.pushAt);
+      if (kind === "merge") return Boolean(target.mergeAt);
+      return Boolean(target.tagAt && target.tagName === tagName);
+    };
     try {
       for (const target of applicable) {
+        if (completed(target)) {
+          const label =
+            kind === "push"
+              ? `已推送分支 ${target.branch}（已处理，跳过）`
+              : kind === "merge"
+                ? `已合并 ${target.branch}（已处理，跳过）`
+                : `已打 tag ${tagName}（已处理，跳过）`;
+          lines.push(`${target.repoId}: ${label}`);
+          continue;
+        }
         const worktree: Worktree = {
           path: target.worktree,
           branch: target.branch,
@@ -329,6 +344,7 @@ export class ExecutionService {
         );
         if (kind === "push") {
           const pushed = await this.options.executor.push(worktree);
+          target.pushAt = Date.now();
           lines.push(`${target.repoId}: 已推送分支 ${pushed.branch}`);
         } else if (kind === "merge") {
           const merged = await this.options.executor.merge(
@@ -336,6 +352,7 @@ export class ExecutionService {
             target.defaultBranch,
             worktree,
           );
+          target.mergeAt = Date.now();
           const into = target.defaultBranch && target.defaultBranch !== "HEAD"
             ? target.defaultBranch
             : "当前分支";
@@ -343,9 +360,12 @@ export class ExecutionService {
         } else if (kind === "tag" && tagName) {
           await this.options.executor.tag(worktree, tagName);
           const pushed = await this.options.executor.pushTag(worktree, tagName);
+          target.tagAt = Date.now();
+          target.tagName = tagName;
           lines.push(`${target.repoId}: 已打 tag ${tagName}${pushed ? "（已推到 origin）" : "（仅本地）"}`);
         }
         lines.push(`  commit ${commit.slice(0, 8)}`);
+        await this.writeExecution(task, execution);
       }
     } catch (error) {
       const message = toErrorMessage(error);
@@ -431,7 +451,15 @@ export class ExecutionService {
     const lines: string[] = [];
     const urls: string[] = [];
     try {
+      if (this.options.executor.ensurePullRequestTool) {
+        await this.options.executor.ensurePullRequestTool();
+      }
       for (const target of applicable) {
+        if (target.prUrl) {
+          urls.push(target.prUrl);
+          lines.push(`${target.repoId}: 已创建 PR ${target.prUrl}（已处理，跳过）`);
+          continue;
+        }
         const worktree: Worktree = {
           path: target.worktree,
           branch: target.branch,
@@ -441,7 +469,13 @@ export class ExecutionService {
           worktree,
           `task ${task.id}: ${truncate(task.title, 60)}`,
         );
-        const pushed = await this.options.executor.push(worktree);
+        let pushedBranch = target.branch;
+        if (!target.pushAt) {
+          const pushed = await this.options.executor.push(worktree);
+          pushedBranch = pushed.branch;
+          target.pushAt = Date.now();
+          await this.writeExecution(task, execution);
+        }
         const pr = await this.options.executor.createPullRequest(worktree, {
           title: `task ${task.id}: ${truncate(task.title, 80)}`,
           body: [
@@ -456,8 +490,11 @@ export class ExecutionService {
             ? { base: target.defaultBranch }
             : {}),
         });
+        target.prUrl = pr.url;
+        target.prAt = Date.now();
+        await this.writeExecution(task, execution);
         urls.push(pr.url);
-        lines.push(`${target.repoId}: 已推送 ${pushed.branch} 并创建 PR ${pr.url}`);
+        lines.push(`${target.repoId}: 已推送 ${pushedBranch} 并创建 PR ${pr.url}`);
       }
     } catch (error) {
       const message = toErrorMessage(error);

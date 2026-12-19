@@ -36,6 +36,7 @@ export declare class GitExecutor {
         branch: string;
         commit: string;
     }>;
+    ensurePullRequestTool(): Promise<void>;
     createPullRequest(worktree: Worktree, input: {
         title: string;
         body: string;

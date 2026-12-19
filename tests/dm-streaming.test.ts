@@ -86,6 +86,7 @@ class Adapter implements PlatformAdapter {
 class Bridge implements OpenCodeBridge {
   private counter = 0;
   private runtime?: ProxyRuntime;
+  response = "最终完整回答";
   setRuntime(runtime: ProxyRuntime): void {
     this.runtime = runtime;
   }
@@ -114,7 +115,7 @@ class Bridge implements OpenCodeBridge {
       });
     }, 60);
     await sleep(1150);
-    return "最终完整回答";
+    return this.response;
   }
   async deleteSession() {}
 }
@@ -156,6 +157,42 @@ test("owner direct reply streams into one card and finalizes without duplicate t
     assert.equal(sentReplies.replies[0]?.senderLabel, "owner");
     assert.equal(sentReplies.replies[0]?.text, "最终完整回答");
     assert.equal(sentReplies.replies[0]?.sentMessageId, "card_1");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("long streamed reply delivers full text as follow-up messages when card is clipped", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-dm-stream-long-"));
+  try {
+    const adapter = new Adapter();
+    const bridge = new Bridge();
+    bridge.response = "甲".repeat(2_000) + "乙".repeat(2_000);
+    const loaded = config(dir);
+    loaded.config.reply.maxChars = 5_000;
+    loaded.config.reply.detailMaxChars = 5_000;
+    const runtime = new ProxyRuntime({ platform: adapter, bridge, loaded });
+    bridge.setRuntime(runtime);
+    await runtime.start();
+    await runtime.ingest({
+      platform: "feishu",
+      messageId: "m1",
+      chat: { id: "p2p", kind: "direct" },
+      sender: { platform: "feishu", id: "owner" },
+      senderType: "user",
+      text: "给我一份很长的分析",
+      mentions: [],
+      createdAt: Date.now(),
+      rawType: "text",
+    } as IncomingMessage);
+    await sleep(1500);
+    assert.equal(adapter.cardReplies.length, 1);
+    assert.ok(adapter.replies.length >= 2);
+    const joined = adapter.replies.join("");
+    assert.match(joined, /甲/);
+    assert.match(joined, /乙/);
+    assert.ok(joined.includes("长回复"));
+    await runtime.stop();
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

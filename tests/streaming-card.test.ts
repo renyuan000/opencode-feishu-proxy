@@ -98,3 +98,32 @@ test("streaming card recalls card and reports failure when final update fails", 
   assert.equal(updates, 2);
   assert.deepEqual(recalled, ["card_9"]);
 });
+
+test("finalize reports truncation and keeps card text clipped", async () => {
+  const updates: string[] = [];
+  const card = new StreamingCard({
+    logger,
+    intervalMs: 200,
+    maxChars: 500,
+    viewFor: view,
+    transport: {
+      send: async () => ({ ok: true, messageId: "card_t" }),
+      update: async (_id, outbound) => {
+        updates.push(outbound.sections[0]?.body ?? "");
+      },
+      recall: async () => undefined,
+    },
+  });
+  card.push("开头");
+  await sleep(260);
+  const long = "开头" + "长".repeat(1200);
+  const finalized = await card.finalize(long);
+  assert.equal(finalized.result, "card");
+  assert.equal(finalized.truncated, true);
+  const last = updates.at(-1) ?? "";
+  assert.ok(last.length <= 500);
+  assert.match(last, /前略/);
+  const short = await card.finalize("短回答");
+  assert.equal(short.result, "card");
+  assert.equal(short.truncated, false);
+});

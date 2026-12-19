@@ -2575,6 +2575,7 @@ export class ProxyRuntime {
         await this.options.platform.start({
             onMessage: (message) => this.onMessage(message),
             onAction: (action) => this.onAction(action),
+            onCardActionFailure: (input) => this.onCardActionFailure(input),
             onChatMembership: (event) => this.onChatMembership(event),
             onChatUpdated: (event) => this.onChatUpdated(event),
             onMessageRecalled: (event) => this.onMessageRecalled(event),
@@ -4821,11 +4822,24 @@ export class ProxyRuntime {
                         throw error;
                     }
                     const finalReply = await this.withPermissionGuidance(message, this.sanitize(reply));
-                    const streamResult = streamCard ? await streamCard.finish(finalReply) : "none";
+                    const finalized = streamCard
+                        ? await streamCard.finalize(finalReply)
+                        : { result: "none", truncated: false };
+                    const streamResult = finalized.result;
                     let ok;
                     if (streamResult === "card" && streamCard?.messageId) {
                         await this.notificationService.recordReplyCard(message, finalReply, streamCard.messageId);
                         ok = true;
+                        if (finalized.truncated) {
+                            const chunks = splitReplyForText(finalReply);
+                            let allSent = true;
+                            for (const [index, chunk] of chunks.entries()) {
+                                const sentChunk = await this.safeReply(message, chunks.length > 1 ? `${chunk}\n\n（长回复 ${index + 1}/${chunks.length}）` : chunk);
+                                if (!sentChunk)
+                                    allSent = false;
+                            }
+                            ok = allSent;
+                        }
                     }
                     else {
                         ok = await this.safeReply(message, finalReply);
@@ -6928,6 +6942,25 @@ export class ProxyRuntime {
         }
         return resolution;
     }
+    onCardActionFailure(input) {
+        const text = [
+            "卡片操作执行失败",
+            `动作：${input.action.action}`,
+            ...(input.action.taskId ? [`任务：${input.action.taskId}`] : []),
+            `原因：${input.message}`,
+        ].join("\n");
+        this.logger.warn("card action failed in background", {
+            action: input.action.action,
+            taskId: input.action.taskId,
+            messageId: input.action.messageId,
+            error: input.message,
+        });
+        void this.sendToOwner(text, input.action.messageId).catch((error) => {
+            this.logger.warn("failed to notify owner about card action failure", {
+                error: toErrorMessage(error),
+            });
+        });
+    }
     createOwnerDmStreamingCard(message) {
         if (this.config.cards?.streaming === false)
             return undefined;
@@ -7617,5 +7650,22 @@ function stringArray(value) {
     return Array.isArray(value)
         ? value.filter((item) => typeof item === "string")
         : [];
+}
+function splitReplyForText(text, maxChars = 3_500) {
+    const value = text.trim();
+    if (value.length <= maxChars)
+        return value ? [value] : [];
+    const chunks = [];
+    let rest = value;
+    while (rest.length > maxChars) {
+        let cut = rest.lastIndexOf("\n", maxChars);
+        if (cut < Math.floor(maxChars * 0.5))
+            cut = maxChars;
+        chunks.push(rest.slice(0, cut).trim());
+        rest = rest.slice(cut).trim();
+    }
+    if (rest)
+        chunks.push(rest);
+    return chunks;
 }
 //# sourceMappingURL=runtime.js.map

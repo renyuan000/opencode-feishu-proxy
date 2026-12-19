@@ -107,6 +107,12 @@ export class FeishuEventSource {
                             error: toErrorMessage(error),
                         });
                     },
+                    onBackgroundFailure: async (input) => {
+                        await handlers.onCardActionFailure?.({
+                            action: input.action,
+                            message: input.message,
+                        });
+                    },
                 });
             },
             "im.chat.member.bot.added_v1": async (data) => {
@@ -235,9 +241,34 @@ export async function runCardActionWithFastAck(input) {
         void promise
             .then((result) => {
             applyEffect(result);
+            if (!result.ok &&
+                !result.card &&
+                !result.deleteMessage &&
+                input.onBackgroundFailure) {
+                void Promise.resolve(input.onBackgroundFailure({
+                    action,
+                    message: result.toast ?? "操作失败，请重试",
+                })).catch((error) => {
+                    logger.warn("failed to notify background action failure", {
+                        messageId: action.messageId,
+                        error: toErrorMessage(error),
+                    });
+                });
+            }
         })
             .catch((error) => {
             input.onError?.(error);
+            if (input.onBackgroundFailure) {
+                void Promise.resolve(input.onBackgroundFailure({
+                    action,
+                    message: error instanceof Error ? error.message : String(error),
+                })).catch((notifyError) => {
+                    logger.warn("failed to notify background action error", {
+                        messageId: action.messageId,
+                        error: toErrorMessage(notifyError),
+                    });
+                });
+            }
         });
         return { toast: { type: "info", content: "处理中，请稍候…" } };
     }

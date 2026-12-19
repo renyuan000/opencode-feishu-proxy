@@ -32,5 +32,9 @@ export declare function runCardActionWithFastAck(input: {
     logger: Logger;
     timeoutMs?: number;
     onError?: (error: unknown) => void;
+    onBackgroundFailure?: (input: {
+        action: PlatformAction;
+        message: string;
+    }) => void | Promise<void>;
 }): Promise<Record<string, unknown>>;
 export declare function toCardResponse(result: PlatformActionResult): Record<string, unknown>;

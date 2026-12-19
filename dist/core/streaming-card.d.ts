@@ -17,6 +17,10 @@ export interface StreamingCardOptions {
     now?: () => number;
 }
 export type StreamingCardFinishResult = "card" | "none" | "failed";
+export interface StreamingCardFinalizeResult {
+    result: StreamingCardFinishResult;
+    truncated: boolean;
+}
 export declare class StreamingCard {
     private readonly options;
     private intervalMs;
@@ -38,6 +42,8 @@ export declare class StreamingCard {
     push(text: string): void;
     private enqueueFlush;
     private flushLatest;
+    private get maxCharsValue();
     finish(finalText: string): Promise<StreamingCardFinishResult>;
+    finalize(finalText: string): Promise<StreamingCardFinalizeResult>;
     cancel(): Promise<void>;
 }

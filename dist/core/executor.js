@@ -147,29 +147,58 @@ export class GitExecutor {
         const commit = (await this.git(repoRoot, ["rev-parse", "HEAD"])).trim();
         return { branch: worktree.branch, commit };
     }
+    async ensurePullRequestTool() {
+        try {
+            await execFileAsync("gh", ["auth", "status"], {
+                timeout: this.options.timeoutMs,
+                maxBuffer: 1024 * 1024,
+                env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+            });
+        }
+        catch (error) {
+            const detail = toErrorMessage(error);
+            throw new Error(`gh CLI 不可用或未登录：${truncate(detail, 300)}`);
+        }
+    }
     async createPullRequest(worktree, input) {
         const base = input.base && input.base !== "HEAD" ? input.base : undefined;
-        const result = await execFileAsync("gh", [
-            "pr",
-            "create",
-            "--head",
-            worktree.branch,
-            ...(base ? ["--base", base] : []),
-            "--title",
-            input.title,
-            "--body",
-            input.body,
-        ], {
-            cwd: worktree.path,
-            timeout: this.options.timeoutMs,
-            maxBuffer: 1024 * 1024,
-            env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
-        });
-        const url = (result.stdout ?? "").trim().split(/\s+/).pop() ?? "";
-        if (!/^https?:\/\//.test(url)) {
-            throw new Error(`gh pr create 未返回 PR 链接：${truncate(result.stdout ?? "", 200)}`);
+        try {
+            const result = await execFileAsync("gh", [
+                "pr",
+                "create",
+                "--head",
+                worktree.branch,
+                ...(base ? ["--base", base] : []),
+                "--title",
+                input.title,
+                "--body",
+                input.body,
+            ], {
+                cwd: worktree.path,
+                timeout: this.options.timeoutMs,
+                maxBuffer: 1024 * 1024,
+                env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+            });
+            const url = (result.stdout ?? "").trim().split(/\s+/).pop() ?? "";
+            if (!/^https?:\/\//.test(url)) {
+                throw new Error(`gh pr create 未返回 PR 链接：${truncate(result.stdout ?? "", 200)}`);
+            }
+            return { url };
         }
-        return { url };
+        catch (error) {
+            const output = [
+                toErrorMessage(error),
+                error.stdout,
+                error.stderr,
+            ]
+                .filter((value) => typeof value === "string")
+                .join("\n");
+            const existing = output.match(/https?:\/\/[^\s)\]]+/);
+            if (/already exists|已存在|already a pull request/i.test(output) && existing) {
+                return { url: existing[0] };
+            }
+            throw error;
+        }
     }
     async tag(worktree, name) {
         const tagName = name.trim();

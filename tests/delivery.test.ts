@@ -439,3 +439,128 @@ test("createPullRequest commits, pushes and records PR url", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("deliverTask retries only unfinished repos after partial failure", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-delivery-partial-"));
+  try {
+    const notifications: NotificationView[] = [];
+    const audits: Array<Record<string, unknown>> = [];
+    const approvals: Array<Record<string, unknown>> = [];
+    const pushed: string[] = [];
+    let failSecond = true;
+    const { service, saved } = makeService({
+      stateDir: dir,
+      notifications,
+      audits,
+      approvals,
+      executor: {
+        commitAll: async () => "1234567890abcdef1234567890abcdef12345678",
+        push: async (worktree: { path: string }) => {
+          pushed.push(worktree.path);
+          if (worktree.path === "/tmp/wt/b" && failSecond) {
+            failSecond = false;
+            throw new Error("remote rejected");
+          }
+          return { branch: "atme/t1", remoteUrl: "git@example:repo.git" };
+        },
+      },
+    });
+    const task = taskFor("t1", "awaiting_merge");
+    saved.set(task.id, task);
+    const execution: ExecutionRecord = {
+      taskId: "t1",
+      approvalPlanHash: "h",
+      repoId: "repo_a",
+      worktree: "/tmp/wt/a",
+      branch: "atme/t1",
+      baseCommit: "abc",
+      status: "succeeded",
+      commands: [],
+      deliveries: [
+        deliveryTarget({ repoId: "repo_a", worktree: "/tmp/wt/a" }),
+        deliveryTarget({ repoId: "repo_b", worktree: "/tmp/wt/b" }),
+      ],
+      startedAt: Date.now(),
+    };
+    await mkdir(join(dir, "executions"), { recursive: true });
+    await writeFile(join(dir, "executions", "t1.json"), JSON.stringify(execution));
+    const first = await service.deliverTask(task, "push", { platform: "feishu", id: "owner" });
+    assert.equal(first.ok, false);
+    assert.equal(saved.get("t1")?.state, "awaiting_merge");
+    assert.deepEqual(pushed, ["/tmp/wt/a", "/tmp/wt/b"]);
+    const afterFirst = JSON.parse(
+      await readFile(join(dir, "executions", "t1.json"), "utf8"),
+    ) as ExecutionRecord;
+    assert.ok(afterFirst.deliveries?.[0]?.pushAt);
+    assert.equal(afterFirst.deliveries?.[1]?.pushAt, undefined);
+    const second = await service.deliverTask(task, "push", { platform: "feishu", id: "owner" });
+    assert.equal(second.ok, true);
+    assert.deepEqual(pushed, ["/tmp/wt/a", "/tmp/wt/b", "/tmp/wt/b"]);
+    assert.match(second.text, /repo_a.*已处理，跳过/);
+    assert.equal(saved.get("t1")?.state, "done");
+    assert.equal(approvals.filter((item) => item.kind === "push").length, 1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("createPullRequest skips repos that already have a PR url", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-delivery-pr-retry-"));
+  try {
+    const notifications: NotificationView[] = [];
+    const approvals: Array<Record<string, unknown>> = [];
+    const prCalls: string[] = [];
+    const pushCalls: string[] = [];
+    const { service, saved } = makeService({
+      stateDir: dir,
+      notifications,
+      audits: [],
+      approvals,
+      executor: {
+        ensurePullRequestTool: async () => undefined,
+        commitAll: async () => "1234567890abcdef1234567890abcdef12345678",
+        push: async (worktree: { path: string }) => {
+          pushCalls.push(worktree.path);
+          return { branch: "atme/t1", remoteUrl: "git@example:repo.git" };
+        },
+        createPullRequest: async (_worktree: unknown, input: { title: string }) => {
+          prCalls.push(input.title);
+          return { url: "https://example/pr/2" };
+        },
+      },
+    });
+    const task = taskFor("t1", "awaiting_merge");
+    saved.set(task.id, task);
+    const execution: ExecutionRecord = {
+      taskId: "t1",
+      approvalPlanHash: "h",
+      repoId: "repo_a",
+      worktree: "/tmp/wt/a",
+      branch: "atme/t1",
+      baseCommit: "abc",
+      status: "succeeded",
+      commands: [],
+      deliveries: [
+        deliveryTarget({
+          repoId: "repo_a",
+          worktree: "/tmp/wt/a",
+          pushAt: Date.now(),
+          prUrl: "https://example/pr/1",
+          prAt: Date.now(),
+        }),
+        deliveryTarget({ repoId: "repo_b", worktree: "/tmp/wt/b" }),
+      ],
+      startedAt: Date.now(),
+    };
+    await mkdir(join(dir, "executions"), { recursive: true });
+    await writeFile(join(dir, "executions", "t1.json"), JSON.stringify(execution));
+    const result = await service.createPullRequest(task, { platform: "feishu", id: "owner" });
+    assert.equal(result.ok, true);
+    assert.deepEqual(prCalls, ["task t1: t"]);
+    assert.deepEqual(pushCalls, ["/tmp/wt/b"]);
+    assert.match(result.text, /repo_a.*已处理，跳过/);
+    assert.match(result.text, /repo_b.*https:\/\/example\/pr\/2/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

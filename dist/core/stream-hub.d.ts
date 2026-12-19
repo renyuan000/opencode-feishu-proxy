@@ -20,6 +20,7 @@ export declare class OpenCodeStreamHub {
     private reconnect;
     private consume;
     handleEvent(event: any): void;
+    private combinedText;
     private emit;
 }
 export {};

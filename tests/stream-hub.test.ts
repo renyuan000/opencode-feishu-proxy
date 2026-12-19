@@ -64,3 +64,33 @@ test("stream hub subscribes without event stream support as a no-op", () => {
   unsubscribe();
   hub.stop();
 });
+
+test("stream hub deduplicates text emitted by both message.part and session.next events", () => {
+  const bridge = {
+    getClient: () => ({
+      event: { subscribe: async () => ({ stream: (async function* () {})() }) },
+    }),
+  } as unknown as OpenCodeBridge;
+  const hub = new OpenCodeStreamHub({ bridge, logger });
+  const received: string[] = [];
+  hub.subscribe("ses_dup", (text) => received.push(text));
+  hub.handleEvent({
+    type: "message.part.delta",
+    properties: { sessionID: "ses_dup", messageID: "m1", partID: "p1", field: "text", delta: "你好" },
+  });
+  hub.handleEvent({
+    type: "session.next.text.delta",
+    properties: { sessionID: "ses_dup", assistantMessageID: "m1", textID: "t1", delta: "你好" },
+  });
+  hub.handleEvent({
+    type: "message.part.delta",
+    properties: { sessionID: "ses_dup", messageID: "m1", partID: "p1", field: "text", delta: "世界" },
+  });
+  hub.handleEvent({
+    type: "session.next.text.delta",
+    properties: { sessionID: "ses_dup", assistantMessageID: "m1", textID: "t1", delta: "世界" },
+  });
+  assert.equal(received.at(-1), "你好世界");
+  assert.ok(received.every((text) => !text.includes("你好你好")));
+  hub.stop();
+});

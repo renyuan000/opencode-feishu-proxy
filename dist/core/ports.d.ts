@@ -21,6 +21,10 @@ export interface MessageRecalledEvent {
 export interface AdapterHandlers {
     onMessage(message: IncomingMessage): Promise<void>;
     onAction(action: PlatformAction): Promise<PlatformActionResult>;
+    onCardActionFailure?(input: {
+        action: PlatformAction;
+        message: string;
+    }): void | Promise<void>;
     onChatMembership?(event: ChatMembershipEvent): Promise<void>;
     onChatUpdated?(event: ChatUpdatedEvent): Promise<void>;
     onMessageRecalled?(event: MessageRecalledEvent): Promise<void>;

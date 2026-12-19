@@ -97,7 +97,7 @@ export class OpenCodeStreamHub {
             const delta = typeof data.delta === "string" ? data.delta : "";
             if (!delta)
                 return;
-            const partId = String(data.partID ?? data.partId ?? "text");
+            const partId = `part:${String(data.partID ?? data.partId ?? "text")}`;
             state.parts.set(partId, `${state.parts.get(partId) ?? ""}${delta}`);
             this.emit(sessionId, state);
             return;
@@ -106,7 +106,7 @@ export class OpenCodeStreamHub {
             const delta = typeof data.delta === "string" ? data.delta : "";
             if (!delta)
                 return;
-            const partId = String(data.textID ?? data.partID ?? data.textId ?? "text");
+            const partId = `text:${String(data.textID ?? data.partID ?? data.textId ?? "text")}`;
             state.parts.set(partId, `${state.parts.get(partId) ?? ""}${delta}`);
             this.emit(sessionId, state);
             return;
@@ -117,19 +117,30 @@ export class OpenCodeStreamHub {
                 return;
             if (typeof part.text !== "string")
                 return;
-            const partId = String(part.id ?? data.partID ?? "text");
+            const partId = `part:${String(part.id ?? data.partID ?? "text")}`;
             state.parts.set(partId, part.text);
             this.emit(sessionId, state);
             return;
         }
         if (type === "session.next.text.started") {
-            const partId = String(data.textID ?? data.partID ?? data.textId ?? "text");
+            const partId = `text:${String(data.textID ?? data.partID ?? data.textId ?? "text")}`;
             if (!state.parts.has(partId))
                 state.parts.set(partId, "");
         }
     }
+    combinedText(state) {
+        const values = [...state.parts.values()]
+            .map((value) => value.trim())
+            .filter(Boolean);
+        const deduped = values.filter((value, index) => {
+            if (values.indexOf(value) !== index)
+                return false;
+            return !values.some((other) => other !== value && other.length > value.length && other.includes(value));
+        });
+        return deduped.join("\n").trim();
+    }
     emit(sessionId, state) {
-        const text = [...state.parts.values()].filter(Boolean).join("\n").trim();
+        const text = this.combinedText(state);
         if (!text)
             return;
         for (const listener of [...state.listeners]) {
