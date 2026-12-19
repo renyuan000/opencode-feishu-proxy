@@ -7,6 +7,17 @@ export interface FeishuDocumentReaderOptions {
   logger: Logger;
 }
 
+function columnLetter(index: number): string {
+  let value = Math.max(1, index);
+  let result = "";
+  while (value > 0) {
+    const remainder = (value - 1) % 26;
+    result = String.fromCharCode(65 + remainder) + result;
+    value = Math.floor((value - 1) / 26);
+  }
+  return result || "A";
+}
+
 export class FeishuDocumentReader {
   constructor(private readonly options: FeishuDocumentReaderOptions) {}
 
@@ -83,10 +94,27 @@ export class FeishuDocumentReader {
       const sheets = meta?.data?.sheets ?? meta?.data?.spreadsheet?.sheets ?? [];
       if (!Array.isArray(sheets) || sheets.length === 0) return undefined;
       const lines: string[] = [];
-      for (const sheet of sheets.slice(0, 5)) {
+      for (const sheet of sheets.slice(0, 10)) {
         const sheetId = sheet.sheet_id ?? sheet.sheetId ?? sheet.id;
         if (!sheetId) continue;
-        const range = `${sheetId}!A1:Z300`;
+        const rowCount = Number(
+          sheet.row_count ??
+            sheet.rowCount ??
+            sheet.grid_properties?.row_count ??
+            sheet.gridProperties?.rowCount ??
+            0,
+        );
+        const columnCount = Number(
+          sheet.column_count ??
+            sheet.columnCount ??
+            sheet.grid_properties?.column_count ??
+            sheet.gridProperties?.columnCount ??
+            0,
+        );
+        const rows = Math.max(1, Math.min(2_000, rowCount > 0 ? rowCount : 300));
+        const columns = Math.max(1, Math.min(52, columnCount > 0 ? columnCount : 26));
+        const lastColumn = columnLetter(columns);
+        const range = `${sheetId}!A1:${lastColumn}${rows}`;
         const response = await this.options.client.request({
           method: "GET",
           url: `/open-apis/sheets/v2/spreadsheets/${encodeURIComponent(token)}/values/${encodeURIComponent(range)}`,

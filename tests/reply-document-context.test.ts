@@ -85,3 +85,78 @@ test("group online document without responsibility still asks owner once", async
   assert.equal(docs.length, 1);
   assert.match(docs[0]!, /资产测绘功能/);
 });
+
+test("owner direct online document bypasses stale cache and refreshes it", async () => {
+  let fetches = 0;
+  let cachedText = "旧记录";
+  const service = new ReplyContextService({
+    config: { opencode: { sessionTitlePrefix: "atme" } } as any,
+    chatContext: {} as any,
+    platform: {
+      fetchDocumentText: async () => {
+        fetches += 1;
+        return { title: "工作日志", text: "# 最新\n新增条目：12/19 发布 1.2.3", url: "https://x/sheets/1" };
+      },
+    } as any,
+    sessionManager: {} as any,
+    llm: {} as any,
+    logger: { info() {}, warn() {}, debug() {}, error() {}, child() { return this; } } as any,
+    replyOptions: { defaultStyle: "concise", maxChars: 320, detailMaxChars: 1000, detailTriggers: [] } as any,
+    readOnlyPermission: [],
+    ownerOpenId: () => "owner",
+    documentCache: {
+      get: () => ({ title: "工作日志", text: cachedText, url: "https://x/sheets/1" }) as any,
+      set: (_chatId: string, entry: { text: string }) => {
+        cachedText = entry.text;
+      },
+    },
+    documentRelevance: () => undefined,
+  } as any);
+  const message: IncomingMessage = {
+    platform: "feishu",
+    messageId: "m3",
+    chat: { id: "dm", kind: "direct" },
+    sender: { platform: "feishu", id: "owner" },
+    senderType: "user",
+    text: "读一下最新记录 https://x.feishu.cn/sheets/D3AfsKLXBh1N9Et1nM1cgGzSnpc",
+    mentions: [],
+    createdAt: Date.now(),
+    rawType: "text",
+  };
+  const docs = await service.loadLinkedDocuments(message, []);
+  assert.equal(fetches, 1);
+  assert.match(docs[0] ?? "", /12\/19 发布 1\.2\.3/);
+  assert.doesNotMatch(docs[0] ?? "", /旧记录/);
+  assert.match(cachedText, /12\/19 发布 1\.2\.3/);
+});
+
+test("failed online document read explains likely authorization causes", async () => {
+  const service = new ReplyContextService({
+    config: { opencode: { sessionTitlePrefix: "atme" } } as any,
+    chatContext: {} as any,
+    platform: { fetchDocumentText: async () => undefined } as any,
+    sessionManager: {} as any,
+    llm: {} as any,
+    logger: { info() {}, warn() {}, debug() {}, error() {}, child() { return this; } } as any,
+    replyOptions: { defaultStyle: "concise", maxChars: 320, detailMaxChars: 1000, detailTriggers: [] } as any,
+    readOnlyPermission: [],
+    ownerOpenId: () => "owner",
+    documentRelevance: () => undefined,
+  } as any);
+  const message: IncomingMessage = {
+    platform: "feishu",
+    messageId: "m4",
+    chat: { id: "dm", kind: "direct" },
+    sender: { platform: "feishu", id: "owner" },
+    senderType: "user",
+    text: "看看 https://x.feishu.cn/sheets/MissingToken",
+    mentions: [],
+    createdAt: Date.now(),
+    rawType: "text",
+  };
+  const docs = await service.loadLinkedDocuments(message, []);
+  assert.equal(docs.length, 1);
+  assert.match(docs[0]!, /在线文档未能读取/);
+  assert.match(docs[0]!, /sheets:spreadsheet:readonly/);
+  assert.match(docs[0]!, /协作者/);
+});

@@ -652,8 +652,23 @@ export class ReplyContextService {
           ...(message.sender.id ? { senderId: message.sender.id } : {}),
           status: "indexed",
         });
-        const cached = this.options.documentCache?.get(message.chat.id, url);
+        const ownerDirect =
+          message.chat.kind === "direct" &&
+          message.sender.id === this.options.ownerOpenId();
+        const cached = ownerDirect ? undefined : this.options.documentCache?.get(message.chat.id, url);
         const doc = cached ?? (await platform.fetchDocumentText(url));
+        if (!doc?.text) {
+          this.options.documentRefs?.record(message.chat.id, {
+            url,
+            ...(message.messageId ? { messageId: message.messageId } : {}),
+            ...(message.sender.id ? { senderId: message.sender.id } : {}),
+            status: "failed",
+          });
+          docs.push(
+            `在线文档未能读取：${url}\n可能原因：飞书应用缺少对应文档读取权限（docx:document:readonly / sheets:spreadsheet:readonly / wiki:wiki:readonly），或机器人未被添加为文档协作者（只读即可）。`,
+          );
+          continue;
+        }
         if (doc?.text) {
           this.options.documentRefs?.record(message.chat.id, {
             url,
@@ -663,9 +678,6 @@ export class ReplyContextService {
             status: "fetched",
             cached: Boolean(cached),
           });
-          const ownerDirect =
-            message.chat.kind === "direct" &&
-            message.sender.id === this.options.ownerOpenId();
           const relevant = ownerDirect
             ? true
             : this.options.documentRelevance?.(message.chat.id, doc);
@@ -675,7 +687,7 @@ export class ReplyContextService {
             );
           }
           if (relevant === false) continue;
-          if (!cached) {
+          if (!cached || ownerDirect) {
             this.options.documentCache?.set(message.chat.id, {
               url,
               ...(doc.title ? { title: doc.title } : {}),
