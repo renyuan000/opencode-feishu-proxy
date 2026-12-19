@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -664,6 +664,34 @@ test("canceled or rejected reply drafts are pruned and not resurrected by reply 
     assert.equal(anyRuntime.pending.findForTask("task_stale_reply"), undefined);
     const second = await anyRuntime.approvalService.replyManagementView(true);
     assert.equal(second.pending.length, 0);
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("workspace directories are created lazily on first chat message", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-dm-lazy-workspace-"));
+  try {
+    const adapter = new Adapter();
+    const loaded = config(dir);
+    loaded.config.platforms.feishu.groups = [
+      { chatId: "chat_cfg", name: "配置群", enabled: true, mode: "work" },
+    ];
+    (adapter as any).listGroups = async () => [
+      { chatId: "chat_cfg", name: "配置群" },
+      { chatId: "chat_new", name: "新群" },
+    ];
+    const runtime = new ProxyRuntime({ platform: adapter, bridge: new Bridge(), loaded });
+    await runtime.start();
+    const root = join(dir, "atme-groups");
+    await assert.rejects(() => stat(root));
+    assert.equal((await stat(join(dir, "groups", "配置群__chat_cfg"))).isDirectory(), true);
+    await runtime.ingest(dm("m1"));
+    await new Promise((r) => setTimeout(r, 100));
+    const dmWorkspace = join(root, "私聊__p2p");
+    assert.equal((await stat(dmWorkspace)).isDirectory(), true);
+    await assert.rejects(() => stat(join(root, "配置群__chat_cfg")));
     await runtime.stop();
   } finally {
     await rm(dir, { recursive: true, force: true });

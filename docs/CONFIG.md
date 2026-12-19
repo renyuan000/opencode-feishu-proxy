@@ -133,7 +133,7 @@ ATME_OPENCODE_URL=http://127.0.0.1:19876
 
 项目上下文：
 
-- `workspace.root`：群工作空间根目录；未配置时按平台标准目录自动选择并创建：Linux/WSL2 用 `$XDG_DATA_HOME/opencode-atme-proxy/atme-groups`（默认 `~/.local/share/opencode-atme-proxy/atme-groups`），macOS 用 `~/Library/Application Support/opencode-atme-proxy/atme-groups`。已有 `<stateDir>/atme-groups`、`~/atme-groups` 或 `/mnt/d/Work/atme-groups` 会被复用。可用 `ATME_WORKSPACE_ROOT` 覆盖；`atme-proxy setup` 会说明默认路径并询问确认，`doctor` 也会提示当前来源。
+- `workspace.root`：群工作空间根目录；未配置时按平台标准目录解析：Linux/WSL2 用 `$XDG_DATA_HOME/opencode-atme-proxy/atme-groups`（默认 `~/.local/share/opencode-atme-proxy/atme-groups`），macOS 用 `~/Library/Application Support/opencode-atme-proxy/atme-groups`。已有 `<stateDir>/atme-groups`、`~/atme-groups` 或 `/mnt/d/Work/atme-groups` 会被复用。**目录按需创建**：安装/启动阶段不建目录；首次被拉进群时创建该群目录，首次收到私聊消息时创建私聊目录，或执行 `/工作空间` 等显式操作时创建；同步群列表/群改名事件只记录名称不建目录。可用 `ATME_WORKSPACE_ROOT` 覆盖；`atme-proxy setup` 会说明默认路径并询问确认，`doctor` 也会提示当前来源。
 - 推荐用群 `workspace` 指定工作空间和代码项目；旧模式可显式配置 `project.worktree`。
 - 旧模式不配置时自动选择：最近有会话的 git 项目 → 最近更新项目 → `repos[0].path`；会忽略 `global`（`/` 或 home）。
 - 旧模式建议配置 `project.allowlist`，限制只能在指定仓库下工作；workspace 模式由项目列表限定。

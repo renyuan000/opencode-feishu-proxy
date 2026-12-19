@@ -46,7 +46,6 @@ import { ProjectResolver, candidateLogFields, isActiveProject } from "./project-
 import { prefilterMessage } from "./prefilter.js";
 import { dangerousBashRules, protectedProjectRules } from "./safety.js";
 import {
-  ensureWorkspaceRoot,
   resolveWorkspaceRoot,
   type WorkspaceRootResolution,
 } from "./workspace-root.js";
@@ -3005,24 +3004,16 @@ export class ProxyRuntime {
   async start(): Promise<void> {
     if (this.started) return;
     await mkdir(join(this.stateDir, "scratch"), { recursive: true });
-    try {
-      await ensureWorkspaceRoot(this.workspaceRootInfo.root);
-      this.logger.info("workspace root ready", {
-        root: this.workspaceRootInfo.root,
-        source: this.workspaceRootInfo.source,
-        platform: this.workspaceRootInfo.platform,
-      });
-      if (this.workspaceRootInfo.source === "default") {
-        this.logger.info(
-          "using platform default workspace root; set workspace.root or send /工作空间 <群名> <路径> to change",
-          { root: this.workspaceRootInfo.root },
-        );
-      }
-    } catch (error) {
-      this.logger.warn("failed to prepare workspace root", {
-        root: this.workspaceRootInfo.root,
-        error: toErrorMessage(error),
-      });
+    this.logger.info("workspace root resolved; will be created on first use", {
+      root: this.workspaceRootInfo.root,
+      source: this.workspaceRootInfo.source,
+      platform: this.workspaceRootInfo.platform,
+    });
+    if (this.workspaceRootInfo.source === "default") {
+      this.logger.info(
+        "using platform default workspace root; set workspace.root or send /工作空间 <群名> <路径> to change",
+        { root: this.workspaceRootInfo.root },
+      );
     }
     await this.groupState.load();
     for (const info of this.groupState.all()) {
@@ -3036,8 +3027,13 @@ export class ProxyRuntime {
     await this.tokenBudget.load();
     await this.relevanceFeedback.load();
     for (const group of this.config.platforms.feishu.groups) {
-      await this.ensureGroupWorkspace(group.chatId, group.name, group.project, group.workspace);
-      await this.jobStore(group.chatId).load();
+      await this.groupState.ensure(group.chatId, group.name, {
+        conversationId: this.conversationIdFor("feishu", group.chatId, "group"),
+      });
+    }
+    for (const info of this.groupState.all()) {
+      this.groupWorkspace.restore(info.chatId, info.dir);
+      await this.jobStore(info.chatId).load();
     }
     await this.dedup.load();
     await this.historyMentions.load();
@@ -3735,15 +3731,6 @@ export class ProxyRuntime {
       const added = groups.filter((group) => !this.groupIds.has(group.chatId));
       for (const group of groups) {
         this.groupIds.add(group.chatId);
-        const groupConfig = this.config.platforms.feishu.groups.find(
-          (item) => item.chatId === group.chatId,
-        );
-        await this.ensureGroupWorkspace(
-          group.chatId,
-          group.name,
-          groupConfig?.project,
-          groupConfig?.workspace,
-        );
         if (group.name) this.notificationService.rememberChatName(group.chatId, group.name);
       }
       if (added.length > 0) {
@@ -3801,15 +3788,9 @@ export class ProxyRuntime {
 
   private async onChatUpdated(event: { chatId: string; name?: string }): Promise<void> {
     if (!event.name) return;
-    const groupConfig = this.config.platforms.feishu.groups.find(
-      (group) => group.chatId === event.chatId,
-    );
-    await this.ensureGroupWorkspace(
-      event.chatId,
-      event.name,
-      groupConfig?.project,
-      groupConfig?.workspace,
-    );
+    if (this.groupState.all().some((info) => info.chatId === event.chatId)) {
+      await this.groupState.ensure(event.chatId, event.name);
+    }
     this.notificationService.rememberChatName(event.chatId, event.name);
     await this.audit.append({
       actor: { system: true },
@@ -3829,7 +3810,16 @@ export class ProxyRuntime {
     const name = (await this.fetchChatName(event.chatId)) ?? event.chatId;
     this.notificationService.rememberChatName(event.chatId, name);
     this.groupIds.add(event.chatId);
+    const groupConfig = this.config.platforms.feishu.groups.find(
+      (item) => item.chatId === event.chatId,
+    );
     await this.persistGroups([{ chatId: event.chatId, name, mode: "mention_only" }]);
+    await this.ensureGroupWorkspace(
+      event.chatId,
+      name,
+      groupConfig?.project,
+      groupConfig?.workspace,
+    );
     this.logger.info("bot added to chat", {
       chatId: event.chatId,
       chatName: name,

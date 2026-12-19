@@ -221,7 +221,7 @@ groups/<群名__短ID>/
   audit.jsonl         本群审计
 ```
 
-全局只保留 `owner.json`、`owner-target.json`、`groups/` 和运行锁/日志。群业务根目录在 `<workspace.root>/<群名__短ID>/`（默认 Linux/WSL2 为 `$XDG_DATA_HOME/opencode-atme-proxy/atme-groups`，macOS 为 `~/Library/Application Support/opencode-atme-proxy/atme-groups`，并复用已有目录；可用 `workspace.root` 或 `ATME_WORKSPACE_ROOT` 覆盖），包含 `session/`、`files/`、`docs/`、`worktrees/`、`analysis/`、`execution/`；群名变更只更新 `group.json` 和 `aliases/`，不改目录。
+全局只保留 `owner.json`、`owner-target.json`、`groups/` 和运行锁/日志。群业务根目录在 `<workspace.root>/<群名__短ID>/`（默认 Linux/WSL2 为 `$XDG_DATA_HOME/opencode-atme-proxy/atme-groups`，macOS 为 `~/Library/Application Support/opencode-atme-proxy/atme-groups`，并复用已有目录；可用 `workspace.root` 或 `ATME_WORKSPACE_ROOT` 覆盖），包含 `session/`、`files/`、`docs/`、`worktrees/`、`analysis/`、`execution/`。根目录和群目录按需创建：启动、插件加载、同步群列表、群改名都不会提前建目录；首次被拉进群时创建该群目录，首次收到私聊消息时创建私聊目录，显式操作也会创建；群名变更只更新 `group.json` 和 `aliases/`，不改目录，已有目录通过 `group.json`/chatId（目录后缀短 ID）关联。
 
 ### 目录
 

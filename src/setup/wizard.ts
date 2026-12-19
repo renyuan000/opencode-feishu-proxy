@@ -15,7 +15,7 @@ import { createOpencodeClient } from "@opencode-ai/sdk/v2/client";
 import * as Lark from "@larksuiteoapi/node-sdk";
 import { registerBotApp } from "./device-flow.js";
 import { expandHome, toErrorMessage } from "../core/util.js";
-import { resolveWorkspaceRoot, ensureWorkspaceRoot } from "../core/workspace-root.js";
+import { resolveWorkspaceRoot } from "../core/workspace-root.js";
 
 export interface WizardDefaults {
   configPath?: string;
@@ -122,12 +122,7 @@ export async function runSetup(defaults: WizardDefaults = {}): Promise<void> {
   await mkdir(dirname(configPath), { recursive: true, mode: 0o700 });
   const config = buildConfig(existing, answers);
   if (config.workspace?.root) {
-    try {
-      await ensureWorkspaceRoot(config.workspace.root);
-      output.write(`群工作空间根目录：${config.workspace.root}（已创建）\n`);
-    } catch (error) {
-      output.write(`群工作空间根目录创建失败：${toErrorMessage(error)}\n`);
-    }
+    output.write(`群工作空间根目录：${config.workspace.root}（首次收到消息时自动创建）\n`);
   }
   if (defaults.autoFilterModel) {
     const detected = await detectFreeFilterModel();
@@ -709,21 +704,21 @@ export async function runDoctor(configPath?: string): Promise<DoctorCheck[]> {
     .catch(() => false);
   const workspaceSourceLabel =
     workspaceInfo.source === "config"
-      ? "已配置"
+      ? workspaceExists
+        ? "已配置"
+        : "已配置（首次收到消息时自动创建）"
       : workspaceInfo.source === "existing"
         ? "复用已有目录"
         : workspaceExists
           ? "平台默认（已存在）"
-          : "平台默认（首次启动自动创建）";
+          : "平台默认（首次收到消息时自动创建）";
   checks.push({
-    ok: workspaceInfo.source === "config" ? workspaceExists : true,
+    ok: true,
     label: "群工作空间根目录",
     detail: `${workspaceInfo.root}（${workspaceSourceLabel}）`,
     fix:
       workspaceInfo.source === "config"
-        ? workspaceExists
-          ? undefined
-          : "配置的目录不存在，请检查 workspace.root"
+        ? undefined
         : "当前使用平台默认路径（Linux/WSL2 为 ~/.local/share/opencode-atme-proxy/atme-groups，macOS 为 ~/Library/Application Support/opencode-atme-proxy/atme-groups）；如需修改，私聊 /工作空间 <群名> <路径>，或运行 atme-proxy setup / 设置 workspace.root",
   });
 
