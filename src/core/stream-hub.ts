@@ -10,8 +10,13 @@ export interface OpenCodeStreamHubOptions {
 
 type StreamListener = (text: string) => void;
 
+interface StreamPart {
+  text: string;
+  messageId?: string;
+}
+
 interface SessionStreamState {
-  parts: Map<string, string>;
+  parts: Map<string, StreamPart>;
   listeners: Set<StreamListener>;
 }
 
@@ -109,7 +114,19 @@ export class OpenCodeStreamHub {
       const delta = typeof data.delta === "string" ? data.delta : "";
       if (!delta) return;
       const partId = `part:${String(data.partID ?? data.partId ?? "text")}`;
-      state.parts.set(partId, `${state.parts.get(partId) ?? ""}${delta}`);
+      const messageId =
+        typeof data.messageID === "string"
+          ? data.messageID
+          : typeof data.messageId === "string"
+            ? data.messageId
+            : undefined;
+      const existing = state.parts.get(partId);
+      state.parts.set(partId, {
+        text: `${existing?.text ?? ""}${delta}`,
+        ...(messageId ?? existing?.messageId
+          ? { messageId: messageId ?? existing?.messageId }
+          : {}),
+      });
       this.emit(sessionId, state);
       return;
     }
@@ -117,39 +134,77 @@ export class OpenCodeStreamHub {
       const delta = typeof data.delta === "string" ? data.delta : "";
       if (!delta) return;
       const partId = `text:${String(data.textID ?? data.partID ?? data.textId ?? "text")}`;
-      state.parts.set(partId, `${state.parts.get(partId) ?? ""}${delta}`);
+      const messageId =
+        typeof data.assistantMessageID === "string"
+          ? data.assistantMessageID
+          : typeof data.messageID === "string"
+            ? data.messageID
+            : undefined;
+      const existing = state.parts.get(partId);
+      state.parts.set(partId, {
+        text: `${existing?.text ?? ""}${delta}`,
+        ...(messageId ?? existing?.messageId
+          ? { messageId: messageId ?? existing?.messageId }
+          : {}),
+      });
       this.emit(sessionId, state);
       return;
     }
     if (type === "message.part.updated") {
       const part = data.part as
-        | { id?: unknown; type?: unknown; text?: unknown; synthetic?: unknown; ignored?: unknown }
+        | {
+            id?: unknown;
+            type?: unknown;
+            text?: unknown;
+            synthetic?: unknown;
+            ignored?: unknown;
+            messageID?: unknown;
+          }
         | undefined;
       if (!part || part.type !== "text" || part.synthetic || part.ignored) return;
       if (typeof part.text !== "string") return;
       const partId = `part:${String(part.id ?? data.partID ?? "text")}`;
-      state.parts.set(partId, part.text);
+      const messageId =
+        typeof part.messageID === "string"
+          ? part.messageID
+          : typeof data.messageID === "string"
+            ? data.messageID
+            : undefined;
+      state.parts.set(partId, {
+        text: part.text,
+        ...(messageId ? { messageId } : {}),
+      });
       this.emit(sessionId, state);
       return;
     }
     if (type === "session.next.text.started") {
       const partId = `text:${String(data.textID ?? data.partID ?? data.textId ?? "text")}`;
-      if (!state.parts.has(partId)) state.parts.set(partId, "");
+      if (!state.parts.has(partId)) {
+        const messageId =
+          typeof data.assistantMessageID === "string"
+            ? data.assistantMessageID
+            : typeof data.messageID === "string"
+              ? data.messageID
+              : undefined;
+        state.parts.set(partId, { text: "", ...(messageId ? { messageId } : {}) });
+      }
     }
   }
 
   private combinedText(state: SessionStreamState): string {
-    const values = [...state.parts.values()]
-      .map((value) => value.trim())
-      .filter(Boolean);
-    const seen = new Set<string>();
-    const deduped: string[] = [];
-    for (const value of values) {
-      if (seen.has(value)) continue;
-      seen.add(value);
-      deduped.push(value);
-    }
-    return deduped.join("\n").trim();
+    const entries = [...state.parts.entries()]
+      .map(([key, part]) => ({ key, text: part.text.trim(), messageId: part.messageId }))
+      .filter((entry) => Boolean(entry.text));
+    const kept = entries.filter((entry, index) => {
+      if (!entry.messageId) return true;
+      return !entries.some((other, otherIndex) => {
+        if (otherIndex === index) return false;
+        if (other.messageId !== entry.messageId || other.key === entry.key) return false;
+        if (other.text === entry.text) return otherIndex < index;
+        return other.text.includes(entry.text);
+      });
+    });
+    return kept.map((entry) => entry.text).join("\n").trim();
   }
 
   private emit(sessionId: string, state: SessionStreamState): void {
