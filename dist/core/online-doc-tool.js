@@ -5,13 +5,15 @@ export const ONLINE_DOC_TOOL_INSTRUCTIONS = [
     '{"tool":"feishu_sheet","action":"inspect|structure|read|write|append|append_row|formula","url":"https://...","sheet":"工作表名称或序号","range":"A1:F50","values":[["列1","列2"]],"records":[{"列名":"值"}],"formula":"=SUM(B2:B10)"}',
     "规则：",
     "- 表格链接只提供工作表列表和行列数，不包含单元格内容；需要数据时先 read 指定范围，范围尽量小，不要拉整张表。",
-    "- sheet 可填工作表名称或从 1 开始的序号；省略时默认第一个工作表。",
+    "- sheet 可填工作表名称、ID 或从 1 开始的序号；写入时应指定工作表，多表或目标不明确时需主人确认。",
     "- range 使用 A1 表示法，如 A1、A1:F50；读取范围过大时会报错，请拆小。",
     "- 是否需要写入由你根据 owner 的语义判断：owner 明确想添加/记录/更新表格内容时调用写操作；只是提问、查看或统计时只调用 structure/read。不要因为没有出现特定关键词就拒绝合理的“添加一行/记一下”请求，也不要擅自写入 owner 没要求的内容。",
     "- owner 说“添加今天的工作日志”“记一条记录”“添加一行”这类要求时：先调用 structure 查看表头、最近几行样例和日期格式；再用 append_row 按表头列名提交 records（如 [{\"日期\":\"2026/12/19\",\"工作内容\":\"...\"}]），工具会自动按表头顺序生成并追加到表末尾。不需要 owner 指定 range。",
     "- 如果 owner 没提供具体内容，优先从今天与 owner 的私聊/任务记录中提取今天做过的事项；仍无法确定时先向 owner 确认内容，不要编造。日期和其他列要模仿 samples 中已有的格式。",
+    "- 同一条私聊消息至多执行一次写入，请把多行合并为一次请求。写入后直接汇报结果。",
     "- write 用 values 覆盖 range 对应区域；append 用 values 追加原始二维数组；append_row 用 records 按表头追加；formula 在单个单元格写入公式（formula 以 = 开头）。",
     "- 只追加新行优先用 append/append_row，避免覆盖已有数据。write/formula 会修改已有行或列，系统会先给 owner 发确认卡片，owner 点击确认后才会真正写入；如果你调用后收到“owner 取消/未确认”，不要再次提交，直接告诉 owner 已取消。",
+    "- structure 未返回 lastDataRow 时表示未能确定最后数据行，不能用表格总行数或样例行推断。",
     "- 统计可以先 read 指定范围后在回答里计算，或按 owner 要求用 formula 写入公式。",
     "- 每次工具调用后系统会把执行结果作为下一条消息返回给你；请基于结果继续处理或直接回答。",
     "- 只能操作当前 owner 消息或最近私聊消息里出现的飞书文档链接。",
@@ -129,7 +131,7 @@ function columnLetter(index) {
     }
     return result || "A";
 }
-function chooseSheet(sheets, ref) {
+export function chooseSheet(sheets, ref) {
     const value = (ref ?? "").trim();
     if (value) {
         if (/^\d+$/.test(value))
@@ -200,34 +202,37 @@ async function readSheetStructure(platform, url, sheetRef, withSamples = true) {
     while (headers.length > 0 && headers[headers.length - 1] === "")
         headers.pop();
     const sampleRows = [];
-    let lastDataRow = headerRowIndex + 1;
-    if (withSamples && rowCount > topRows) {
-        const bottomCount = Math.min(30, rowCount);
-        const startRow = Math.max(topRows + 1, rowCount - bottomCount + 1);
-        const bottom = await platform.readOnlineSheet(url, sheet.id, `A${startRow}:${lastColumn}${rowCount}`);
-        if (bottom) {
-            for (let index = bottom.values.length - 1; index >= 0; index -= 1) {
-                const row = bottom.values[index];
-                if (!isRowNonEmpty(row))
-                    continue;
-                lastDataRow = startRow + index;
+    let lastDataRow;
+    if (withSamples) {
+        // Grid size includes unused rows. Scan contiguous windows backwards, keeping
+        // each request within the read budget. Never infer a last row across a gap.
+        const rowsPerRead = Math.min(500, Math.floor(5000 / columns));
+        let end = rowCount;
+        for (let attempt = 0; end > topRows && attempt < 12; attempt++) {
+            const start = Math.max(topRows + 1, end - (attempt === 0 ? 30 : rowsPerRead) + 1);
+            const block = await platform.readOnlineSheet(url, sheet.id, `A${start}:${lastColumn}${end}`);
+            if (!block)
                 break;
+            for (let i = block.values.length - 1; i >= 0 && sampleRows.length < 6; i--) {
+                const row = block.values[i];
+                if (!row || !isRowNonEmpty(row))
+                    continue;
+                lastDataRow ??= start + i;
+                sampleRows.unshift(row.slice(0, headers.length || columns));
             }
-            const nonEmpty = bottom.values
-                .map((row, index) => ({ row, rowNumber: startRow + index }))
-                .filter((item) => isRowNonEmpty(item.row));
-            for (const item of nonEmpty.slice(-6)) {
-                sampleRows.push(item.row.slice(0, headers.length || columns));
-            }
+            if (lastDataRow !== undefined)
+                break;
+            end = start - 1;
         }
-    }
-    if (sampleRows.length === 0) {
-        for (let index = headerRowIndex + 1; index < top.values.length; index += 1) {
-            const row = top.values[index];
-            if (!isRowNonEmpty(row))
-                continue;
-            sampleRows.push(row.slice(0, headers.length || columns));
-            lastDataRow = Math.max(lastDataRow, index + 1);
+        if (end <= topRows) {
+            lastDataRow = headerRowIndex + 1;
+            for (let i = headerRowIndex + 1; i < top.values.length; i++) {
+                const row = top.values[i];
+                if (!row || !isRowNonEmpty(row))
+                    continue;
+                sampleRows.push(row.slice(0, headers.length || columns));
+                lastDataRow = i + 1;
+            }
         }
     }
     return {
@@ -239,7 +244,7 @@ async function readSheetStructure(platform, url, sheetRef, withSamples = true) {
         headerRow: headerRowIndex + 1,
         headers,
         samples: sampleRows.slice(-6),
-        lastDataRow,
+        ...(lastDataRow !== undefined ? { lastDataRow } : {}),
         sheets: info.sheets,
     };
 }
@@ -247,25 +252,22 @@ function matchHeaderIndex(headers, key) {
     const needle = key.trim().toLowerCase();
     if (!needle)
         return -1;
-    const exact = headers.findIndex((header) => header.trim().toLowerCase() === needle);
+    const names = headers.map((header) => header.trim().toLowerCase());
+    const exact = names.indexOf(needle);
     if (exact >= 0)
-        return exact;
-    const contains = headers.findIndex((header) => {
-        const value = header.trim().toLowerCase();
-        return value && (value.includes(needle) || needle.includes(value));
-    });
-    return contains;
+        return names.lastIndexOf(needle) === exact ? exact : -1;
+    const matches = names.flatMap((value, index) => value && (value.includes(needle) || needle.includes(value)) ? [index] : []);
+    return matches.length === 1 ? matches[0] : -1;
+}
+export function isSheetWrite(call) {
+    return ["write", "formula", "append", "append_row"].includes(call.action);
 }
 export async function executeOnlineDocToolCall(platform, call, input) {
     const url = call.url;
     if (!input.allowedUrls.includes(url)) {
         return { ok: false, action: call.action, url, error: "只能操作当前消息里的飞书文档链接" };
     }
-    const writeAction = call.action === "write" ||
-        call.action === "append" ||
-        call.action === "append_row" ||
-        call.action === "formula";
-    if (writeAction && !input.allowWrite) {
+    if (isSheetWrite(call) && !input.allowWrite) {
         return {
             ok: false,
             action: call.action,
@@ -310,12 +312,14 @@ export async function executeOnlineDocToolCall(platform, call, input) {
             for (const record of call.records) {
                 const row = new Array(headers.length).fill("");
                 const unknown = [];
+                const assigned = new Set();
                 for (const [key, value] of Object.entries(record)) {
                     const index = matchHeaderIndex(headers, key);
-                    if (index < 0) {
+                    if (index < 0 || assigned.has(index)) {
                         unknown.push(key);
                         continue;
                     }
+                    assigned.add(index);
                     row[index] = cellText(value);
                 }
                 if (unknown.length > 0) {
@@ -323,7 +327,7 @@ export async function executeOnlineDocToolCall(platform, call, input) {
                         ok: false,
                         action: "append_row",
                         url,
-                        error: `records 中有表头不存在的列：${unknown.join("、")}；可用表头：${headers.join("、")}`,
+                        error: `records 中有表头不存在、匹配不唯一或重复的列：${unknown.join("、")}；可用表头：${headers.join("、")}`,
                         headers,
                     };
                 }
@@ -333,6 +337,7 @@ export async function executeOnlineDocToolCall(platform, call, input) {
             if (cellCount > 2_000) {
                 return { ok: false, action: "append_row", url, error: "追加数据过多（>2000 个单元格），请分批追加" };
             }
+            await input.beforeWrite?.();
             const result = await platform.appendOnlineSheetRows(url, structure.sheetId, rows);
             if (!result)
                 return { ok: false, action: "append_row", url, error: "追加在线表格失败，请检查工作表或应用权限" };
@@ -412,6 +417,7 @@ export async function executeOnlineDocToolCall(platform, call, input) {
             if (cellCount > 2_000) {
                 return { ok: false, action: call.action, url, error: "写入数据过多（>2000 个单元格），请分批写入" };
             }
+            await input.beforeWrite?.();
             const result = await platform.writeOnlineSheet(url, call.sheet, call.range, call.values);
             if (!result)
                 return { ok: false, action: call.action, url, error: "写入在线表格失败，请检查范围、权限或协作者编辑权限" };
@@ -435,6 +441,7 @@ export async function executeOnlineDocToolCall(platform, call, input) {
             if (cellCount > 2_000) {
                 return { ok: false, action: "append", url, error: "追加数据过多（>2000 个单元格），请分批追加" };
             }
+            await input.beforeWrite?.();
             const result = await platform.appendOnlineSheetRows(url, call.sheet, call.values);
             if (!result)
                 return { ok: false, action: "append", url, error: "追加在线表格失败，请检查工作表或应用权限" };
@@ -461,10 +468,10 @@ export function formatOnlineDocToolResult(call, result) {
     const json = JSON.stringify({ request: call, result });
     return truncate(json, 60_000);
 }
-export function describeOnlineDocWriteCall(call) {
+export function describeOnlineDocWriteCall(call, title) {
     const lines = [
         `操作：${call.action}`,
-        `工作表：${call.sheet ?? "默认工作表"}`,
+        `工作表：${title ? `${title}（${call.sheet}）` : call.sheet ?? "默认工作表"}`,
     ];
     if (call.range)
         lines.push(`范围：${call.range}`);

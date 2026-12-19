@@ -1,3 +1,4 @@
+import { consumeOpenCodeEvents } from "./opencode-events.js";
 import { toErrorMessage } from "./util.js";
 const MAX_STATES = 100;
 function normalizeQuestions(raw) {
@@ -143,7 +144,7 @@ export class QuestionBridge {
         this.started = true;
         this.abort = new AbortController();
         void this.reconcilePending();
-        void this.reconnect();
+        void consumeOpenCodeEvents(this.options.bridge, this.abort.signal, this.options.logger, (event) => this.handleEvent(event));
     }
     stop() {
         this.abort?.abort();
@@ -360,6 +361,7 @@ export class QuestionBridge {
         }
     }
     async reconcilePending() {
+        const signal = this.abort?.signal;
         const client = this.options.bridge.getClient();
         if (!client.question?.list)
             return;
@@ -379,6 +381,8 @@ export class QuestionBridge {
         const reconcileStartedAt = Date.now();
         const active = new Set();
         for (const item of items) {
+            if (signal?.aborted)
+                return;
             const id = String(item?.id ?? item?.requestID ?? "");
             if (id)
                 active.add(id);
@@ -389,6 +393,8 @@ export class QuestionBridge {
             });
         }
         for (const state of this.states.values()) {
+            if (signal?.aborted)
+                return;
             if (state.resolved || active.has(state.requestId))
                 continue;
             if (reconcileStartedAt - state.createdAt < 15_000)
@@ -400,35 +406,6 @@ export class QuestionBridge {
             this.options.logger.info("question resolved externally", {
                 requestId: state.requestId,
             });
-        }
-    }
-    async reconnect() {
-        while (!this.abort?.signal.aborted) {
-            try {
-                await this.consume();
-            }
-            catch (error) {
-                this.options.logger.warn("question event stream failed; retrying", {
-                    error: toErrorMessage(error),
-                });
-            }
-            if (this.abort?.signal.aborted)
-                break;
-            await new Promise((resolve) => {
-                const timer = setTimeout(resolve, 3000);
-                timer.unref?.();
-            });
-        }
-    }
-    async consume() {
-        const client = this.options.bridge.getClient();
-        if (!client.event?.subscribe)
-            return;
-        const events = await client.event.subscribe();
-        for await (const event of events.stream) {
-            if (this.abort?.signal.aborted)
-                break;
-            await this.handleEvent(event);
         }
     }
     async handleEvent(event) {

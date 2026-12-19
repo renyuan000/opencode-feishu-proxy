@@ -1,3 +1,4 @@
+import type { CursorStore } from "./cursor.js";
 import type { AppConfig } from "./config.js";
 import type { Logger } from "./logger.js";
 import type { PendingStore } from "./pending-store.js";
@@ -23,9 +24,9 @@ export interface RecoveryServiceOptions {
         hasSource(messageId: string): boolean;
     };
     groupIds: Set<string>;
-    lastCursor?(platform: string, chatId: string): number | undefined;
-    recordCursor(chatId: string, endTime: number): Promise<void>;
+    cursors: Pick<CursorStore, "get" | "set" | "getPendingPage" | "setPendingPage" | "clearPendingPage" | "flush">;
     isMention(message: IncomingMessage): boolean;
+    shouldScanPlain?(message: IncomingMessage): boolean;
     ingest(message: IncomingMessage, force?: boolean): Promise<void>;
     ingestBatch(messages: IncomingMessage[]): Promise<void>;
     analyzeTask(task: TaskRecord): Promise<void>;

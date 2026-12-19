@@ -24,8 +24,6 @@ export declare class PermissionBridge {
     private resolveRequest;
     start(): Promise<void>;
     reconcilePending(): Promise<void>;
-    private reconnect;
-    private consume;
     pendingCount(): number;
     pendingSessionIds(): Set<string>;
     private handleCompaction;

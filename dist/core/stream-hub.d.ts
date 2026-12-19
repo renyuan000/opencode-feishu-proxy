@@ -17,8 +17,6 @@ export declare class OpenCodeStreamHub {
     stop(): void;
     subscribe(sessionId: string, listener: StreamListener): () => void;
     activeSessionCount(): number;
-    private reconnect;
-    private consume;
     handleEvent(event: any): void;
     private combinedText;
     private emit;

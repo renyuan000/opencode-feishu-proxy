@@ -245,6 +245,7 @@ export declare class ProxyRuntime {
     private dmGroupContextBlock;
     private appendOwnerDmContext;
     private handleDirectMessage;
+    private enqueueDmStep;
     private recentKey;
     private rememberRecent;
     private collectBurst;

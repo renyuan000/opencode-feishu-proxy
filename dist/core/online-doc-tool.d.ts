@@ -32,9 +32,12 @@ export declare const ONLINE_DOC_TOOL_INSTRUCTIONS: string;
 export declare function isWorkSummaryRequest(text: string): boolean;
 export declare function extractFeishuDocUrls(text: string): string[];
 export declare function parseOnlineDocToolCall(raw: string): OnlineDocToolCall | undefined;
+export declare function chooseSheet(sheets: NonNullable<OnlineDocumentInfo["sheets"]>, ref: string | undefined): NonNullable<OnlineDocumentInfo["sheets"]>[number] | undefined;
+export declare function isSheetWrite(call: OnlineDocToolCall): boolean;
 export declare function executeOnlineDocToolCall(platform: PlatformAdapter, call: OnlineDocToolCall, input: {
     allowedUrls: string[];
     allowWrite: boolean;
+    beforeWrite?: () => Promise<void>;
 }): Promise<OnlineDocToolResult>;
 export declare function formatOnlineDocToolResult(call: OnlineDocToolCall, result: OnlineDocToolResult): string;
-export declare function describeOnlineDocWriteCall(call: OnlineDocToolCall): string[];
+export declare function describeOnlineDocWriteCall(call: OnlineDocToolCall, title?: string): string[];

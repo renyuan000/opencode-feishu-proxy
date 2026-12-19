@@ -1,3 +1,4 @@
+import { consumeOpenCodeEvents } from "./opencode-events.js";
 export function parsePermissionReply(text) {
     const value = text
         .replace(/[。！？!,.，\s]/g, "")
@@ -101,9 +102,15 @@ export class PermissionBridge {
         this.started = true;
         this.abort = new AbortController();
         void this.reconcilePending();
-        void this.reconnect();
+        void consumeOpenCodeEvents(this.options.bridge, this.abort.signal, this.options.logger, async (event) => {
+            if (await this.handleCompaction(event))
+                return;
+            if (!this.handleReplied(event))
+                await this.handleRequest(event);
+        });
     }
     async reconcilePending() {
+        const signal = this.abort?.signal;
         const client = this.options.bridge.getClient();
         const collect = (result) => Array.isArray(result?.data) ? result.data : Array.isArray(result) ? result : [];
         const active = new Set();
@@ -111,9 +118,13 @@ export class PermissionBridge {
         let v2Ok = false;
         try {
             const legacy = await client.permission?.list().catch(() => undefined);
+            if (signal?.aborted)
+                return;
             if (legacy && !legacy.error) {
                 legacyOk = true;
                 for (const item of collect(legacy)) {
+                    if (signal?.aborted)
+                        return;
                     const id = String(item?.id ?? item?.requestID ?? "");
                     if (id)
                         active.add(id);
@@ -130,9 +141,13 @@ export class PermissionBridge {
                 }
             }
             const v2 = await client.v2?.permission?.request?.list?.().catch(() => undefined);
+            if (signal?.aborted)
+                return;
             if (v2 && !v2.error) {
                 v2Ok = true;
                 for (const item of collect(v2)) {
+                    if (signal?.aborted)
+                        return;
                     const id = String(item?.id ?? item?.requestID ?? "");
                     if (id)
                         active.add(id);
@@ -155,7 +170,7 @@ export class PermissionBridge {
             });
             return;
         }
-        if (!legacyOk && !v2Ok)
+        if (signal?.aborted || (!legacyOk && !v2Ok))
             return;
         const now = Date.now();
         for (const [id, request] of [...this.pending.entries()]) {
@@ -170,41 +185,6 @@ export class PermissionBridge {
             this.pending.delete(id);
             this.clearTimer(id);
             this.options.logger.info("permission request resolved externally", { requestID: id });
-        }
-    }
-    async reconnect() {
-        while (!this.abort?.signal.aborted) {
-            try {
-                await this.consume();
-            }
-            catch (error) {
-                this.options.logger.warn("permission event stream failed; retrying", {
-                    error: error instanceof Error ? error.message : String(error),
-                });
-            }
-            if (this.abort?.signal.aborted)
-                break;
-            await new Promise((resolve) => {
-                const timer = setTimeout(resolve, 3000);
-                timer.unref?.();
-            });
-        }
-    }
-    async consume() {
-        const client = this.options.bridge.getClient();
-        if (!client.event?.subscribe) {
-            this.options.logger.warn("opencode event subscribe unavailable; permission bridge disabled");
-            return;
-        }
-        const events = await client.event.subscribe();
-        for await (const event of events.stream) {
-            if (this.abort?.signal.aborted)
-                break;
-            if (await this.handleCompaction(event))
-                continue;
-            if (this.handleReplied(event))
-                continue;
-            await this.handleRequest(event);
         }
     }
     pendingCount() {

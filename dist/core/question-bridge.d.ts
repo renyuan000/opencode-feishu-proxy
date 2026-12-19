@@ -45,8 +45,6 @@ export declare class QuestionBridge {
     private apiReply;
     private apiReject;
     reconcilePending(): Promise<void>;
-    private reconnect;
-    private consume;
     private handleEvent;
     private handleAsked;
     private handleReplied;

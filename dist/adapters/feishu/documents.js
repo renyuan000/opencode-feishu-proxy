@@ -176,8 +176,13 @@ export class FeishuDocumentReader {
         const value = (range ?? "").trim();
         if (!value)
             return `${sheetId}!A1`;
-        if (value.includes("!"))
+        if (value.includes("!")) {
+            const [prefix, cells, extra] = value.split("!");
+            if (prefix !== sheetId || !cells || extra !== undefined) {
+                throw new Error("Range does not match the selected sheet");
+            }
             return value;
+        }
         return `${sheetId}!${value}`;
     }
     async inspectDocument(url) {

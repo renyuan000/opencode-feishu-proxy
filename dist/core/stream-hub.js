@@ -1,3 +1,4 @@
+import { consumeOpenCodeEvents } from "./opencode-events.js";
 import { toErrorMessage } from "./util.js";
 export class OpenCodeStreamHub {
     options;
@@ -19,14 +20,13 @@ export class OpenCodeStreamHub {
         }
         this.started = true;
         this.abort = new AbortController();
-        void this.reconnect();
+        void consumeOpenCodeEvents(this.options.bridge, this.abort.signal, this.options.logger, (event) => this.handleEvent(event), this.options.reconnectDelayMs);
     }
     stop() {
         this.abort?.abort();
         this.abort = undefined;
         this.started = false;
-        for (const state of this.sessions.values())
-            state.parts.clear();
+        this.sessions.clear();
     }
     subscribe(sessionId, listener) {
         let state = this.sessions.get(sessionId);
@@ -48,36 +48,6 @@ export class OpenCodeStreamHub {
     }
     activeSessionCount() {
         return this.sessions.size;
-    }
-    async reconnect() {
-        while (!this.abort?.signal.aborted) {
-            try {
-                await this.consume();
-            }
-            catch (error) {
-                if (this.abort?.signal.aborted)
-                    break;
-                this.options.logger.warn("opencode stream event subscription failed; retrying", {
-                    error: toErrorMessage(error),
-                });
-            }
-            if (this.abort?.signal.aborted)
-                break;
-            const delay = this.options.reconnectDelayMs ?? 3000;
-            await new Promise((resolve) => {
-                const timer = setTimeout(resolve, delay);
-                timer.unref?.();
-            });
-        }
-    }
-    async consume() {
-        const client = this.options.bridge.getClient();
-        const events = await client.event.subscribe();
-        for await (const event of events.stream) {
-            if (this.abort?.signal.aborted)
-                break;
-            this.handleEvent(event);
-        }
     }
     handleEvent(event) {
         if (!event || typeof event !== "object")
