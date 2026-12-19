@@ -142,12 +142,13 @@ export class OpenCodeStreamHub {
     const values = [...state.parts.values()]
       .map((value) => value.trim())
       .filter(Boolean);
-    const deduped = values.filter((value, index) => {
-      if (values.indexOf(value) !== index) return false;
-      return !values.some(
-        (other) => other !== value && other.length > value.length && other.includes(value),
-      );
-    });
+    const seen = new Set<string>();
+    const deduped: string[] = [];
+    for (const value of values) {
+      if (seen.has(value)) continue;
+      seen.add(value);
+      deduped.push(value);
+    }
     return deduped.join("\n").trim();
   }
 

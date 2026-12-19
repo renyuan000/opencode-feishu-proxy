@@ -55,8 +55,8 @@ export declare class TaskStateDb {
     private ensureTaskColumns;
     private ensureLinkIndexes;
     private backupBeforeMigration;
-    private hasMigration;
-    private markMigration;
+    hasMigration(name: string): boolean;
+    markMigration(name: string): void;
     private migrateLegacy;
     linkMessage(messageId: string, taskId: string): void;
     linkSession(sessionId: string, taskId: string, role: string): void;

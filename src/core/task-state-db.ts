@@ -314,13 +314,13 @@ export class TaskStateDb {
     }
   }
 
-  private hasMigration(name: string): boolean {
+  hasMigration(name: string): boolean {
     return Boolean(
       this.db.prepare("SELECT 1 AS ok FROM migrations WHERE name = ?").get(name),
     );
   }
 
-  private markMigration(name: string): void {
+  markMigration(name: string): void {
     this.db
       .prepare("INSERT OR IGNORE INTO migrations(name, applied_at) VALUES (?, ?)")
       .run(name, Date.now());

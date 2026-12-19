@@ -60,6 +60,13 @@ test("pending cards migrate from legacy JSON to state.db and survive JSON remova
     await reopened.load();
     assert.equal(reopened.get("task_new:reply")?.draft, "新草稿");
     assert.equal(reopened.get("task_legacy:reply"), undefined);
+    reopened.delete("task_new:reply");
+    await reopened.flush();
+    const staleMirror = JSON.parse(await readFile(pendingFile, "utf8")) as { cards: object };
+    assert.deepEqual(staleMirror.cards, {});
+    const afterDelete = new PendingStore(pendingFile, logger, db);
+    await afterDelete.load();
+    assert.equal(afterDelete.get("task_new:reply"), undefined);
     db.close();
   } finally {
     await rm(dir, { recursive: true, force: true });

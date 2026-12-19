@@ -6,6 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import pluginModule from "../src/index.js";
 import { defaultConfigPath } from "../src/core/config.js";
+import { acquireInstanceLock, releaseInstanceLock } from "../src/core/instance-lock.js";
 
 async function writeMinimalConfig(dir: string): Promise<string> {
   const path = join(dir, "config.json");
@@ -39,7 +40,7 @@ async function writeMinimalConfig(dir: string): Promise<string> {
   return path;
 }
 
-test("plugin module exports server and releases lock when startup config is invalid", async () => {
+test("plugin module exports server and returns disposable instance on invalid config", async () => {
   const dir = await mkdtemp(join(tmpdir(), "atme-plugin-"));
   const previous = process.env.ATME_CONFIG;
   try {
@@ -65,4 +66,18 @@ test("plugin module exports server and releases lock when startup config is inva
 test("default plugin config path stays under the user config directory", () => {
   const path = defaultConfigPath({ HOME: "/home/tester" } as NodeJS.ProcessEnv);
   assert.equal(path, "/home/tester/.config/opencode-atme-proxy/config.json");
+});
+
+test("instance lock is exclusive and released by owner", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-plugin-lock-"));
+  try {
+    const lockPath = join(dir, "instance.lock");
+    await acquireInstanceLock(lockPath);
+    assert.equal(existsSync(lockPath), true);
+    await assert.rejects(() => acquireInstanceLock(lockPath), /another instance is running/);
+    await releaseInstanceLock(lockPath);
+    assert.equal(existsSync(lockPath), false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

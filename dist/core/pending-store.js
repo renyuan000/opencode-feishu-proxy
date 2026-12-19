@@ -28,32 +28,30 @@ export class PendingStore {
         }
         return cards;
     }
+    parseCards(rows) {
+        const cards = new Map();
+        for (const [key, raw] of rows) {
+            const card = raw;
+            if (card && typeof card.taskId === "string" && typeof card.planHash === "string") {
+                cards.set(key, card);
+            }
+        }
+        return cards;
+    }
     async load() {
         const legacy = await this.loadLegacyFile();
         if (!this.sqlite) {
             this.cards = legacy;
             return;
         }
-        const rows = this.sqlite.listPendingCards();
-        if (rows.length > 0) {
-            const cards = new Map();
-            for (const [key, raw] of rows) {
-                const card = raw;
-                if (card && typeof card.taskId === "string" && typeof card.planHash === "string") {
-                    cards.set(key, card);
-                }
-            }
-            this.cards = cards;
-            if (legacy.size > 0) {
-                // JSON mirror may contain a newer key if SQLite was partially migrated; prefer union.
-                for (const [key, card] of legacy) {
-                    if (!this.cards.has(key))
-                        this.cards.set(key, card);
-                }
-            }
+        const marked = this.sqlite.hasMigration?.("pending-cards") ??
+            this.sqlite.listPendingCards().length > 0;
+        if (marked) {
+            this.cards = this.parseCards(this.sqlite.listPendingCards());
             return;
         }
         this.cards = legacy;
+        this.sqlite.markMigration?.("pending-cards");
         if (legacy.size > 0) {
             this.dirty = true;
             await this.flush();

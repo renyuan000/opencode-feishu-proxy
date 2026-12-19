@@ -20,6 +20,8 @@ export interface PendingCard {
 export interface PendingSqlite {
     listPendingCards(): Array<[string, Record<string, unknown>]>;
     replacePendingCards(entries: Array<[string, Record<string, unknown>]>): void;
+    hasMigration?(name: string): boolean;
+    markMigration?(name: string): void;
 }
 export declare class PendingStore {
     private readonly file;
@@ -29,6 +31,7 @@ export declare class PendingStore {
     private readonly logger;
     constructor(file: string, logger?: Logger, sqlite?: PendingSqlite | undefined);
     private loadLegacyFile;
+    private parseCards;
     load(): Promise<void>;
     get(key: string): PendingCard | undefined;
     findForTask(taskId: string): PendingCard | undefined;
