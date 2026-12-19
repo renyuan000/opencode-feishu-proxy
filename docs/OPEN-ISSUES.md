@@ -1,7 +1,7 @@
 # Open Issues
 
 Updated: 2026-12-19
-Baseline: `f4dd9ff`
+Baseline: `5e8c9fa`
 Status: current (issues / gaps only)
 
 This file tracks known open issues and current gaps. **Historical issues already

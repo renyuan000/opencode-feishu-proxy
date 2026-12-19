@@ -1,7 +1,7 @@
 # opencode-atme-proxy 需求文档
 
 > Updated: 2026-12-19
-> Baseline: `f4dd9ff`
+> Baseline: `5e8c9fa`
 > Status: design（原始 v0.2 需求保留；2026-12-19 实现校准见下）
 > Note: 原始需求基线；与当前实现冲突处，以本文「2026-12-19 实现校准」及 Current/Design 文档为准。
 

@@ -1,7 +1,7 @@
 # 配置参考
 
 > Updated: 2026-12-19
-> Baseline: `f4dd9ff`
+> Baseline: `5e8c9fa`
 > Status: current
 
 包含安装向导、飞书权限、模型配置、关键并发/回复/卡片配置。

@@ -1,7 +1,7 @@
 # 快速开始
 
-> Updated: 2026-12-16
-> Baseline: `0e655a1`
+> Updated: 2026-12-19
+> Baseline: `5e8c9fa`
 > Status: current
 
 

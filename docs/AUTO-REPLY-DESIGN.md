@@ -1,7 +1,7 @@
 # 群内自动回复设计
 
 > Updated: 2026-12-19
-> Baseline: `f4dd9ff`
+> Baseline: `5e8c9fa`
 > Status: design（已实现，边界与默认值见下）
 
 说明何时允许机器人不经 owner 逐条审批就直接回复、如何兜底与留痕。
