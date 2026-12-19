@@ -481,15 +481,29 @@ test("owner can modify a sheet from a link sent earlier in the DM", async () => 
   try {
     await runtime.start();
     const anyRuntime = runtime as any;
-    const old = Date.now() - 10 * 60_000;
-    await anyRuntime.rememberOwnerDocLinks("owner", [SHEET_URL]);
-    for (let i = 0; i < 35; i++) {
+    await anyRuntime.ensureGroupWorkspace("p2p", "私聊", undefined, undefined, "dm");
+    const old = Date.now() - 2 * 24 * 3600_000;
+    anyRuntime.chatContext.append(
+      "feishu:p2p",
+      {
+        messageId: "m_old_link",
+        senderId: "owner",
+        text: `工作日志 ${SHEET_URL}?from=auth_notice&hash=abc`,
+        at: old,
+        mentionMe: false,
+        mentionBot: false,
+        origin: "owner_dm",
+      },
+      { platform: "feishu", chatId: "p2p" },
+    );
+    for (let i = 0; i < 5; i++) {
       anyRuntime.chatContext.append(
         "feishu:p2p",
-        { messageId: `m_fill_${i}`, senderId: "owner", text: `闲聊 ${i}`, at: old + i * 1000, mentionMe: false, mentionBot: false, origin: "owner_dm" },
+        { messageId: `m_fill_${i}`, senderId: "owner", text: `闲聊 ${i}`, at: old + (i + 1) * 1000, mentionMe: false, mentionBot: false, origin: "owner_dm" },
         { platform: "feishu", chatId: "p2p" },
       );
     }
+    await anyRuntime.loadOwnerDocLinks();
     void runtime.ingest(dm("把完成情况改成 100%"));
     await waitFor(() => adapter.replies.length >= 1);
     const card = adapter.replies.find((item) => item.kind === "card");

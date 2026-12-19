@@ -88,9 +88,9 @@ test("formula writes require leading equals and read limits overly large ranges"
   assert.match(rejected.error ?? "", /5000/);
 });
 
-test("extracts only Feishu doc urls", () => {
+test("extracts only Feishu doc urls and strips query/hash", () => {
   assert.deepEqual(
-    extractFeishuDocUrls(`看 ${URL} 和 https://example.com/x 以及 https://x.feishu.cn/wiki/W1`),
+    extractFeishuDocUrls(`看 ${URL} 和 https://example.com/x 以及 https://x.feishu.cn/wiki/W1?from=auth#hash`),
     [URL, "https://x.feishu.cn/wiki/W1"],
   );
 });
