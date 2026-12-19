@@ -615,7 +615,14 @@ export class ProxyRuntime {
       sendToApprover: (text) => this.sendToApprover(text),
       sendOwnerNotification: (view) => this.sendOwnerNotification(view),
       sendOwnerNotificationResult: (view) => this.sendOwnerNotificationResult(view),
-      chatLabelFor: (chatId) => this.notificationService.fetchChatName(chatId),
+      chatLabelFor: async (chatId) => {
+        const configured = this.config.platforms.feishu.groups.find(
+          (group) => group.chatId === chatId,
+        );
+        if (configured?.name) return configured.name;
+        if (this.isDirectChat(chatId)) return "私聊";
+        return this.notificationService.fetchChatName(chatId);
+      },
       linkTaskMessage: (chatId, messageId, taskId) => this.taskLinks.linkMessage(chatId, messageId, taskId),
       approveReply: (action, pending) => this.approveReply(action, pending),
       sentReplies: this.sentReplies as unknown as SentReplyStore,
@@ -1780,20 +1787,28 @@ export class ProxyRuntime {
     userId: string,
     messageId?: string,
   ): Promise<string | undefined> {
-    let label = "";
-    try {
-      label = (await this.options.platform.fetchUserName?.(userId)) ?? "";
-    } catch {
-      label = "";
-    }
-    if (!label && messageId && this.options.platform.fetchMessage) {
+    const clean = (value: string | undefined): string | undefined => {
+      const trimmed = value?.trim();
+      if (!trimmed || trimmed === "unknown" || /^ou_/.test(trimmed)) return undefined;
+      return trimmed;
+    };
+    if (messageId && this.options.platform.fetchMessage) {
       try {
-        label = (await this.options.platform.fetchMessage(messageId))?.sender.displayName ?? "";
+        const name = clean(
+          (await this.options.platform.fetchMessage(messageId))?.sender.displayName,
+        );
+        if (name) return name;
       } catch {
-        label = "";
+        // fall through to contact lookup
       }
     }
-    return label.trim() || undefined;
+    try {
+      const name = clean(await this.options.platform.fetchUserName?.(userId));
+      if (name) return name;
+    } catch {
+      // ignore and return undefined
+    }
+    return undefined;
   }
 
   private async sendToOwner(text: string, sourceMessageId?: string): Promise<boolean> {

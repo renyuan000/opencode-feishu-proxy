@@ -30,7 +30,7 @@ atme-proxy init --auto-filter-model
 扫码会预填：
 
 - 机器人能力（`preset: false` 的最小机器人模板）
-- scopes：`im:message.group_at_msg:readonly`、`im:message.group_msg`、`im:message.p2p_msg:readonly`、`im:message:readonly`、`im:message:send_as_bot`、`im:chat:readonly`、`im:chat.members:bot_access`、`sheets:spreadsheet`、`docx:document:readonly`、`wiki:wiki:readonly`、`im:resource`、`contact:user.base:readonly`
+- scopes：`im:message.group_at_msg:readonly`、`im:message.group_msg`、`im:message.p2p_msg:readonly`、`im:message:readonly`、`im:message:send_as_bot`、`im:chat:readonly`、`im:chat.members:bot_access`、`sheets:spreadsheet`、`docx:document:readonly`、`wiki:wiki:readonly`、`im:resource`
 - 事件：`im.message.receive_v1`、`im.message.recalled_v1`、`im.chat.member.bot.added_v1`、`im.chat.member.bot.deleted_v1`、`im.chat.updated_v1`
 - 回调：`card.action.trigger`
 
@@ -124,7 +124,7 @@ ATME_OPENCODE_URL=http://127.0.0.1:19876
 飞书后台配置：
 
 1. 事件订阅选择「长连接」，添加 `im.message.receive_v1`、`card.action.trigger`。
-2. 权限：`im:message.group_at_msg:readonly`、`im:message.group_msg`（敏感，需管理员审批）、`im:message:send_as_bot`；可选 `im:message.p2p_msg:readonly`（仅私聊 claim 需要）、`contact:user.base:readonly`。
+2. 权限：`im:message.group_at_msg:readonly`、`im:message.group_msg`（敏感，需管理员审批）、`im:message:send_as_bot`；可选 `im:message.p2p_msg:readonly`（仅私聊 claim 需要）。发送人姓名优先从 `GET /im/v1/messages/:id?with_sender_name=true` 的 `sender_i18n_names` 读取（已有 `im:message:readonly` 即可，无需通讯录权限）；如仍需按 open_id 反查，再开 `contact:contact.base:readonly`。
 3. 把机器人拉进目标群，然后运行 `atme-proxy chats --sync`，自动发现群 `chat_id` 和真实群名并写入配置。
 4. 重启后，日志里的 `chatName` 会显示真实群名（首次收到消息时按 `chat_id` 查询并缓存）。
 

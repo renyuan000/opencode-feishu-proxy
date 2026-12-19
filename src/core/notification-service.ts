@@ -445,6 +445,7 @@ export class NotificationService {
       const response: any = await (client as any).im.v1.chat.get({
         path: { chat_id: chatId },
       });
+      if (response?.data?.chat_mode === "p2p") return "私聊";
       if (typeof response?.data?.name === "string" && response.data.name) {
         return response.data.name;
       }
@@ -459,6 +460,7 @@ export class NotificationService {
         method: "GET",
         url: `/open-apis/im/v1/chats/${encodeURIComponent(chatId)}`,
       });
+      if (raw?.data?.chat_mode === "p2p") return "私聊";
       if (typeof raw?.data?.name === "string" && raw.data.name) return raw.data.name;
     } catch (error) {
       this.options.logger.debug("raw chat lookup failed", {

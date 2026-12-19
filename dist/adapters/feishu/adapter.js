@@ -4,6 +4,18 @@ import { toErrorMessage } from "../../core/util.js";
 import { FeishuDocumentReader } from "./documents.js";
 import { renderApprovalCard, renderCancelConfirmCard, renderNotificationCard, renderPermissionCard, renderReplyManagementCard, } from "./cards.js";
 export { parseCardAction, renderApprovalCard, renderCancelConfirmCard, renderNotificationCard, renderPermissionCard, renderReplyManagementCard, } from "./cards.js";
+function senderDisplayName(sender) {
+    if (!sender)
+        return undefined;
+    const i18n = sender.sender_i18n_names;
+    const localized = i18n && typeof i18n === "object"
+        ? i18n.zh_cn?.trim() ||
+            i18n.en_us?.trim() ||
+            Object.values(i18n).find((value) => typeof value === "string" && value.trim())?.trim()
+        : undefined;
+    const name = localized || sender.sender_name?.trim() || undefined;
+    return name && !name.startsWith("ou_") && name !== "unknown" ? name : undefined;
+}
 function normalizeAppLink(value) {
     const trimmed = value?.trim();
     if (!trimmed)
@@ -52,7 +64,7 @@ export function mapFeishuMessage(raw) {
         sender: {
             platform: "feishu",
             id: senderId,
-            ...(raw.sender?.sender_name ? { displayName: raw.sender.sender_name } : {}),
+            ...(senderDisplayName(raw.sender) ? { displayName: senderDisplayName(raw.sender) } : {}),
         },
         senderType,
         text,
@@ -84,7 +96,7 @@ function mapHistoryItem(item) {
                     open_id: item.sender.sender_id?.open_id ?? item.sender.id,
                 },
                 sender_type: item.sender.sender_type,
-                sender_name: item.sender.sender_name ?? item.sender.name,
+                sender_name: senderDisplayName(item.sender),
             }
             : undefined,
         mentions: Array.isArray(item?.mentions)

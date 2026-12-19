@@ -32,6 +32,7 @@ interface FeishuRawMessage {
         };
         sender_type?: string;
         sender_name?: string;
+        sender_i18n_names?: Record<string, string>;
     };
 }
 export declare function mapFeishuMessage(raw: FeishuRawMessage): IncomingMessage | undefined;

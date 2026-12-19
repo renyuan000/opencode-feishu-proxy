@@ -28,7 +28,6 @@ export const ATME_ADDONS = {
       "docx:document:readonly",
       "wiki:wiki:readonly",
       "im:resource",
-      "contact:user.base:readonly",
     ],
   },
   events: {

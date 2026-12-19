@@ -103,6 +103,49 @@ class Bridge implements OpenCodeBridge {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+test("fetchMessage prefers sender_i18n_names over placeholder sender_name", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-feishu-name-"));
+  try {
+    const client: LarkClientLike = {
+      async request(params: Record<string, unknown>) {
+        if (String(params.url ?? "").includes("/open-apis/im/v1/messages/om_1")) {
+          return {
+            code: 0,
+            data: {
+              items: [
+                {
+                  message_id: "om_1",
+                  chat_id: "oc_1",
+                  msg_type: "text",
+                  body: { content: JSON.stringify({ text: "hello" }) },
+                  create_time: String(Date.now()),
+                  sender: {
+                    id: "ou_fc",
+                    sender_type: "user",
+                    sender_name: "用户912037",
+                    sender_i18n_names: { zh_cn: "任元" },
+                  },
+                },
+              ],
+            },
+          };
+        }
+        return { code: 0, data: {} };
+      },
+    };
+    const adapter = new FeishuAdapter({
+      config: config(dir).config.platforms.feishu,
+      appSecret: "s",
+      client,
+      logger: { info() {}, warn() {}, error() {}, debug() {}, child() { return this; } } as never,
+    });
+    const message = await adapter.fetchMessage("om_1");
+    assert.equal(message?.sender.displayName, "任元");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("mock Feishu adapter receives runtime DM reply through REST payload and records it", async () => {
   const dir = await mkdtemp(join(tmpdir(), "atme-feishu-mock-"));
   try {

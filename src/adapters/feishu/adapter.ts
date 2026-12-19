@@ -52,7 +52,21 @@ interface FeishuRawMessage {
     sender_id?: { open_id?: string; user_id?: string; union_id?: string };
     sender_type?: string;
     sender_name?: string;
+    sender_i18n_names?: Record<string, string>;
   };
+}
+
+function senderDisplayName(sender: FeishuRawMessage["sender"]): string | undefined {
+  if (!sender) return undefined;
+  const i18n = sender.sender_i18n_names;
+  const localized =
+    i18n && typeof i18n === "object"
+      ? i18n.zh_cn?.trim() ||
+        i18n.en_us?.trim() ||
+        Object.values(i18n).find((value) => typeof value === "string" && value.trim())?.trim()
+      : undefined;
+  const name = localized || sender.sender_name?.trim() || undefined;
+  return name && !name.startsWith("ou_") && name !== "unknown" ? name : undefined;
 }
 
 function normalizeAppLink(value: string | undefined): string | undefined {
@@ -105,7 +119,7 @@ export function mapFeishuMessage(raw: FeishuRawMessage): IncomingMessage | undef
     sender: {
       platform: "feishu",
       id: senderId,
-      ...(raw.sender?.sender_name ? { displayName: raw.sender.sender_name } : {}),
+      ...(senderDisplayName(raw.sender) ? { displayName: senderDisplayName(raw.sender) } : {}),
     },
     senderType,
     text,
@@ -138,7 +152,7 @@ function mapHistoryItem(item: any): IncomingMessage | undefined {
             open_id: item.sender.sender_id?.open_id ?? item.sender.id,
           },
           sender_type: item.sender.sender_type,
-          sender_name: item.sender.sender_name ?? item.sender.name,
+          sender_name: senderDisplayName(item.sender),
         }
       : undefined,
     mentions: Array.isArray(item?.mentions)

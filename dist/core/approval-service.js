@@ -466,19 +466,43 @@ export class ApprovalService {
             return false;
         }
     }
-    groupLabel(chatId) {
+    explicitChatLabel(value) {
+        const trimmed = value?.trim();
+        if (!trimmed)
+            return undefined;
+        if (trimmed === "dm" || trimmed.startsWith("user:"))
+            return "私聊";
+        if (/^ou_/.test(trimmed))
+            return "未知成员";
+        if (/^oc_/.test(trimmed))
+            return undefined;
+        if (trimmed === "未知群" || trimmed === "群")
+            return undefined;
+        return trimmed;
+    }
+    async resolveChatLabel(chatId, stored) {
+        const explicit = this.explicitChatLabel(stored);
+        if (explicit)
+            return explicit;
         if (!chatId)
             return "未知群";
-        if (chatId.startsWith("user:") || chatId === "dm")
-            return "私聊";
-        const name = this.options.config.platforms.feishu.groups.find((group) => group.chatId === chatId)?.name;
-        if (name)
-            return name;
-        if (/^oc_/.test(chatId))
-            return "未知群";
-        if (/^ou_/.test(chatId))
-            return "未知成员";
-        return chatId;
+        const idLabel = this.explicitChatLabel(chatId);
+        if (idLabel === "私聊" || idLabel === "未知成员")
+            return idLabel;
+        const configured = this.options.config.platforms.feishu.groups.find((group) => group.chatId === chatId)?.name;
+        if (configured)
+            return configured;
+        const lookedUp = await this.options.chatLabelFor?.(chatId).catch(() => undefined);
+        const explicitLookup = this.explicitChatLabel(lookedUp);
+        if (explicitLookup)
+            return explicitLookup;
+        return /^oc_/.test(chatId) ? "未知群" : chatId;
+    }
+    cleanPersonName(value) {
+        const trimmed = value?.trim();
+        if (!trimmed || trimmed === "unknown" || /^ou_/.test(trimmed))
+            return undefined;
+        return trimmed;
     }
     replyNoticeTtlMs(override) {
         return override ?? this.options.config.cards?.noticeTtlMs ?? 3000;
@@ -531,35 +555,35 @@ export class ApprovalService {
         const cached = this.nameCache.get(value);
         if (cached)
             return cached;
-        try {
-            const name = await this.options.platform.fetchUserName?.(value);
-            if (name) {
-                this.nameCache.set(value, name);
-                return name;
-            }
-        }
-        catch (error) {
-            this.options.logger.warn("sender name lookup failed", {
-                senderId: value,
-                error: toErrorMessage(error),
-            });
-        }
         if (sourceMessageId) {
             try {
                 const message = await this.options.platform.fetchMessage?.(sourceMessageId);
-                const name = message?.sender.displayName;
+                const name = this.cleanPersonName(message?.sender.displayName);
                 if (name) {
                     this.nameCache.set(value, name);
                     return name;
                 }
             }
             catch (error) {
-                this.options.logger.warn("source message sender name lookup failed", {
+                this.options.logger.debug("source message sender name lookup failed", {
                     senderId: value,
                     sourceMessageId,
                     error: toErrorMessage(error),
                 });
             }
+        }
+        try {
+            const name = this.cleanPersonName(await this.options.platform.fetchUserName?.(value));
+            if (name) {
+                this.nameCache.set(value, name);
+                return name;
+            }
+        }
+        catch (error) {
+            this.options.logger.debug("sender name lookup failed", {
+                senderId: value,
+                error: toErrorMessage(error),
+            });
         }
         this.options.logger.warn("sender name unavailable; using placeholder", {
             senderId: value,
@@ -644,9 +668,7 @@ export class ApprovalService {
             pending.push({
                 taskId: card.taskId,
                 planHash: card.planHash,
-                chatLabel: task?.chatName && task.chatName !== task.chatId
-                    ? task.chatName
-                    : this.groupLabel(task?.chatId ?? card.chatId),
+                chatLabel: await this.resolveChatLabel(task?.chatId ?? card.chatId, task?.chatName),
                 senderLabel: withNames
                     ? await this.resolveSenderLabel(sender, card.sourceMessageId)
                     : /^ou_/.test(sender)
@@ -661,9 +683,7 @@ export class ApprovalService {
         for (const item of this.options.sentReplies.listRecallable(8)) {
             sent.push({
                 id: item.id,
-                chatLabel: item.chatName && item.chatName !== item.chatId
-                    ? item.chatName
-                    : this.groupLabel(item.chatId),
+                chatLabel: await this.resolveChatLabel(item.chatId, item.chatName),
                 senderLabel: withNames
                     ? await this.resolveSenderLabel(item.senderLabel, item.sourceMessageId)
                     : /^ou_/.test(item.senderLabel)

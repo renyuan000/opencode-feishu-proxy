@@ -869,7 +869,7 @@ awaiting_approval → rejected / expired
 | `im:chat:readonly`                      | 群列表与群名             | `chats --sync` 与日志群名           |
 | `im:chat.members:bot_access`            | 机器人进出群事件         | 自动白名单与通知                    |
 | `im:resource`                           | 下载图片/文件资源        | 附件解析；首期只占位                 |
-| `contact:user.base:readonly`            | 读取发送人姓名           | 可选；无权限时显示 ID                |
+| `contact:contact.base:readonly`         | 按 open_id 反查发送人姓名 | 可选；姓名优先取消息 `sender_i18n_names`，无权限时回退显示 ID |
 
 > 注意：v0.1 把 `im.message.receive_v1` 列在「权限」表中，属于事件与 scope 混淆；本版已拆分。具体可选 scope 名称以飞书开放平台后台为准。
 

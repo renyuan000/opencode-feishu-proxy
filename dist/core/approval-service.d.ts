@@ -50,7 +50,9 @@ export declare class ApprovalService {
         chatId: string;
         messageId: string;
     }): Promise<boolean>;
-    private groupLabel;
+    private explicitChatLabel;
+    private resolveChatLabel;
+    private cleanPersonName;
     private replyNoticeTtlMs;
     private replyNoticeTtlText;
     private cancelReplyNoticeTimer;

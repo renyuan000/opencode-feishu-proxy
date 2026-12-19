@@ -75,6 +75,19 @@ class Adapter implements PlatformAdapter {
   }
   renderApproval() { return { kind: "text" as const, text: "approval" }; }
   async verifyActor() { return true; }
+  async fetchMessage(messageId: string) {
+    return {
+      platform: "feishu",
+      messageId,
+      chat: { id: "p2p", kind: "direct" as const },
+      sender: { platform: "feishu", id: "ou_owner", displayName: "任元" },
+      senderType: "user" as const,
+      text: "原消息内容",
+      mentions: [],
+      createdAt: Date.now(),
+      rawType: "text",
+    };
+  }
 }
 
 class Bridge implements OpenCodeBridge {
@@ -163,6 +176,58 @@ test("/回复管理 command replies as card referencing the command message", as
     const json = JSON.stringify(sent.message);
     assert.match(json, /待处理回复/);
     assert.match(json, /card_dismiss/);
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("/回复管理 labels legacy DM sent replies with 私聊 and the resolved sender name", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-command-reply-labels-"));
+  try {
+    await writeGroupStateFile(
+      dir,
+      "p2p",
+      "sent-replies.json",
+      JSON.stringify({
+        version: 1,
+        replies: [
+          {
+            id: "sent_legacy",
+            platform: "feishu",
+            chatId: "p2p",
+            senderLabel: "ou_owner",
+            sourceMessageId: "m_old",
+            sentMessageId: "om_old",
+            text: "回复内容",
+            sourceText: "原消息内容",
+            sentAt: Date.now(),
+            status: "sent",
+          },
+        ],
+      }),
+    );
+    const adapter = new Adapter();
+    const runtime = new ProxyRuntime({ platform: adapter, bridge: new Bridge(), loaded: config(dir) });
+    await runtime.start();
+    await runtime.ingest({
+      platform: "feishu",
+      messageId: "cmd_labels",
+      chat: { id: "p2p", kind: "direct" },
+      sender: { platform: "feishu", id: "owner" },
+      senderType: "user",
+      text: "/回复管理",
+      mentions: [],
+      createdAt: Date.now(),
+      rawType: "text",
+    });
+    await sleep(80);
+    assert.equal(adapter.replies.length, 1);
+    const json = JSON.stringify(adapter.replies[0]!.message);
+    assert.match(json, /待处理回复 · 私聊/);
+    assert.match(json, /发送人：任元/);
+    assert.doesNotMatch(json, /未知群/);
+    assert.doesNotMatch(json, /未知成员/);
     await runtime.stop();
   } finally {
     await rm(dir, { recursive: true, force: true });
