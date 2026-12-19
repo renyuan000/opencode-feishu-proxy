@@ -321,3 +321,35 @@ test("polled batch only sends one digest for relevant messages", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("a failed mention does not skip plain messages in the same batch", async () => {
+  const { ScanService } = await import("../src/core/scan-service.js");
+  const logger = { info() {}, warn() {}, error() {}, debug() {} };
+  const base = {
+    platform: "feishu", chat: { id: "chat", kind: "group" },
+    sender: { platform: "feishu", id: "u1" }, senderType: "user", createdAt: 1,
+  };
+  const mention = { ...base, messageId: "m1", text: "@机器人 hi", mentions: [{ id: "bot" }] };
+  const plain = { ...base, messageId: "m2", text: "plain note", mentions: [] };
+  const processed: string[] = [];
+  const scan = new ScanService({
+    config: {
+      filter: { minTaskConfidence: 0.7 }, policy: {}, botReply: {},
+      budget: { maxMessagesPerRun: 500 },
+      concurrency: { scanConcurrency: 1, scanTimeoutMs: 5000 },
+    },
+    filterEnabled: true, logger, platform: {}, chatContext: { recent: () => [] },
+    intentService: {}, taskService: {}, groupIds: new Set(["chat"]),
+    dedup: { has: (key: string) => processed.some((id) => key === `feishu:${id}`) },
+    activeMessageIds: new Set(),
+    ownerOpenId: () => "owner", isMention: (m: any) => m.mentions.length > 0,
+    onMessage: async () => { throw new Error("mention failed"); },
+    markProcessed: async () => {}, sendToApprover: async () => true, sendToOwner: async () => true,
+    dispatcher: { enqueue: async (job: any) => job.run(new AbortController().signal) },
+  } as never);
+  (scan as any).handlePolledBatchJob = async (msgs: any[]) => processed.push(...msgs.map((m) => m.messageId));
+  await assert.rejects(() => scan.handlePolledBatch([mention, plain] as never), /failed messages/);
+  assert.deepEqual(processed, ["m2"]);
+  await assert.rejects(() => scan.handlePolledBatch([mention, plain] as never), /failed messages/);
+  assert.deepEqual(processed, ["m2"]);
+});

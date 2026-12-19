@@ -326,17 +326,26 @@ export class ScanService {
         });
       }
     }
+    const throwIfFailed = () => {
+      if (failed) throw new Error("polled batch had failed messages; cursor not advanced");
+    };
     const ownerId = this.options.ownerOpenId();
     const plain = candidates.filter(
       (message) => !this.options.isMention(message) && message.sender.id !== ownerId,
     );
-    if (plain.length === 0) return;
+    if (plain.length === 0) {
+      throwIfFailed();
+      return;
+    }
 
     const fresh = plain.filter((message) => {
       const key = `${message.platform}:${message.messageId}`;
       return !this.options.dedup.has(key, message.chat.id) && !this.options.activeMessageIds.has(key);
     });
-    if (fresh.length === 0) return;
+    if (fresh.length === 0) {
+      throwIfFailed();
+      return;
+    }
     const capped = fresh;
     for (const message of capped) {
       this.options.activeMessageIds.add(`${message.platform}:${message.messageId}`);
