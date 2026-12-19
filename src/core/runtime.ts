@@ -4476,6 +4476,7 @@ export class ProxyRuntime {
   }
 
   private async handleDraftCorrection(message: IncomingMessage): Promise<boolean> {
+    if (parseOwnerCommand(message.text)) return false;
     if (
       !/(重新|再生成|重写|重做|重生成|没有价值|没价值|没意义|无意义|英文|垃圾|不对|不行|看不清|读不了|OCR)/i.test(
         message.text,

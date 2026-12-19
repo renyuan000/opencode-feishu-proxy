@@ -14,6 +14,7 @@ import type {
 } from "../src/core/types.js";
 import type { OpenCodeBridge } from "../src/core/opencode.js";
 import { renderNotificationCard, renderReplyManagementCard } from "../src/adapters/feishu/adapter.js";
+import { readGroupStateFile, writeGroupStateFile } from "./group-state.js";
 
 function config(stateDir: string): LoadedConfig {
   return {
@@ -162,6 +163,62 @@ test("/回复管理 command replies as card referencing the command message", as
     const json = JSON.stringify(sent.message);
     assert.match(json, /待处理回复/);
     assert.match(json, /card_dismiss/);
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("/重写 slash command is routed to command handler instead of draft correction", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-command-rewrite-"));
+  try {
+    await writeGroupStateFile(
+      dir,
+      "chat",
+      "pending.json",
+      JSON.stringify({
+        version: 1,
+        cards: {
+          "task_x:reply": {
+            platform: "feishu",
+            taskId: "task_x",
+            analysisVersion: 1,
+            planHash: "old",
+            actorId: "owner",
+            mode: "reply",
+            chatId: "chat",
+            sourceMessageId: "m0",
+            style: "concise",
+            draft: "旧草稿",
+            createdAt: Date.now(),
+          },
+        },
+      }),
+    );
+    const adapter = new Adapter();
+    const runtime = new ProxyRuntime({ platform: adapter, bridge: new Bridge(), loaded: config(dir) });
+    await runtime.start();
+    await runtime.ingest({
+      platform: "feishu",
+      messageId: "cmd_rewrite",
+      chat: { id: "p2p", kind: "direct" },
+      sender: { platform: "feishu", id: "owner" },
+      senderType: "user",
+      text: "/重写 更简洁一点",
+      mentions: [],
+      createdAt: Date.now(),
+      rawType: "text",
+    });
+    await sleep(120);
+    assert.equal(adapter.replies.length, 1);
+    const sent = adapter.replies[0]!;
+    assert.equal(sent.target.messageId, "cmd_rewrite");
+    assert.equal(sent.message.kind, "card");
+    assert.match(JSON.stringify(sent.message), /已重写并重发审批卡/);
+    const pending = JSON.parse(await readGroupStateFile(dir, "pending.json")) as {
+      cards: Record<string, { draft?: string }>;
+    };
+    assert.equal(pending.cards["task_x:reply"]?.draft, "ok");
     await runtime.stop();
   } finally {
     await rm(dir, { recursive: true, force: true });
