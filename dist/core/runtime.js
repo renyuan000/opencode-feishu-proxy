@@ -11,7 +11,7 @@ import { TokenBucket } from "./rate-limit.js";
 import { GitExecutor } from "./executor.js";
 import { ProjectResolver, candidateLogFields, isActiveProject } from "./project-resolver.js";
 import { dangerousBashRules, protectedProjectRules } from "./safety.js";
-import { ensureWorkspaceRoot, resolveWorkspaceRoot, } from "./workspace-root.js";
+import { resolveWorkspaceRoot, } from "./workspace-root.js";
 import { OpenCodeLlmClient } from "./opencode-llm.js";
 import { ModelHealthStore } from "./model-health.js";
 import { TokenBudgetStore } from "./token-budget.js";
@@ -306,6 +306,7 @@ export class ProxyRuntime {
     executionProgressCards = new Map();
     mentionDecisions = new Map();
     pendingDeleteViews = new Map();
+    ownerDocLinks = new Map();
     docWriteConfirmations = new Map();
     mentionDecisionsLoaded = false;
     recoveryPromise;
@@ -2514,22 +2515,13 @@ export class ProxyRuntime {
         if (this.started)
             return;
         await mkdir(join(this.stateDir, "scratch"), { recursive: true });
-        try {
-            await ensureWorkspaceRoot(this.workspaceRootInfo.root);
-            this.logger.info("workspace root ready", {
-                root: this.workspaceRootInfo.root,
-                source: this.workspaceRootInfo.source,
-                platform: this.workspaceRootInfo.platform,
-            });
-            if (this.workspaceRootInfo.source === "default") {
-                this.logger.info("using platform default workspace root; set workspace.root or send /工作空间 <群名> <路径> to change", { root: this.workspaceRootInfo.root });
-            }
-        }
-        catch (error) {
-            this.logger.warn("failed to prepare workspace root", {
-                root: this.workspaceRootInfo.root,
-                error: toErrorMessage(error),
-            });
+        this.logger.info("workspace root resolved; will be created on first use", {
+            root: this.workspaceRootInfo.root,
+            source: this.workspaceRootInfo.source,
+            platform: this.workspaceRootInfo.platform,
+        });
+        if (this.workspaceRootInfo.source === "default") {
+            this.logger.info("using platform default workspace root; set workspace.root or send /工作空间 <群名> <路径> to change", { root: this.workspaceRootInfo.root });
         }
         await this.groupState.load();
         for (const info of this.groupState.all()) {
@@ -2544,8 +2536,13 @@ export class ProxyRuntime {
         await this.tokenBudget.load();
         await this.relevanceFeedback.load();
         for (const group of this.config.platforms.feishu.groups) {
-            await this.ensureGroupWorkspace(group.chatId, group.name, group.project, group.workspace);
-            await this.jobStore(group.chatId).load();
+            await this.groupState.ensure(group.chatId, group.name, {
+                conversationId: this.conversationIdFor("feishu", group.chatId, "group"),
+            });
+        }
+        for (const info of this.groupState.all()) {
+            this.groupWorkspace.restore(info.chatId, info.dir);
+            await this.jobStore(info.chatId).load();
         }
         await this.dedup.load();
         await this.historyMentions.load();
@@ -2593,6 +2590,7 @@ export class ProxyRuntime {
         await this.ownerAccess.load();
         await this.ownerTargets.load();
         await this.ownerDmAnchor.load();
+        await this.loadOwnerDocLinks();
         await this.documentCache.load();
         await this.documentRefs.load();
         this.ownerAccess.reconcile();
@@ -3203,8 +3201,6 @@ export class ProxyRuntime {
             const added = groups.filter((group) => !this.groupIds.has(group.chatId));
             for (const group of groups) {
                 this.groupIds.add(group.chatId);
-                const groupConfig = this.config.platforms.feishu.groups.find((item) => item.chatId === group.chatId);
-                await this.ensureGroupWorkspace(group.chatId, group.name, groupConfig?.project, groupConfig?.workspace);
                 if (group.name)
                     this.notificationService.rememberChatName(group.chatId, group.name);
             }
@@ -3261,8 +3257,9 @@ export class ProxyRuntime {
     async onChatUpdated(event) {
         if (!event.name)
             return;
-        const groupConfig = this.config.platforms.feishu.groups.find((group) => group.chatId === event.chatId);
-        await this.ensureGroupWorkspace(event.chatId, event.name, groupConfig?.project, groupConfig?.workspace);
+        if (this.groupState.all().some((info) => info.chatId === event.chatId)) {
+            await this.groupState.ensure(event.chatId, event.name);
+        }
         this.notificationService.rememberChatName(event.chatId, event.name);
         await this.audit.append({
             actor: { system: true },
@@ -3281,7 +3278,9 @@ export class ProxyRuntime {
         const name = (await this.fetchChatName(event.chatId)) ?? event.chatId;
         this.notificationService.rememberChatName(event.chatId, name);
         this.groupIds.add(event.chatId);
+        const groupConfig = this.config.platforms.feishu.groups.find((item) => item.chatId === event.chatId);
         await this.persistGroups([{ chatId: event.chatId, name, mode: "mention_only" }]);
+        await this.ensureGroupWorkspace(event.chatId, name, groupConfig?.project, groupConfig?.workspace);
         this.logger.info("bot added to chat", {
             chatId: event.chatId,
             chatName: name,
@@ -4392,10 +4391,11 @@ export class ProxyRuntime {
             replyText = `已记录为补充并重新分析\n${taskLine}\n${contextLine}\n${sourceLine}\n${targetLine}`;
         }
         else if (state === "analyzing") {
-            task.analysisPendingAt = Date.now();
-            task.updatedAt = Date.now();
-            await this.tasks.save(task);
-            await this.updateAnalysisProgress(task, "收到补充", `已收到补充：${truncate(message.text.replace(/\s+/g, " "), 120)}`);
+            const latest = (await this.tasks.get(task.id)) ?? task;
+            latest.analysisPendingAt = Date.now();
+            latest.updatedAt = Date.now();
+            await this.tasks.save(latest);
+            await this.updateAnalysisProgress(latest, "收到补充", `已收到补充：${truncate(message.text.replace(/\s+/g, " "), 120)}`);
             replyText = "";
         }
         else if (state === "executing") {
@@ -4832,7 +4832,7 @@ export class ProxyRuntime {
             ].join("\n"),
         };
         const docUrls = ownerId && message.sender.id === ownerId && this.options.platform.inspectOnlineDocument
-            ? this.ownerDmDocUrls(sourceMessage)
+            ? await this.ownerDmDocUrls(sourceMessage)
             : [];
         const controller = new AbortController();
         this.messageControllers.set(dedupKey, controller);
@@ -5342,10 +5342,11 @@ export class ProxyRuntime {
         }
         const state = await this.taskService.appendSupplement(task, message);
         if (state === "analyzing") {
-            task.analysisPendingAt = Date.now();
-            task.updatedAt = Date.now();
-            await this.tasks.save(task);
-            await this.safeReply(message, `补充已记录；本轮分析结束后会自动重跑\n任务：${task.title}\n任务ID：${task.id}`);
+            const latest = (await this.tasks.get(task.id)) ?? task;
+            latest.analysisPendingAt = Date.now();
+            latest.updatedAt = Date.now();
+            await this.tasks.save(latest);
+            await this.safeReply(message, `补充已记录；当前分析会在同一会话中继续处理\n任务：${task.title}\n任务ID：${task.id}`);
             await this.markProcessed(message);
             return true;
         }
@@ -7100,16 +7101,63 @@ export class ProxyRuntime {
             },
         });
     }
-    ownerDmDocUrls(message) {
+    async loadOwnerDocLinks() {
+        const data = await readJsonFile(join(this.stateDir, "owner-doc-links.json"), { version: 1, owners: {} }).catch(() => ({
+            version: 1,
+            owners: {},
+        }));
+        const cutoff = Date.now() - 30 * 24 * 3600_000;
+        for (const [ownerId, links] of Object.entries(data.owners ?? {})) {
+            if (!Array.isArray(links))
+                continue;
+            const kept = links
+                .filter((item) => item &&
+                typeof item.url === "string" &&
+                typeof item.at === "number" &&
+                item.at >= cutoff &&
+                extractFeishuDocUrls(item.url).length > 0)
+                .slice(-5);
+            if (kept.length > 0)
+                this.ownerDocLinks.set(ownerId, kept);
+        }
+    }
+    async rememberOwnerDocLinks(ownerId, urls) {
+        if (!ownerId || urls.length === 0)
+            return;
+        const now = Date.now();
+        const existing = (this.ownerDocLinks.get(ownerId) ?? []).filter((item) => now - item.at < 30 * 24 * 3600_000);
+        const merged = [...existing];
+        for (const url of urls) {
+            const index = merged.findIndex((item) => item.url === url);
+            if (index >= 0)
+                merged.splice(index, 1);
+            merged.push({ url, at: now });
+        }
+        this.ownerDocLinks.set(ownerId, merged.slice(-5));
+        await writeJsonAtomic(join(this.stateDir, "owner-doc-links.json"), {
+            version: 1,
+            owners: Object.fromEntries(this.ownerDocLinks),
+        }).catch((error) => {
+            this.logger.warn("failed to persist owner doc links", {
+                error: toErrorMessage(error),
+            });
+        });
+    }
+    async ownerDmDocUrls(message) {
         const direct = extractFeishuDocUrls(message.text);
-        if (direct.length > 0)
+        if (direct.length > 0) {
+            await this.rememberOwnerDocLinks(message.sender.id, direct);
             return direct;
-        const recent = this.chatContext.recent(`${message.platform}:${message.chat.id}`, 30);
+        }
+        const recent = this.chatContext.recent(`${message.platform}:${message.chat.id}`, 200);
         const cutoff = Date.now() - 24 * 3600_000;
         const links = recent
             .filter((item) => item.senderId === message.sender.id && item.at >= cutoff)
             .flatMap((item) => extractFeishuDocUrls(item.text));
-        return [...new Set(links)].slice(-3);
+        const stored = (this.ownerDocLinks.get(message.sender.id) ?? [])
+            .filter((item) => Date.now() - item.at < 30 * 24 * 3600_000)
+            .map((item) => item.url);
+        return [...new Set([...stored, ...links])].slice(-3);
     }
     async todayWorkLogContext(original) {
         const now = Date.now();

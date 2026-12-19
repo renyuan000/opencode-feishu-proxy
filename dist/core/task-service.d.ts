@@ -84,6 +84,7 @@ export declare class TaskService {
     private readonly options;
     constructor(options: TaskServiceOptions);
     private isAnalysisCanceled;
+    private buildSupplementFollowupPrompt;
     analyzeTask(task: TaskRecord): Promise<void>;
     appendSupplement(task: TaskRecord, message: IncomingMessage): Promise<TaskRecord["state"]>;
     private mergeRelatedMessages;

@@ -38,6 +38,7 @@ export declare class GroupWorkspaceManager {
     private readonly logger;
     private readonly dirs;
     constructor(root: string, logger?: Logger);
+    restore(chatId: string, stateGroupDir: string): string;
     ensure(input: GroupWorkspaceInput): Promise<string | undefined>;
     dirFor(chatId: string): string | undefined;
     private writeAlias;
