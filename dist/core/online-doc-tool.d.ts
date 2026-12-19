@@ -1,6 +1,6 @@
 import type { PlatformAdapter } from "./ports.js";
 import type { OnlineDocumentInfo } from "./online-doc.js";
-export type OnlineDocToolAction = "inspect" | "read" | "write" | "append" | "formula";
+export type OnlineDocToolAction = "inspect" | "structure" | "read" | "write" | "append" | "append_row" | "formula";
 export interface OnlineDocToolCall {
     tool: "feishu_sheet";
     action: OnlineDocToolAction;
@@ -8,6 +8,7 @@ export interface OnlineDocToolCall {
     sheet?: string;
     range?: string;
     values?: unknown[][];
+    records?: Array<Record<string, unknown>>;
     formula?: string;
 }
 export interface OnlineDocToolResult {
@@ -21,6 +22,10 @@ export interface OnlineDocToolResult {
     updatedCells?: number;
     sheets?: NonNullable<OnlineDocumentInfo["sheets"]>;
     values?: unknown[][];
+    headers?: string[];
+    headerRow?: number;
+    samples?: unknown[][];
+    lastDataRow?: number;
     error?: string;
 }
 export declare const ONLINE_DOC_TOOL_INSTRUCTIONS: string;

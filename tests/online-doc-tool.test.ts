@@ -97,3 +97,158 @@ test("extracts only Feishu doc urls", () => {
     [URL, "https://x.feishu.cn/wiki/W1"],
   );
 });
+
+test("structure auto-selects log sheet and returns headers, samples and last data row", async () => {
+  const reads: Array<{ sheet?: string; range?: string }> = [];
+  const platform = {
+    async inspectOnlineDocument(url: string) {
+      return {
+        url,
+        kind: "sheets" as const,
+        token: "T",
+        title: "工作日志",
+        sheets: [
+          { id: "s1", title: "说明", rowCount: 10, columnCount: 2 },
+          { id: "s2", title: "工作日志", rowCount: 120, columnCount: 4 },
+        ],
+      };
+    },
+    async readOnlineSheet(_url: string, sheet: string | undefined, range: string | undefined) {
+      reads.push({ sheet, range });
+      if (range?.startsWith("A1:")) {
+        return {
+          url: _url,
+          sheetId: "s2",
+          sheetTitle: "工作日志",
+          range: "s2!A1:D10",
+          values: [
+            ["日期", "工作内容", "工时", "备注"],
+            ["2026/12/18", "完成 A", "8", ""],
+          ],
+        };
+      }
+      return {
+        url: _url,
+        sheetId: "s2",
+        sheetTitle: "工作日志",
+        range: "s2!A91:D120",
+        values: [
+          ["2026/12/17", "完成 B", "8", ""],
+          ["2026/12/18", "完成 A", "8", ""],
+          [],
+        ],
+      };
+    },
+  } as unknown as PlatformAdapter;
+  const result = await executeOnlineDocToolCall(
+    platform,
+    { tool: "feishu_sheet", action: "structure", url: URL },
+    { allowedUrls: [URL], allowWrite: false },
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.sheetId, "s2");
+  assert.equal(result.sheetTitle, "工作日志");
+  assert.equal(result.headerRow, 1);
+  assert.deepEqual(result.headers, ["日期", "工作内容", "工时", "备注"]);
+  assert.equal(result.lastDataRow, 92);
+  assert.deepEqual(result.samples?.at(-1), ["2026/12/18", "完成 A", "8", ""]);
+  assert.ok(reads.every((item) => item.sheet === "s2"));
+});
+
+test("append_row maps records by header names and appends in header order", async () => {
+  const appends: Array<{ sheet?: string; values?: unknown[][] }> = [];
+  const platform = {
+    async inspectOnlineDocument(url: string) {
+      return {
+        url,
+        kind: "sheets" as const,
+        token: "T",
+        title: "工作日志",
+        sheets: [{ id: "s2", title: "工作日志", rowCount: 50, columnCount: 4 }],
+      };
+    },
+    async readOnlineSheet(_url: string, _sheet: string | undefined, range: string | undefined) {
+      return {
+        url: _url,
+        sheetId: "s2",
+        sheetTitle: "工作日志",
+        range,
+        values:
+          range?.startsWith("A1:")
+            ? [["日期", "工作内容", "工时", "备注"], ["2026/12/18", "完成 A", "8", ""]]
+            : [["2026/12/18", "完成 A", "8", ""]],
+      };
+    },
+    async appendOnlineSheetRows(_url: string, sheet: string | undefined, values: unknown[][]) {
+      appends.push({ sheet, values });
+      return { url: _url, sheetId: "s2", updatedRange: "s2!A51:D51" };
+    },
+  } as unknown as PlatformAdapter;
+  const result = await executeOnlineDocToolCall(
+    platform,
+    {
+      tool: "feishu_sheet",
+      action: "append_row",
+      url: URL,
+      records: [{ 工作内容: "完成 C", 日期: "2026/12/19", 工时: 6 }],
+    },
+    { allowedUrls: [URL], allowWrite: true },
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.action, "append_row");
+  assert.equal(result.updatedRange, "s2!A51:D51");
+  assert.deepEqual(appends, [
+    { sheet: "s2", values: [["2026/12/19", "完成 C", "6", ""]] },
+  ]);
+});
+
+test("append_row rejects unknown record columns and requires write permission", async () => {
+  const platform = {
+    async inspectOnlineDocument(url: string) {
+      return {
+        url,
+        kind: "sheets" as const,
+        token: "T",
+        title: "工作日志",
+        sheets: [{ id: "s2", title: "工作日志", rowCount: 50, columnCount: 4 }],
+      };
+    },
+    async readOnlineSheet(_url: string, _sheet: string | undefined, range: string | undefined) {
+      return {
+        url: _url,
+        sheetId: "s2",
+        sheetTitle: "工作日志",
+        range,
+        values: [["日期", "工作内容"]],
+      };
+    },
+    async appendOnlineSheetRows() {
+      assert.fail("should not append");
+    },
+  } as unknown as PlatformAdapter;
+  const denied = await executeOnlineDocToolCall(
+    platform,
+    {
+      tool: "feishu_sheet",
+      action: "append_row",
+      url: URL,
+      records: [{ 日期: "2026/12/19" }],
+    },
+    { allowedUrls: [URL], allowWrite: false },
+  );
+  assert.equal(denied.ok, false);
+  assert.match(denied.error ?? "", /未在消息中明确要求/);
+  const unknown = await executeOnlineDocToolCall(
+    platform,
+    {
+      tool: "feishu_sheet",
+      action: "append_row",
+      url: URL,
+      records: [{ 日期: "2026/12/19", 不存在列: "x" }],
+    },
+    { allowedUrls: [URL], allowWrite: true },
+  );
+  assert.equal(unknown.ok, false);
+  assert.match(unknown.error ?? "", /表头不存在/);
+  assert.match(unknown.error ?? "", /日期、工作内容/);
+});

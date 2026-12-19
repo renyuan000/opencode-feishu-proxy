@@ -90,7 +90,9 @@ class Adapter implements PlatformAdapter {
       sheetId: "s_log",
       sheetTitle: "日志",
       range: `s_log!${range}`,
-      values: [["日期", "事项"], ["12/19", "测试"]],
+      values: range?.startsWith("A1:")
+        ? [["日期", "事项"], ["12/19", "测试"]]
+        : [["12/19", "测试"]],
     };
   }
   async writeOnlineSheet(
@@ -214,6 +216,39 @@ test("owner DM non-write message rejects tool write call", async () => {
     assert.equal(adapter.writes.length, 0);
     assert.match(JSON.stringify(adapter.replies.at(-1)), /没有修改文档/);
     assert.match(bridge.prompts[1] ?? "", /未在消息中明确要求修改/);
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("owner vague log request can inspect structure then append_row", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-online-doc-vague-"));
+  try {
+    const adapter = new Adapter();
+    const bridge = new Bridge();
+    bridge.responses = [
+      JSON.stringify({ tool: "feishu_sheet", action: "structure", url: SHEET_URL }),
+      JSON.stringify({
+        tool: "feishu_sheet",
+        action: "append_row",
+        url: SHEET_URL,
+        records: [{ 日期: "2026/12/19", 事项: "完成在线表格工具" }],
+      }),
+      "已在工作日志表末尾追加今天的工作记录。",
+    ];
+    const runtime = new ProxyRuntime({ platform: adapter, bridge, loaded: config(dir) });
+    await runtime.start();
+    await runtime.ingest(dm(`添加今天的工作日志 ${SHEET_URL}`));
+    await sleep(250);
+    assert.equal(adapter.reads.length, 3);
+    assert.equal(adapter.appends.length, 1);
+    assert.deepEqual(adapter.appends[0]?.values, [["2026/12/19", "完成在线表格工具"]]);
+    assert.match(JSON.stringify(adapter.replies.at(-1)), /已在工作日志表末尾追加/);
+    assert.equal(bridge.prompts.length, 3);
+    const secondPrompt = bridge.prompts[1] ?? "";
+    assert.match(secondPrompt, /"headers":\["日期","事项"\]/);
+    assert.match(secondPrompt, /"samples":\[\["12\/19","测试"\]\]/);
     await runtime.stop();
   } finally {
     await rm(dir, { recursive: true, force: true });

@@ -2,13 +2,15 @@ import { parseJsonLoose } from "./relevance.js";
 import { truncate } from "./util.js";
 export const ONLINE_DOC_TOOL_INSTRUCTIONS = [
     "你可以操作 owner 私聊里提供的飞书在线表格。需要调用工具时，只输出一个 JSON 对象（不要 Markdown 代码块，不要其他文字），格式如下：",
-    '{"tool":"feishu_sheet","action":"inspect|read|write|append|formula","url":"https://...","sheet":"工作表名称或序号","range":"A1:F50","values":[["列1","列2"]],"formula":"=SUM(B2:B10)"}',
+    '{"tool":"feishu_sheet","action":"inspect|structure|read|write|append|append_row|formula","url":"https://...","sheet":"工作表名称或序号","range":"A1:F50","values":[["列1","列2"]],"records":[{"列名":"值"}],"formula":"=SUM(B2:B10)"}',
     "规则：",
-    "- 表格链接只提供工作表列表和行列数，不包含单元格内容；需要数据时必须先 read 指定范围，范围尽量小，不要拉整张表。",
+    "- 表格链接只提供工作表列表和行列数，不包含单元格内容；需要数据时先 read 指定范围，范围尽量小，不要拉整张表。",
     "- sheet 可填工作表名称或从 1 开始的序号；省略时默认第一个工作表。",
     "- range 使用 A1 表示法，如 A1、A1:F50；读取范围过大时会报错，请拆小。",
-    "- write 用 values 覆盖 range 对应区域；append 用 values 在表末尾追加行；formula 在单个单元格写入公式（formula 以 = 开头）。",
-    "- 只有在 owner 当前消息里明确要求修改、更新、写入、追加、填表或写公式时才允许调用 write/append/formula；只问问题或统计时用 read。",
+    "- owner 说“添加今天的工作日志”“记一条记录”这类模糊要求时：先调用 structure 查看表头、最近几行样例和日期格式；再用 append_row 按表头列名提交 records（如 [{\"日期\":\"2026/12/19\",\"工作内容\":\"...\"}]），工具会自动按表头顺序生成并追加到表末尾。不需要 owner 指定 range。",
+    "- 如果 owner 没提供具体内容，优先从今天与 owner 的私聊/任务记录中提取今天做过的事项；仍无法确定时先向 owner 确认内容，不要编造。日期和其他列要模仿 samples 中已有的格式。",
+    "- write 用 values 覆盖 range 对应区域；append 用 values 追加原始二维数组；append_row 用 records 按表头追加；formula 在单个单元格写入公式（formula 以 = 开头）。",
+    "- 只有在 owner 当前消息里明确要求修改、更新、写入、追加、添加、填表或写公式时才允许调用 write/append/append_row/formula；只问问题或统计时只能用 structure/read。",
     "- 统计可以先 read 指定范围后在回答里计算，或按 owner 要求用 formula 写入公式。",
     "- 每次工具调用后系统会把执行结果作为下一条消息返回给你；请基于结果继续处理或直接回答。",
     "- 只能操作当前 owner 消息或最近私聊消息里出现的飞书文档链接。",
@@ -91,7 +93,7 @@ export function parseOnlineDocToolCall(raw) {
     if (record.tool !== "feishu_sheet")
         return undefined;
     const action = record.action;
-    if (!["inspect", "read", "write", "append", "formula"].includes(String(action))) {
+    if (!["inspect", "structure", "read", "write", "append", "append_row", "formula"].includes(String(action))) {
         return undefined;
     }
     const url = typeof record.url === "string" ? record.url.trim() : "";
@@ -108,17 +110,162 @@ export function parseOnlineDocToolCall(raw) {
         call.range = record.range.trim();
     if (isStringArray2D(record.values))
         call.values = record.values;
+    if (Array.isArray(record.records)) {
+        const records = record.records.filter((item) => Boolean(item) && typeof item === "object" && !Array.isArray(item));
+        if (records.length > 0)
+            call.records = records;
+    }
     if (typeof record.formula === "string" && record.formula.trim()) {
         call.formula = record.formula.trim();
     }
     return call;
+}
+function columnLetter(index) {
+    let value = Math.max(1, index);
+    let result = "";
+    while (value > 0) {
+        const remainder = (value - 1) % 26;
+        result = String.fromCharCode(65 + remainder) + result;
+        value = Math.floor((value - 1) / 26);
+    }
+    return result || "A";
+}
+function chooseSheet(sheets, ref) {
+    const value = (ref ?? "").trim();
+    if (value) {
+        if (/^\d+$/.test(value))
+            return sheets[Number(value) - 1];
+        return (sheets.find((sheet) => sheet.id === value || sheet.title === value) ??
+            sheets.find((sheet) => sheet.title.toLowerCase() === value.toLowerCase()));
+    }
+    const preferred = sheets.find((sheet) => /(日志|工作|记录|日报|周报|log)/i.test(sheet.title));
+    return preferred ?? sheets[0];
+}
+function isRowNonEmpty(row) {
+    return (Array.isArray(row) &&
+        row.some((cell) => cell !== null && cell !== undefined && String(cell).trim() !== ""));
+}
+function cellText(cell) {
+    if (cell === null || cell === undefined)
+        return "";
+    if (typeof cell === "object")
+        return JSON.stringify(cell);
+    return String(cell);
+}
+async function readSheetStructure(platform, url, sheetRef, withSamples = true) {
+    if (!platform.inspectOnlineDocument || !platform.readOnlineSheet) {
+        return { ok: false, action: "structure", url, error: "当前平台不支持读取在线表格结构" };
+    }
+    const info = await platform.inspectOnlineDocument(url);
+    if (!info || info.kind !== "sheets" || !info.sheets || info.sheets.length === 0) {
+        return { ok: false, action: "structure", url, error: "无法读取在线表格元数据，请检查权限或协作者授权" };
+    }
+    const sheet = chooseSheet(info.sheets, sheetRef);
+    if (!sheet) {
+        return { ok: false, action: "structure", url, error: "找不到指定的工作表" };
+    }
+    const columns = Math.max(1, Math.min(52, sheet.columnCount ?? 26));
+    const lastColumn = columnLetter(columns);
+    const rowCount = Math.max(1, sheet.rowCount ?? 20);
+    const topRows = Math.min(10, rowCount);
+    const top = await platform.readOnlineSheet(url, sheet.id, `A1:${lastColumn}${topRows}`);
+    if (!top) {
+        return { ok: false, action: "structure", url, error: "读取表头失败，请检查权限或工作表" };
+    }
+    let headerRowIndex = -1;
+    let bestCount = 0;
+    for (let index = 0; index < top.values.length; index += 1) {
+        const row = top.values[index];
+        if (!Array.isArray(row))
+            continue;
+        const count = row.filter((cell) => cellText(cell).trim() !== "").length;
+        if (count > bestCount) {
+            bestCount = count;
+            headerRowIndex = index;
+        }
+    }
+    if (headerRowIndex < 0 || bestCount === 0) {
+        return {
+            ok: true,
+            action: "structure",
+            url,
+            sheetId: sheet.id,
+            sheetTitle: sheet.title,
+            headers: [],
+            samples: [],
+            sheets: info.sheets,
+        };
+    }
+    const headerValues = (top.values[headerRowIndex] ?? []);
+    const headers = headerValues.map((cell) => cellText(cell).trim());
+    while (headers.length > 0 && headers[headers.length - 1] === "")
+        headers.pop();
+    const sampleRows = [];
+    let lastDataRow = headerRowIndex + 1;
+    if (withSamples && rowCount > topRows) {
+        const bottomCount = Math.min(30, rowCount);
+        const startRow = Math.max(topRows + 1, rowCount - bottomCount + 1);
+        const bottom = await platform.readOnlineSheet(url, sheet.id, `A${startRow}:${lastColumn}${rowCount}`);
+        if (bottom) {
+            for (let index = bottom.values.length - 1; index >= 0; index -= 1) {
+                const row = bottom.values[index];
+                if (!isRowNonEmpty(row))
+                    continue;
+                lastDataRow = startRow + index;
+                break;
+            }
+            const nonEmpty = bottom.values
+                .map((row, index) => ({ row, rowNumber: startRow + index }))
+                .filter((item) => isRowNonEmpty(item.row));
+            for (const item of nonEmpty.slice(-6)) {
+                sampleRows.push(item.row.slice(0, headers.length || columns));
+            }
+        }
+    }
+    if (sampleRows.length === 0) {
+        for (let index = headerRowIndex + 1; index < top.values.length; index += 1) {
+            const row = top.values[index];
+            if (!isRowNonEmpty(row))
+                continue;
+            sampleRows.push(row.slice(0, headers.length || columns));
+            lastDataRow = Math.max(lastDataRow, index + 1);
+        }
+    }
+    return {
+        ok: true,
+        action: "structure",
+        url,
+        sheetId: sheet.id,
+        sheetTitle: sheet.title,
+        headerRow: headerRowIndex + 1,
+        headers,
+        samples: sampleRows.slice(-6),
+        lastDataRow,
+        sheets: info.sheets,
+    };
+}
+function matchHeaderIndex(headers, key) {
+    const needle = key.trim().toLowerCase();
+    if (!needle)
+        return -1;
+    const exact = headers.findIndex((header) => header.trim().toLowerCase() === needle);
+    if (exact >= 0)
+        return exact;
+    const contains = headers.findIndex((header) => {
+        const value = header.trim().toLowerCase();
+        return value && (value.includes(needle) || needle.includes(value));
+    });
+    return contains;
 }
 export async function executeOnlineDocToolCall(platform, call, input) {
     const url = call.url;
     if (!input.allowedUrls.includes(url)) {
         return { ok: false, action: call.action, url, error: "只能操作当前消息里的飞书文档链接" };
     }
-    const writeAction = call.action === "write" || call.action === "append" || call.action === "formula";
+    const writeAction = call.action === "write" ||
+        call.action === "append" ||
+        call.action === "append_row" ||
+        call.action === "formula";
     if (writeAction && !input.allowWrite) {
         return {
             ok: false,
@@ -141,6 +288,63 @@ export async function executeOnlineDocToolCall(platform, call, input) {
                 url,
                 ...(info.title ? { sheetTitle: info.title } : {}),
                 ...(info.sheets ? { sheets: info.sheets } : {}),
+            };
+        }
+        if (call.action === "structure") {
+            return await readSheetStructure(platform, url, call.sheet);
+        }
+        if (call.action === "append_row") {
+            if (!platform.appendOnlineSheetRows) {
+                return { ok: false, action: "append_row", url, error: "当前平台不支持追加在线表格行" };
+            }
+            if (!call.records || call.records.length === 0) {
+                return { ok: false, action: "append_row", url, error: "append_row 需要 records 数组，例如 [{\"日期\":\"2026/12/19\",\"工作内容\":\"...\"}]" };
+            }
+            const structure = await readSheetStructure(platform, url, call.sheet, false);
+            if (!structure.ok)
+                return structure;
+            const headers = structure.headers ?? [];
+            if (headers.length === 0) {
+                return { ok: false, action: "append_row", url, error: "未识别到表头，请先查看 structure 或改用 append 指定 values" };
+            }
+            const rows = [];
+            for (const record of call.records) {
+                const row = new Array(headers.length).fill("");
+                const unknown = [];
+                for (const [key, value] of Object.entries(record)) {
+                    const index = matchHeaderIndex(headers, key);
+                    if (index < 0) {
+                        unknown.push(key);
+                        continue;
+                    }
+                    row[index] = cellText(value);
+                }
+                if (unknown.length > 0) {
+                    return {
+                        ok: false,
+                        action: "append_row",
+                        url,
+                        error: `records 中有表头不存在的列：${unknown.join("、")}；可用表头：${headers.join("、")}`,
+                        headers,
+                    };
+                }
+                rows.push(row);
+            }
+            const cellCount = rows.reduce((sum, row) => sum + row.length, 0);
+            if (cellCount > 2_000) {
+                return { ok: false, action: "append_row", url, error: "追加数据过多（>2000 个单元格），请分批追加" };
+            }
+            const result = await platform.appendOnlineSheetRows(url, structure.sheetId, rows);
+            if (!result)
+                return { ok: false, action: "append_row", url, error: "追加在线表格失败，请检查工作表或应用权限" };
+            return {
+                ok: true,
+                action: "append_row",
+                url,
+                sheetId: result.sheetId,
+                ...(structure.sheetTitle ? { sheetTitle: structure.sheetTitle } : {}),
+                headers,
+                ...(result.updatedRange ? { updatedRange: result.updatedRange } : {}),
             };
         }
         if (call.action === "read") {
