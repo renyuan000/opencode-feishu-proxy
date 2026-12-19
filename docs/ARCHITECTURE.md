@@ -25,108 +25,70 @@
 
 ## 系统总览与分层
 
-### 整体拓扑
+### 一张图看懂
 
 ```text
-飞书云（群/私聊/卡片/附件/在线文档）
-  │  ▲
-  │  │ HTTPS REST：发消息、回复、更新/撤回卡片、拉历史、下载资源、读文档
-  │  └──────────────────────────────────────────────────────────┐
-  │ WebSocket（双向长连接，自动重连）                            │
-  │ 事件：消息/@、卡片回调、撤回、进群                            │
-  ▼                                                             │
-opencode-atme-proxy                                             │
-  ├─ 平台接入层：FeishuAdapter / FeishuEventSource / Hybrid     │
-  ├─ Harness 编排层：ProxyRuntime、MessageIngress、Poller、Scan、 │
-  │   TaskService、ApprovalService、ReplyService、              │
-  │   ExecutionService、SessionManager、ContextService、        │
-  │   RecoveryService、watchdog、预算                            │
-  ├─ 交互与呈现层：PermissionBridge、QuestionBridge、            │
-  │   OpenCodeStreamHub、StreamingCard、Card lifecycle、Notification
-  ├─ 持久化层：每群 state.db / JSON / JSONL / messages / memory │
-  └─ 观测层：audit、logger（轮转）、heartbeat、model-health、    │
-             token-budget / execution-budget                    │
-  │                                                             │
-  │ OpenCodeBridge：HTTP API（prompt/session/permission/        │
-  │ question）+ SSE 事件流（session/message/part/permission/     │
-  │ question 单向推送）                                          │
-  ▼
-opencode serve（127.0.0.1:19876）
-  ├─ session 循环、子 agent、工具执行、权限判定、模型路由        │
-  ▼
-LLM Provider（模型与密钥由 OpenCode 管理）                       │
+飞书云 ──WebSocket 事件──▶  opencode-atme-proxy  ──HTTP + SSE──▶  opencode serve ──▶ LLM
+  ▲                              │
+  └──────── HTTPS REST ──────────┘
+     （发消息/卡片/拉历史/下载文件）
 ```
 
-说明：飞书侧事件是 WebSocket 双向长连接，出站消息与资源走 HTTPS REST；OpenCode 侧 API 调用是 HTTP，事件订阅是 **SSE 单向推送**（客户端作答/发 prompt 仍走 HTTP）。
+- **飞书 → 插件**：用 WebSocket 长连接接收事件（消息、卡片回调、撤回、进群）；出站消息和资源走 HTTPS REST。
+- **插件 → OpenCode**：用 HTTP 创建 session、发 prompt、回复权限/问题；用 SSE 接收 OpenCode 的实时事件。
+- **OpenCode → LLM**：模型、密钥、工具执行、权限判定都在 `opencode serve` 内。
 
-### 分层职责
+### 分层
 
-| 层 | 代码位置 | 职责 | 对外边界 |
-|---|---|---|---|
-| 平台接入层 | `src/adapters/feishu/` | 飞书 WS 事件接入、REST 发/收/改/撤消息与卡片、历史消息拉取、附件/资源下载、在线文档读取、卡片渲染 | 只实现 `PlatformAdapter`（`src/core/ports.ts`） |
-| 桥接/能力层 | `src/core/opencode.ts`、`src/core/opencode-llm.ts`、`src/core/relevance.ts` | OpenCode 会话与 prompt 调用、token 用量读取、SSE 事件订阅、可选的外部 OpenAI-compatible 筛选客户端 | `OpenCodeBridge`、`LlmClient` 接口 |
-| Harness 编排层 | `src/core/`（runtime、task-service、approval-service、execution-service、session-manager、context-service、scan-service、poller、dispatcher、recovery-service…） | 消息入库/去重/轮询/恢复、筛选与任务状态机、审批门禁、上下文组装、会话编排、执行/评审/交付、交互桥接、watchdog、预算 | 平台无关，不直接依赖飞书或 OpenCode SDK 细节 |
-| 交互与状态呈现层 | `src/core/card-lifecycle.ts`、`notification-service.ts`、`approval-service.ts`、`auto-reply-notifier.ts`、`permission-bridge.ts`、`question-bridge.ts`、`stream-hub.ts`、`streaming-card.ts`、`src/adapters/feishu/cards.ts` | 卡片原地更新/节流/重试/删除、审批与回复管理、自动回复通知、权限/问题卡片、私聊流式回复卡 | 通过 `PlatformAdapter.render*` / `send` / `updateMessage` |
-| 持久化层 | `src/core/*-store.ts`、`task-state-db.ts`、`group-state.ts`、`message-archive.ts`、`document-store.ts` | 每群隔离的 `state.db` / JSON / JSONL / SQLite 消息库；全局 owner/预算/模型健康/通知状态 | `stateDir`、`groups/<群名__短ID>/` |
-| 观测与治理层 | `src/core/logger.ts`、`audit.ts`、`model-health.ts`、`token-budget.ts`、`src/cli.ts` 的 doctor/status/logs | 日志轮转、审计追加写、心跳、模型健康、token/执行预算、运维命令 | 日志/JSON 文件 + CLI |
+| 层 | 做什么 | 代码位置 |
+|---|---|---|
+| 平台接入 | 飞书事件接入、消息/卡片收发、历史拉取、资源下载、在线文档读取 | `src/adapters/feishu/` |
+| 桥接 | OpenCode 会话/事件客户端；可选外部筛选模型客户端 | `src/core/opencode.ts`、`opencode-llm.ts`、`relevance.ts` |
+| Harness 编排 | 消息入库、筛选、任务状态机、审批、执行/评审/交付、上下文、会话、恢复、watchdog、预算 | `src/core/` |
+| 交互与呈现 | 审批/权限/问题/自动回复卡片、卡片原地更新、私聊流式回复卡 | `src/core/card-lifecycle.ts`、`*-bridge.ts`、`stream-*.ts`、`src/adapters/feishu/cards.ts` |
+| 持久化 | 每群隔离的 `state.db`/JSON/JSONL/消息库；全局 owner、预算、模型健康 | `src/core/*-store.ts`、`task-state-db.ts`、`group-state.ts` |
+| 观测 | 日志轮转、审计、心跳、token/执行预算、`doctor/status/logs` | `src/core/logger.ts`、`audit.ts`、`token-budget.ts`、`src/cli.ts` |
 
-### 外部连接与进程边界
+### 连接与协议
 
-| 连接 | 方向 | 协议 | 用途 | 实现 |
-|---|---|---|---|---|
-| 飞书事件 | 飞书 → 本进程 | WebSocket（`Lark.WSClient`，双向长连接，自动重连） | 消息、@、卡片回调、撤回、进群等实时事件 | `src/adapters/feishu/events.ts` |
-| 飞书 OpenAPI | 本进程 → 飞书 | HTTPS REST | 发/回复消息、更新/撤回卡片、拉群历史、下载图片/文件、读在线文档、群列表 | `src/adapters/feishu/adapter.ts` |
-| OpenCode API | 本进程 → OpenCode | HTTP（`@opencode-ai/sdk` v2） | 创建/查询/归档/删除 session，prompt，权限回复，question 回复，健康检查 | `src/core/opencode.ts` |
-| OpenCode 事件流 | OpenCode → 本进程 | SSE（服务端单向推送；客户端另用 HTTP POST 回复） | 权限请求、question 请求、session 状态/空闲、流式文本增量、压缩事件 | `permission-bridge.ts`、`question-bridge.ts`、`stream-hub.ts` |
-| 外部筛选模型（可选） | 本进程 → LLM | HTTPS（OpenAI-compatible） | 仅当 `filter.mode="external"` 且 `policy.allowExternalModel=true` 时绕过 OpenCode 直接筛选 | `src/core/relevance.ts` `OpenAiCompatibleClient` |
+| 连接 | 协议 | 用途 |
+|---|---|---|
+| 飞书事件 | WebSocket（双向长连接） | 实时事件：消息、@、卡片回调、撤回、进群 |
+| 飞书 API | HTTPS REST | 发/回复消息、更新/撤回卡片、拉历史、下载资源、读文档 |
+| OpenCode API | HTTP | session 管理、prompt、权限/问题作答、健康检查 |
+| OpenCode 事件 | SSE（单向推送） | 权限请求、question 请求、session 状态、流式文本增量 |
+| 外部筛选模型（可选） | HTTPS | 仅 `filter.mode="external"` 且允许外部模型时直连 |
 
-- **SSE 是单向的**：服务端→客户端事件推送；prompt 提交、权限/问题作答仍走独立 HTTP 请求。
-- **WebSocket 是双向的**：仅用于飞书侧事件接入；不承担 OpenCode 通信。
-- **运行形态**：独立守护进程（`atme-proxy start`，systemd 推荐）或 OpenCode 插件（`src/index.ts` 的 `server()`，随 `opencode serve` 启停，使用注入的 `client`）。两者共用 `instance.lock`，同一 `stateDir` 同时只允许一个实例。
-- 插件模式仍通过 OpenCode 的 client 调 session/事件接口，不把 session/工具/provider 逻辑搬进插件；独立进程模式与 OpenCode 生命周期解耦。
+**Webhook 是什么**：平台把事件通过 HTTP POST 推到你提供的公网回调地址。飞书支持“WebSocket 长连接”或“Webhook 回调”两种接入方式。**本项目只用 WebSocket，没有 webhook**，因此不需要公网地址或回调服务。
+
+**SSE 怎么用**：`client.event.subscribe()` 建立 HTTP 流，服务端持续推送事件（如 `message.part.delta`、`permission.asked`、`question.asked`）；`for await (event of stream)` 消费。SSE 是单向下行，作答仍走独立 HTTP 请求（`permission.reply`、`question.reply`、`session.prompt`）。当前有 3 个订阅者（权限、问题、文本流），断线 3 秒重连，事件字段兼容 `data`/`properties`，并且只处理已知 session 的事件。
 
 ### 关键数据流
 
-1. **群消息接入与筛选**
-   `FeishuEventSource(WS)` → `HybridFeishuAdapter` → `ProxyRuntime.onMessage` → `MessageIngress`（去重/入库/上下文）→ `@` 消息走 `MeMentionFlow`/`BotMentionFlow`；普通消息由 `PollingService` 拉取后交 `ScanService` 批量筛选（`RelevanceService`，经 OpenCode 或外部模型）→ 产出候选/关注/通知卡。
-2. **任务生命周期**
-   任务识别 → `analyzing` → `TaskAnalysis` → `awaiting_approval`（审批卡，所有者/审批人点击）→ `approved` → `ExecutionService`（worktree + 执行 child session + 测试）→ `verifying`（只读评审）→ `awaiting_merge`（交付待确认：推送分支/创建 PR/合并/打 tag/暂不处理）→ `done`。执行中断不自动重放。
-3. **交互请求**
-   SSE 收到 `permission.asked` / `question.asked` → 仅处理 session store 中已知会话 → `PermissionBridge`/`QuestionBridge` 渲染 owner 卡片（或私聊文本回复）→ 通过 OpenCode HTTP API 作答；15 分钟未处理自动拒绝并通知。
-4. **私聊回复与流式卡片**
-   owner 私聊 → `ReplyContextService.runReplyWorker`（持久 worker 或浅答临时会话）→ `OpenCodeStreamHub` 订阅 SSE 文本增量 → `StreamingCard` 在 `cards.streamIntervalMs`（默认 5 秒）后创建/原地更新回复卡 → 完成后同卡更新最终回答；失败撤回并降级文本。群聊不做逐 token 流式。
-5. **卡片回调**
-   飞书卡片 action → `events.ts` `runCardActionWithFastAck`（1.5 秒内先回「处理中」）→ 后台 `ProxyRuntime.onAction` 执行审批/取消/交付等 → 原地更新或撤回卡片。
-6. **恢复与巡检**
-   启动 `recovery` 补拉窗口 + `sessionManager.reconcileSessions`；每分钟 sweep 处理审批过期、任务归档/重试、session 清理、worktree TTL、消息保留、摘要重试；每 60 秒 OpenCode watchdog 检查健康/pending 交互/孤立 busy session。
+1. **群消息**：飞书 WS → `ProxyRuntime.onMessage` → 去重/入库；@ 消息直接触发回复/任务；普通消息由轮询拉取后批量筛选。
+2. **任务**：识别 → 分析 → 审批卡 → 执行（worktree + 测试）→ 只读评审 → 交付确认（推送/PR/合并/tag/暂不处理）→ 完成。
+3. **交互**：SSE 收到权限/问题 → 推 owner 卡片 → 用户点击或私聊回复 → HTTP 作答给 OpenCode。
+4. **私聊回复**：OpenCode 生成时，SSE 文本增量 → 超过 5 秒（可配）创建回复卡并原地更新 → 完成同卡收尾；短回复直接用文本。
+5. **卡片回调**：飞书 action → 1.5 秒内先返回「处理中」→ 后台处理 → 原地更新/撤回卡片。
+6. **恢复巡检**：启动补拉 + session 对账；每分钟清理过期审批/任务/session/worktree；每 60 秒检查 OpenCode 健康与卡住会话。
 
-### 源码分层映射
+### 源码与扩展点
 
 ```text
 src/
-  adapters/feishu/      平台接入层：adapter（REST）、events（WS）、cards、hybrid、mappers
-  core/                 平台无关 Harness 层（见上表）
-  index.ts              OpenCode 插件入口（server()）
-  cli.ts                独立守护进程与运维 CLI（start/status/doctor/logs/agents/setup）
-  scripts/              probe-history、demo、e2e-smoke 等脚本
-tests/                  单元/集成测试（node:test + tsx）
-docs/                   当前行为、设计、历史、审计四类文档（入口 docs/INDEX.md）
-.opencode/agents/       内置 agent 定义（atme-analyst/executor/reviewer/filter）
+  adapters/feishu/   平台接入
+  core/              Harness、桥接、交互、持久化、观测
+  index.ts           OpenCode 插件入口
+  cli.ts             守护进程与运维 CLI
+  scripts/           probe-history、demo、e2e-smoke
+.opencode/agents/    内置 agent 定义
 ```
 
-### 扩展点
+- 换平台：实现 `PlatformAdapter`（`src/core/ports.ts`）。
+- 换 OpenCode 连接：实现 `OpenCodeBridge`（`src/core/opencode.ts`），现有 HTTP 和注入两种。
+- 换筛选/摘要模型：实现 `LlmClient`（`src/core/relevance.ts`）。
 
-- `PlatformAdapter`（`src/core/ports.ts`）：新增平台只实现消息收发、历史拉取、卡片渲染与 actor 校验。
-- `OpenCodeBridge`（`src/core/opencode.ts`）：HTTP 与注入两种实现，测试可替换为轻量 fake。
-- `LlmClient`（`src/core/relevance.ts`）：筛选/摘要/意图等模型调用抽象，支持 OpenCode 与外部 OpenAI-compatible。
-
-### 需求与模块边界
-
-本文件只描述**当前实现**的结构。目标设计、取舍与未实现边界分别见：
-`docs/REQUIREMENTS.md`、`docs/SESSION-ARCHITECTURE-REVIEW.md`、
-`docs/CONTEXT-ASSEMBLY-DESIGN.md`、`docs/MEMORY-DESIGN.md`、
-`docs/MESSAGE-STORAGE-DESIGN.md`、`docs/FILE-INGESTION-DESIGN.md`、
-`docs/OPTIMIZATION-DESIGN.md`。
+目标设计与未实现边界见 `docs/INDEX.md` 中各 Design/Audit 文档；本文件只写当前实现。
 
 ### 项目定位与上下文
 
