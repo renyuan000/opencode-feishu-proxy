@@ -192,6 +192,119 @@ test("analysis with a supplement queued during the run schedules a rerun", async
   assert.equal(saved.get(task.id)?.state, "analyzing");
 });
 
+test("analysis follows up in the same session for supplements received during analysis", async () => {
+  const saved = new Map<string, TaskRecord>();
+  let started = 0;
+  let approvedGoal = "";
+  const prompts: Array<{ sessionId: string; text: string }> = [];
+  const service = new TaskService({
+    config: {
+      policy: { autoAnalyzeTasks: false },
+      filter: { profile: { keywords: [] } },
+      memory: { enabled: false, extract: false },
+      concurrency: { analysisTimeoutMs: 5000 },
+      opencode: { sessionTitlePrefix: "atme" },
+      platforms: { feishu: { groups: [] } },
+      repos: [],
+    } as unknown as AppConfig,
+    stateDir: "/tmp",
+    tasks: {
+      findByDedupKey: () => undefined,
+      get: async (taskId: string) => saved.get(taskId),
+      list: async () => [...saved.values()],
+      save: async (task: TaskRecord) => {
+        saved.set(task.id, task);
+      },
+    } as any,
+    audit: { append: async () => undefined } as any,
+    contextService: {} as any,
+    sessionManager: {} as any,
+    logger: { warn() {}, info() {}, error() {}, child() { return this; } } as any,
+    readOnlyPermission: [],
+    resolveProject: async () => ({ worktree: "/tmp", resolved: true }),
+    projectId: () => undefined,
+    memory: { upsert: () => {}, flush: async () => {} } as any,
+    startAnalysis: () => {
+      started += 1;
+    },
+    sendToApprover: async () => true,
+    sendApproval: async (_task: TaskRecord, analysis: { goal: string }) => {
+      approvedGoal = analysis.goal;
+    },
+  } as any);
+  const task: TaskRecord = {
+    ...candidateTaskForRerun(),
+    id: "task_followup",
+    state: "analyzing",
+  };
+  saved.set(task.id, task);
+  (service as any).buildAnalysis = async (
+    current: TaskRecord,
+    _signal?: AbortSignal,
+    onSession?: (sessionId: string) => void,
+  ) => {
+    await onSession?.("ses_analysis");
+    const latest = saved.get(current.id)!;
+    latest.supplements = [
+      {
+        messageId: "m-supp",
+        text: "补充：只关注 npb-engine",
+        senderId: "u",
+        senderName: "张三",
+        createdAt: Date.now(),
+      },
+    ];
+    latest.analysisPendingAt = Date.now();
+    await (service as any).options.tasks.save(latest);
+    return {
+      taskId: current.id,
+      version: 1,
+      needsInfo: false,
+      goal: "old goal",
+      scope: ["s"],
+      outOfScope: [],
+      repos: [],
+      files: ["a.ts"],
+      plan: [{ step: "s" }],
+      commands: [],
+      risks: [],
+      openQuestions: [],
+      acceptanceCriteria: ["a"],
+      model: "m",
+      createdAt: Date.now(),
+      planHash: "h",
+    };
+  };
+  (service as any).verifyAnalysis = async () => ({
+    drift: "none",
+    reasons: [],
+    unverifiedIdentifiers: [],
+    checked: [],
+  });
+  (service as any).options.sessionManager = {
+    prompt: async (sessionId: string, input: { text: string }) => {
+      prompts.push({ sessionId, text: input.text });
+      return JSON.stringify({
+        needs_info: false,
+        goal: "updated goal",
+        scope: ["s"],
+        files: ["a.ts"],
+        plan: [{ step: "s2" }],
+        acceptance_criteria: ["a"],
+      });
+    },
+  };
+  await service.analyzeTask(task);
+  assert.equal(started, 0);
+  assert.equal(prompts.length, 1);
+  assert.equal(prompts[0]?.sessionId, "ses_analysis");
+  assert.match(prompts[0]?.text ?? "", /只关注 npb-engine/);
+  assert.equal(approvedGoal, "updated goal");
+  assert.equal(saved.get(task.id)?.state, "awaiting_approval");
+  assert.equal(saved.get(task.id)?.analysisPendingAt, undefined);
+  assert.equal(saved.get(task.id)?.analysisRerunCount, undefined);
+});
+
 function candidateTaskForRerun(): TaskRecord {
   return {
     id: "task_rerun",

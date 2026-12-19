@@ -98,8 +98,27 @@ export class TaskService {
     );
   }
 
+  private buildSupplementFollowupPrompt(
+    supplements: NonNullable<TaskRecord["supplements"]>,
+  ): string {
+    const lines = supplements.map(
+      (item) =>
+        `- ${item.senderName ?? item.senderId}（${formatLocalTime(item.createdAt)}）：${item.text}`,
+    );
+    return [
+      "分析过程中收到以下新的补充信息：",
+      ...lines,
+      "请在当前会话已有分析基础上增量更新结论：不要重复已经完成的排查，不要修改文件，不要执行写操作。",
+      "仍然只输出严格 JSON（不要 Markdown 代码块，不要额外说明），字段与之前一致：needs_info, deliverable, report, goal, scope, out_of_scope, repos, files, plan, commands, risks, open_questions, acceptance_criteria, estimate, assumptions, checked。",
+      "保留仍然成立的结论，并根据补充修正目标、范围、计划、风险、待确认项和验收标准。",
+    ].join("\n");
+  }
+
   async analyzeTask(task: TaskRecord): Promise<void> {
     const startedAt = Date.now();
+    const consumedSupplementIds = new Set(
+      (task.supplements ?? []).map((item) => item.messageId),
+    );
     task.analysisStartedAt = startedAt;
     task.updatedAt = startedAt;
     await this.options.tasks.save(task);
@@ -187,6 +206,64 @@ export class TaskService {
         if (run) await this.options.finishTaskRun?.(run.id, task.chatId, "canceled");
         return;
       }
+      let supplementRounds = 0;
+      while (analysisSessionId) {
+        const latest = (await this.options.tasks.get(task.id)) ?? task;
+        if (latest.supplements) task.supplements = latest.supplements;
+        const pendingSupplements = (latest.supplements ?? []).filter(
+          (item) => !consumedSupplementIds.has(item.messageId),
+        );
+        if (pendingSupplements.length === 0) break;
+        if (await this.isAnalysisCanceled(task.id)) {
+          if (run) await this.options.finishTaskRun?.(run.id, task.chatId, "canceled");
+          return;
+        }
+        if (supplementRounds >= 4) {
+          this.options.logger.warn("analysis supplement follow-up limit reached", {
+            taskId: task.id,
+            pending: pendingSupplements.length,
+          });
+          break;
+        }
+        supplementRounds += 1;
+        await this.options.onAnalysisStage?.(
+          task,
+          "处理补充",
+          `收到 ${pendingSupplements.length} 条补充，正在同一分析会话中更新结论`,
+        );
+        const directory =
+          analysisDirectory ?? (await this.analysisDirectory(task).catch(() => undefined));
+        if (!directory) break;
+        let raw: string;
+        try {
+          raw = await this.options.sessionManager.prompt(
+            analysisSessionId,
+            {
+              directory,
+              title: `${this.options.config.opencode.sessionTitlePrefix}:worker:analysis:${task.chatId}`,
+              text: this.buildSupplementFollowupPrompt(pendingSupplements),
+              signal: controller.signal,
+            },
+            { role: "analysis", chatId: task.chatId, taskId: task.id },
+          );
+        } catch (error) {
+          if (controller.signal.aborted) throw error;
+          this.options.logger.warn(
+            "analysis supplement follow-up failed; falling back to rerun",
+            {
+              taskId: task.id,
+              error: toErrorMessage(error),
+            },
+          );
+          break;
+        }
+        analysis = parseAnalysis(raw, latest, await this.analysisFallbackRepo(task));
+        for (const item of pendingSupplements) consumedSupplementIds.add(item.messageId);
+      }
+      if (await this.isAnalysisCanceled(task.id)) {
+        if (run) await this.options.finishTaskRun?.(run.id, task.chatId, "canceled");
+        return;
+      }
       await this.options.onAnalysisStage?.(task, "核实分析", "正在检查分析结果与证据");
       verification = await this.verifyAnalysis(task, analysis, controller.signal);
     } catch (error) {
@@ -245,8 +322,26 @@ export class TaskService {
         ];
       }
     }
-    const pendingAt = (await this.options.tasks.get(task.id))?.analysisPendingAt;
-    if (pendingAt) task.analysisPendingAt = pendingAt;
+    const latestBeforeSave = await this.options.tasks.get(task.id);
+    if (latestBeforeSave) {
+      const existing = task.supplements ?? [];
+      const seen = new Set(existing.map((item) => item.messageId));
+      const extra = (latestBeforeSave.supplements ?? []).filter(
+        (item) => !seen.has(item.messageId),
+      );
+      if (extra.length > 0) task.supplements = [...existing, ...extra];
+      const pendingSupplement = (task.supplements ?? []).some(
+        (item) => !consumedSupplementIds.has(item.messageId),
+      );
+      const legacyPending =
+        Boolean(latestBeforeSave.analysisPendingAt) &&
+        (task.supplements ?? []).length === 0;
+      if (pendingSupplement || legacyPending) {
+        task.analysisPendingAt = latestBeforeSave.analysisPendingAt ?? Date.now();
+      } else {
+        task.analysisPendingAt = undefined;
+      }
+    }
     await this.options.tasks.save(task);
     const stateDir = this.options.stateDirFor?.(task.chatId) ?? this.options.stateDir;
     await writeJsonAtomic(

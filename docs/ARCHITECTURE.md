@@ -279,7 +279,6 @@ P0（剩余）：
 
 - **真实环境闭环**：本地“审批→执行→测试→diff”固定门禁已进 CI（`npm run e2e:execution`）；真实飞书 + 真实 OpenCode 的完整闭环仍需手动/专用环境回归（只读 `e2e:smoke` 与手动 workflow 已提供）。
 - **旧数据处理**：旧 `needs_info/group_scan` 任务仍需按需清理；原始消息 retention 当前部署 `enabled=false`；旧 pending/审批 JSON 已首次导入 `state.db`。
-- **任务分析续跑增强**：已实现超时收留晚到结果 + 干净 abort；分析中补充触发重跑已复用原进度卡，进一步“只追加 session 消息不重跑”未做。
 
 P1：
 

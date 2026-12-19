@@ -4982,11 +4982,12 @@ export class ProxyRuntime {
       });
       replyText = `已记录为补充并重新分析\n${taskLine}\n${contextLine}\n${sourceLine}\n${targetLine}`;
     } else if (state === "analyzing") {
-      task.analysisPendingAt = Date.now();
-      task.updatedAt = Date.now();
-      await this.tasks.save(task);
+      const latest = (await this.tasks.get(task.id)) ?? task;
+      latest.analysisPendingAt = Date.now();
+      latest.updatedAt = Date.now();
+      await this.tasks.save(latest);
       await this.updateAnalysisProgress(
-        task,
+        latest,
         "收到补充",
         `已收到补充：${truncate(message.text.replace(/\s+/g, " "), 120)}`,
       );
@@ -5985,10 +5986,11 @@ export class ProxyRuntime {
     }
     const state = await this.taskService.appendSupplement(task, message);
     if (state === "analyzing") {
-      task.analysisPendingAt = Date.now();
-      task.updatedAt = Date.now();
-      await this.tasks.save(task);
-      await this.safeReply(message, `补充已记录；本轮分析结束后会自动重跑\n任务：${task.title}\n任务ID：${task.id}`);
+      const latest = (await this.tasks.get(task.id)) ?? task;
+      latest.analysisPendingAt = Date.now();
+      latest.updatedAt = Date.now();
+      await this.tasks.save(latest);
+      await this.safeReply(message, `补充已记录；当前分析会在同一会话中继续处理\n任务：${task.title}\n任务ID：${task.id}`);
       await this.markProcessed(message);
       return true;
     }
