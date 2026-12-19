@@ -1,7 +1,7 @@
 # Open Issues
 
 Updated: 2026-12-19
-Baseline: `bd7e7bd`
+Baseline: `8d32108`
 Status: current (issues / gaps only)
 
 This file tracks known open issues and current gaps. **Historical issues already
@@ -270,7 +270,7 @@ fixed should not remain as current blockers.** Current behavior reference:
 
 ## P2 Operations / E2E
 
-- Real Feishu + OpenCode E2E: manual read-only workflow added (`.github/workflows/e2e-smoke.yml`); full "approval→execution→test→diff" still needs a dedicated regression harness.
+- Real Feishu + OpenCode E2E: manual read-only workflow (`.github/workflows/e2e-smoke.yml`); local "approval→execution→test→diff" gate is in CI (`npm run e2e:execution`).
 - Existing old candidate/`needs_info` tasks are not automatically cleaned; owner actions are still needed.
 - `.opencode/MEMORY.md` and `.opencode/memory/` are local-only and intentionally untracked.
 - API keys are not committed; real config lives outside the repository.
@@ -317,15 +317,15 @@ Conclusions:
 - 生产 `HybridFeishuAdapter` 已转发 `updateMessage`，进度卡/最终卡/旧卡复用可以原地更新；更新失败才降级发新卡。
 
 
-## Current gaps (2026-12-18)
+## Current gaps (2026-12-19)
 
-### P0 / Harness reliability（仍未完成）
+### P0 / Harness reliability（剩余）
 
-- 本地“审批→执行→测试→diff”固定门禁已加入 CI（`npm run e2e:execution`，真实临时 git 仓 + worktree）；真实飞书 + 真实 OpenCode 的完整闭环仍需手动/专用环境回归（只读 `e2e:smoke` 与手动 workflow 已提供）。
-- 旧任务（`needs_info/group_scan`）与旧 OpenCode session 缺少自动清理/迁移；启动时已对账失效 session 映射并清理 child session；`subagents.enabled=false` 时 child session 同样登记并可按 TTL 清理，关闭 `keepSessions` 时执行结束即移除映射；长期空闲 filter session 已自动归档回收；coordinator/group/worker 长期空闲 session 也已按 `archiveAfterDays/deleteAfterDays` 自动归档/清理，复用时刷新活跃时间；原始消息 retention 当前配置 `enabled=false`；旧 pending/审批 JSON 首次读取已导入 `state.db`（JSON 保留镜像）。
+- 真实飞书 + 真实 OpenCode 的完整闭环仍需手动/专用环境回归（本地“审批→执行→测试→diff”门禁已进 CI：`npm run e2e:execution`；真实环境只读 `e2e:smoke` 与手动 workflow 已提供）。
+- 旧任务（`needs_info/group_scan`）仍需按需清理/归档；旧 OpenCode session 已对账/清理（失效映射、child、长期空闲 filter/coordinator/group/worker、一次性 filter session）；原始消息 retention 当前部署 `enabled=false`（部署决策）。
 - 旧筛选失败批次（无 `cardMessageId`）的兼容迁移：基本已 moot（`loadFailedBatches` 超过 1 小时即丢弃，旧批次早已过期）。
 
-### 已完成（2026-12-18 校准）
+### 已完成（2026-12-19 校准）
 
 - 任务分析 late-result / 超时收留与干净 abort（`f05d193`）。
 - push / PR / merge / tag 二次审批与交付动作（`ddf1cbf`）；执行阶段禁止 push/merge/tag。
@@ -337,6 +337,7 @@ Conclusions:
 - Question 桥接（owner-only）与权限 SSE `properties` 兼容修复（`0a0e263`/`72e5935`）。
 - OpenCode watchdog：健康异常/恢复通知、pending 权限/问题周期对账、孤立 busy session 自动 abort/归档/重置（`f6b898d`）。
 - 每日执行预算、session 启动对账、安全 worktree TTL 清理、日志轮转（`0a0e263`）。
+- 2026-12-19：私聊流式回复卡（默认 5s 节流，超长补发文本分片）、推送并创建 PR、OCR 扫描件兜底与 map-reduce 摘要、无目录大文档选块、session 空闲 TTL 与历史 filter session 清理、多仓库交付幂等与 `gh` 预检、快速回调后台失败通知、SSE 回放测试与 `probe:events`、插件 smoke、Mock 飞书集成测试、本地执行 E2E 门禁、分页状态持久化、pending/审批迁入 `state.db`、`replaces_message_id`、`verifying` 中断安全恢复、筛选/摘要 JSON 修复重试。
 
 ### P1 / 通知与卡片生命周期（大部分已做，剩收尾）
 
@@ -356,13 +357,13 @@ Conclusions:
 - 私聊流式回复卡：长期生成超过 `cards.streamIntervalMs`（默认 5 秒，最小 1 秒）时，私聊卡片按间隔原地更新已生成文本，完成同卡显示最终回答；完成/取消后忽略迟到增量；最终更新失败撤回卡片并降级文本回复。超长回答卡片仅显示截断预览，并补发分片文本，卡片不是唯一交付路径。群聊不做逐 token 流式刷屏。
 - 多仓库交付：每个目标仓库的 push/merge/tag/PR 进度持久化到执行记录，部分失败后重试只处理未完成仓库；创建 PR 前检查 `gh auth status`，`gh` 报已存在 PR 时复用其中的链接，并写 push 审批记录。
 
-### P1 / 上下文、文档、运维（仍未完成）
+### P1 / 上下文、文档、运维（剩余）
 
 - 在线文档已支持按问题关键词选章（含无目录大文档）；任务分析中的大文档无目录时也会用模型按分块预览选块；超大文档生成并缓存 map-reduce 摘要；扫描件 PDF 已有本地 OCR 兜底（前 5 页可配置）；逐页视觉兜底**暂缓**（成本高、需多模态模型与人工评测，先观察本地 OCR 覆盖率）。
 - i18n 最小骨架仍未实现（`docs/I18N-BACKLOG.md` 明确记录）；用户可见文案和 prompt 仍以中文为主。
-- 跨聊天来源元数据与 owner-only 隐私门控仍部分实现。
+- 跨聊天来源元数据与 owner-only 隐私门控已实现主要路径，仍待补齐更多来源场景。
 - `budget.maxExecutionsPerDay` 已按自然日强制；token 预算新增 `budget.maxTokensPerDay`，已覆盖 filter/reply/analysis/review/execution/bot_analysis/dm_summary 记账并在超限时拒绝新调用；单轮 `maxTokensPerRun` 仍仅覆盖筛选。
 - 轮询截断已改为跨 tick 保留 nextCursor 连续分页（分页状态持久化到 `cursors.json`，重启后续拉），完成后才推进游标；单发送人消息上限不再丢消息；群摘要关注项全部持久化并显示前 20 条；权限/问题事件只处理已知 session；question 文本回复不再吞掉普通私聊，重复提交与自动拒绝失败已保护；watchdog 恢复卡死会话前跳过待处理交互会话；群自动回复透传取消信号。
 - worktree TTL 清理、日志轮转、Question 桥接、OpenCode watchdog、卡片回调快速响应、群摘要失败重试与关注项持久化、跨聊天引用隐私门控已实现；Mock 飞书集成测试（`tests/feishu-mock-integration.test.ts`）、插件模块结构 smoke（`npm run plugin:smoke`）与真实插件加载脚本（`--live`）已提供；真实 OpenCode SSE 事件回放 fixture 测试与 `probe:events` 脚本已提供；`replaces_message_id` 与 pending/审批迁入 `state.db` 已完成；`verifying` 中断可安全恢复评审/交付。
 - `docs/INDEX.md` 已建，但历史快照（`BACKLOG`/`HANDOFF`/旧审计）仍需定期归档清理。
-- i18n 仍为外部化债务（见 `docs/I18N-BACKLOG.md`）。
+- 旧数据：私聊历史回填、跨群任务/审批全局索引、跨季度引用远程补链仍未实现。

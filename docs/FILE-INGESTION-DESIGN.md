@@ -1,7 +1,7 @@
 # 文件与多模态信息送入 LLM 的设计参考
 
 > Updated: 2026-12-19
-> Baseline: `bd7e7bd`
+> Baseline: `8d32108`
 > Status: design
 > Note: 设计参考；门控已实现，扫描件 PDF 已有本地 OCR 兜底（前 5 页）；逐页视觉兜底暂缓（成本高），页级选择等仍按需。
 

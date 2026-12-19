@@ -1,7 +1,7 @@
 # 可靠性与文件处理优化设计
 
-> Updated: 2026-12-18
-> Baseline: `a3682d5`
+> Updated: 2026-12-19
+> Baseline: `8d32108`
 > Status: design
 > Note: 设计稿，部分已实现；实现状态以代码与 CURRENT 文档为准。
 

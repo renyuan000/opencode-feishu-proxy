@@ -1,10 +1,9 @@
 # 消息存储与消息管理设计
 
 > Updated: 2026-12-19
-> Baseline: `bd7e7bd`
-> Note: `replaces_message_id` 已实现（消息库列 + 修正回复写入）；pending/审批记录已写入每群 `state.db` 并首次导入旧 JSON。
+> Baseline: `8d32108`
 > Status: design
-> Note: 目标方案与当前实现差距见文内；当前运行事实以 FEATURES/ARCHITECTURE 为准。
+> Note: 目标方案与当前实现差距见文内；`replaces_message_id` 已实现（消息库列 + 修正回复写入）；pending/审批记录已写入每群 `state.db` 并首次导入旧 JSON；当前运行事实以 FEATURES/ARCHITECTURE 为准。
 
 
 | 项目 | 内容 |

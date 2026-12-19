@@ -1,7 +1,7 @@
 # 运维与 Session 清理
 
-> Updated: 2026-12-18
-> Baseline: `665f9a3`
+> Updated: 2026-12-19
+> Baseline: `8d32108`
 > Status: current
 
 
@@ -18,7 +18,7 @@ npm run e2e:smoke --silent
 > 依赖真实凭据，不随常规 CI 自动运行；用于发版前的本地固定验收。
 > 需要远程门禁时，在 GitHub 仓库 Secrets 配置 `ATME_CONFIG_JSON`（完整 config.json）、`FEISHU_APP_SECRET`（及可选 `ATME_OPENCODE_PASSWORD`），然后在 Actions 手动触发 `E2E Smoke (read-only)` 工作流（`.github/workflows/e2e-smoke.yml`）。
 > 插件模式 smoke：
-> - 结构检查（CI 使用）：`npm run plugin:smoke`，校验 `dist/index.js` 插件导出（`id=atme-proxy` + `server()`）。
+> - 结构检查（CI 使用）：`npm run plugin:smoke`，校验插件入口导出（`id=atme-proxy` + `server()`）。
 > - 真实加载：`npm run plugin:smoke -- --live --config <config.json>`，以 plugin 方式启动真实配置、等待 `instance.lock` 出现，再 dispose 并确认锁释放；结合 `docs/QUICKSTART` 的私聊 `/状态`、`/模型` 验证。
 >
 > E2E 与 SSE 验证：

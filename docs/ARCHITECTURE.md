@@ -1,7 +1,7 @@
 # 架构与会话
 
 > Updated: 2026-12-19
-> Baseline: `bd7e7bd`
+> Baseline: `8d32108`
 > Status: current
 
 系统分层、进程与连接模型、消息处理流程、会话模型、上下文/记忆、重启恢复、目录结构、安全边界和当前开发状态。
@@ -275,23 +275,22 @@ groups/<群名__短ID>/
 
 未完成 / 下一步：
 
-P0（必须先做）：
+P0（剩余）：
 
-- **真实 E2E 固定门禁**：已有只读 `e2e:smoke`（真实飞书+OpenCode）；"审批→执行→测试→diff"完整闭环尚未在真实环境固定回归。
-- **旧数据清理**：启动时可对账失效 session 映射并清理 child session；长期空闲 filter session 自动归档回收；主/coordinator/worker 长期空闲 session 仍靠手动脚本；旧任务数据迁移未接入；原始消息 retention 当前配置关闭。
-- **任务分析 late-result / 原 session 续跑增强**：已实现超时收留晚到结果 + 干净 abort；分析中补充触发重跑已复用原进度卡，进一步"只追加 session 消息不重跑"未做。
-- **重启恢复**：待审批卡片与进度/状态卡可恢复并原地更新；有待恢复执行记录时恢复评审/交付，正在执行的代码修改不会自动重放。
+- **真实环境闭环**：本地“审批→执行→测试→diff”固定门禁已进 CI（`npm run e2e:execution`）；真实飞书 + 真实 OpenCode 的完整闭环仍需手动/专用环境回归（只读 `e2e:smoke` 与手动 workflow 已提供）。
+- **旧数据处理**：旧 `needs_info/group_scan` 任务仍需按需清理；原始消息 retention 当前部署 `enabled=false`；旧 pending/审批 JSON 已首次导入 `state.db`。
+- **任务分析续跑增强**：已实现超时收留晚到结果 + 干净 abort；分析中补充触发重跑已复用原进度卡，进一步“只追加 session 消息不重跑”未做。
 
 P1：
 
 - 飞书 429 退避与重试抖动；发送限流已做，接收侧退避未做。
-- token 统计：筛选 LLM 从 OpenCode `step-finish` 读取 token 并累计到批次预算；`budget.maxTokensPerDay` 覆盖 filter/reply/analysis/review/execution/dm_summary，超限拒绝新调用并告警一次；`budget.maxExecutionsPerDay` 已按自然日持久化强制。
-- 附件/图片/文件解析：OCR、文本提取和任务间引用已接入；视觉深度解析、超大文件 map-reduce 仍按需。
+- 单轮 `maxTokensPerRun` 仍只覆盖批量筛选；每日 token/执行预算已生效。
+- 扫描件逐页视觉兜底暂缓（本地 OCR 前 5 页已实现，视觉兜底成本高）；在线文档与任务大文档选章/摘要已实现。
 - 群内结果回写（默认关闭，未实现）。
-- 执行器 worktree TTL 清理已接入每分钟 sweep（默认 `policy.worktreeTtlDays=30`，仅清理 clean 且已合并的终态/归档任务 worktree）。
+- 跨聊天来源元数据与 owner-only 隐私门控仍待补齐更多来源场景。
 - 多审批人、审批超时重新发起 UI。
-- 插件模式在真实 OpenCode 中的加载验证。
-- 集成测试（Mock 飞书服务）、完整 E2E 固定门禁；systemd 部署单元与日志轮转已提供（`deploy/systemd`），pm2 未提供。
+- 插件模式真实 OpenCode 加载验证仍需人工执行（`npm run plugin:smoke -- --live` 已提供）；Mock 飞书集成测试与本地 E2E 门禁已提供；systemd 部署单元与日志轮转已提供（`deploy/systemd`），pm2 未提供。
+- 私聊历史回填、跨群任务/审批全局索引、跨季度引用远程补链。
 
 P2：
 
@@ -299,3 +298,4 @@ P2：
 - 跨发送人/thread 语义合并、任务优先级；同发送人 late follow-up 已实现。
 - 跨群/长期知识提炼；分层上下文与滚动摘要已落地。
 - Web 审批降级（无卡片平台）。
+- i18n 最小骨架（`docs/I18N-BACKLOG.md`）。
