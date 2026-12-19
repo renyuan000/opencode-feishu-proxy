@@ -154,7 +154,7 @@ WSL2 可能随时重启，插件启动时会做四件事：
 - `dedup.json`：`platform:message_id -> 成功处理时间`，只记消息级，不存正文。
 - `cursors.json`：每个群的 `lastEndTime`（上一轮成功窗口结束时间）+ 该窗口最后一条消息的 `lastMessageId / lastMessageTime`。
 - 拉取从 `游标 - overlap` 开始；整批消息（含 @消息）全部处理成功后才推进游标，失败则保持原位。
-- `outbound.json`：出站消息幂等键，防止重复发送。
+- `outbound.json`：出站消息幂等键，防止重复发送；表格写入也使用按消息 ID 隔离的预留及完成标记。
 
 不重复的关键：
 

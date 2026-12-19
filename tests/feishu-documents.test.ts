@@ -207,3 +207,19 @@ test("writeSheetRange and appendSheetRows call expected Feishu sheet endpoints",
     },
   });
 });
+
+test("a qualified range cannot select a different sheet than the resolved target", async () => {
+  const reader = new FeishuDocumentReader({
+    logger,
+    client: { async request(input: Record<string, unknown>) {
+      if (input.method === "PUT") writes.push(input.data);
+      return { code: 0, data: { sheets: [{ sheet_id: "a", title: "Team" }, { sheet_id: "b", title: "Personal" }] } };
+    } },
+  });
+  const writes: unknown[] = [];
+  const url = "https://x.feishu.cn/sheets/demo";
+  assert.equal(await reader.writeSheetRange(url, "Personal", "a!B4", [[1]]), undefined);
+  assert.equal(writes.length, 0);
+  assert.equal((await reader.writeSheetRange(url, "Personal", "b!B4", [[1]]))?.range, "b!B4");
+  assert.equal(writes.length, 1);
+});

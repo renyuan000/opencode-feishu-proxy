@@ -54,6 +54,7 @@ class Adapter implements PlatformAdapter {
   writes: Array<{ url: string; sheet?: string; range?: string; values?: unknown[][] }> = [];
   appends: Array<{ url: string; sheet?: string; values?: unknown[][] }> = [];
   rendered = 0;
+  recalled: string[] = [];
   async start(): Promise<void> {}
   async stop(): Promise<void> {}
   capabilities(): CapabilitySet {
@@ -68,6 +69,9 @@ class Adapter implements PlatformAdapter {
   async reply(_t: { chatId: string; messageId: string }, m: OutboundMessage) {
     this.replies.push(m);
     return { messageId: `reply_${this.replies.length}` };
+  }
+  async recallMessage(_chatId: string, messageId: string): Promise<void> {
+    this.recalled.push(messageId);
   }
   renderNotification(view: NotificationView): OutboundMessage {
     this.rendered += 1;
@@ -307,4 +311,180 @@ test("owner non-keyword phrasing still lets AI inspect then append_row without a
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("an append is not replayed if summarization fails with retries enabled", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-sheet-retry-"));
+  const adapter = new Adapter();
+  const bridge = new Bridge();
+  const cfg = config(dir);
+  cfg.config.concurrency.maxRetries = 1;
+  let attempts = 0;
+  bridge.prompt = async () => {
+    attempts++;
+    if (attempts === 2) throw new Error("summary interrupted");
+    if (attempts === 4) return "done";
+    return JSON.stringify({ tool: "feishu_sheet", action: "append", url: SHEET_URL, sheet: "日志", values: [["row"]] });
+  };
+  const runtime = new ProxyRuntime({ platform: adapter, bridge, loaded: cfg });
+  try {
+    await runtime.start();
+    await runtime.ingest(dm(`添加一行 row 到 ${SHEET_URL}`));
+    assert.equal(adapter.appends.length, 1);
+    assert.match(JSON.stringify(adapter.replies), /追加|已写入|A801/);
+  } finally {
+    await runtime.stop();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("cancel ends writes even if the next model reply proposes an append", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-sheet-cancel-"));
+  const adapter = new Adapter();
+  const bridge = new Bridge();
+  bridge.responses = [
+    JSON.stringify({ tool: "feishu_sheet", action: "write", url: SHEET_URL, sheet: "日志", range: "A2", values: [["row"]] }),
+    JSON.stringify({ tool: "feishu_sheet", action: "append", url: SHEET_URL, values: [["row"]] }),
+  ];
+  const runtime = new ProxyRuntime({ platform: adapter, bridge, loaded: config(dir) });
+  try {
+    await runtime.start();
+    const job = runtime.ingest(dm(`修改 ${SHEET_URL} 的 A2`));
+    await waitFor(() => adapter.replies.length > 0);
+    await (runtime as any).onAction({
+      platform: "feishu", actionId: "cancel", taskId: confirmTaskId(adapter.replies[0]),
+      action: "doc_write_cancel", actor: { platform: "feishu", id: "owner" },
+    });
+    await job;
+    assert.equal(adapter.appends.length + adapter.writes.length, 0);
+    assert.match(JSON.stringify(adapter.replies.at(-1)), /已取消/);
+  } finally {
+    await runtime.stop();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a pending sheet confirmation does not block another DM or use its model timeout", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-sheet-wait-"));
+  const adapter = new Adapter();
+  const bridge = new Bridge();
+  bridge.responses = [
+    JSON.stringify({ tool: "feishu_sheet", action: "write", url: SHEET_URL, sheet: "日志", range: "A2", values: [["row"]] }),
+    "another answer", "write complete",
+  ];
+  const cfg = config(dir);
+  cfg.config.concurrency.global = 1;
+  const runtime = new ProxyRuntime({ platform: adapter, bridge, loaded: cfg });
+  try {
+    await runtime.start();
+    const pending = runtime.ingest(dm(`修改 ${SHEET_URL} 的 A2`));
+    await waitFor(() => adapter.replies.length > 0);
+    const followup = runtime.ingest(dm("解释一下昨天的讨论"));
+    await waitFor(() => adapter.replies.length > 1, 500);
+    assert.match(JSON.stringify(adapter.replies[1]), /another answer/);
+    assert.equal(adapter.writes.length, 0);
+    await (runtime as any).onAction({
+      platform: "feishu", actionId: "ok", taskId: confirmTaskId(adapter.replies[0]),
+      action: "doc_write_confirm", actor: { platform: "feishu", id: "owner" },
+    });
+    await Promise.all([pending, followup]);
+    assert.equal(adapter.writes.length, 1);
+    assert.match(JSON.stringify(adapter.replies.at(-1)), /write complete/);
+  } finally {
+    await runtime.stop();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a generated daily report requires confirmation and binds the resolved tab before writing", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-sheet-preview-"));
+  const adapter = new Adapter();
+  const bridge = new Bridge();
+  bridge.responses = [JSON.stringify({ tool: "feishu_sheet", action: "append_row", url: SHEET_URL,
+    records: [{ 日期: "2026/12/19", 事项: "review" }] }), "done"];
+  const runtime = new ProxyRuntime({ platform: adapter, bridge, loaded: config(dir) });
+  try {
+    await runtime.start();
+    const job = runtime.ingest(dm(`添加今天的工作日志 ${SHEET_URL}`));
+    await waitFor(() => adapter.replies.length > 0);
+    assert.equal(adapter.appends.length, 0);
+    assert.match(JSON.stringify(adapter.replies[0]), /s_log/);
+    await (runtime as any).onAction({
+      platform: "feishu", actionId: "confirm", taskId: confirmTaskId(adapter.replies[0]),
+      action: "doc_write_confirm", actor: { platform: "feishu", id: "owner" },
+    });
+    await job;
+    assert.equal(adapter.appends[0]?.sheet, "s_log");
+  } finally {
+    await runtime.stop();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("an unknown append result is not replayed after restart when the reply was lost", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-sheet-unknown-"));
+  const request = dm(`添加一行 row 到 ${SHEET_URL}`);
+  const results: OutboundMessage[] = [];
+  let appends = 0;
+  try {
+    for (let pass = 0; pass < 2; pass++) {
+      const adapter = new Adapter();
+      const bridge = new Bridge();
+      bridge.responses = [JSON.stringify({ tool: "feishu_sheet", action: "append", url: SHEET_URL, values: [["row"]] })];
+      adapter.appendOnlineSheetRows = async () => { appends++; throw new Error("lost response"); };
+      if (pass === 0) adapter.reply = async () => { throw new Error("offline"); };
+      const runtime = new ProxyRuntime({ platform: adapter, bridge, loaded: config(dir) });
+      try {
+        await runtime.start();
+        await runtime.ingest(request);
+        results.push(...adapter.replies);
+      } finally {
+        await runtime.stop();
+      }
+    }
+    assert.equal(appends, 1);
+    assert.match(JSON.stringify(results), /核对表格/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a failed write reservation stops the tool loop with an unknown-result warning", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-sheet-reserve-"));
+  const adapter = new Adapter();
+  const bridge = new Bridge();
+  bridge.responses = [JSON.stringify({ tool: "feishu_sheet", action: "append", url: SHEET_URL, values: [["row"]] }), "unused"];
+  const runtime = new ProxyRuntime({ platform: adapter, bridge, loaded: config(dir) });
+  try {
+    await runtime.start();
+    (runtime as any).outbound.flush = async () => { throw new Error("flush failed"); };
+    await runtime.ingest(dm(`追加一行 row 到 ${SHEET_URL}`));
+    assert.equal(adapter.appends.length, 0);
+    assert.equal(bridge.prompts.length, 1);
+    assert.match(JSON.stringify(adapter.replies.at(-1)), /写入结果未确认/);
+  } finally {
+    await runtime.stop();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("stopping while a confirmation is pending does not persist cancellation", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-sheet-stop-"));
+  const adapter = new Adapter();
+  const bridge = new Bridge();
+  bridge.responses = [JSON.stringify({ tool: "feishu_sheet", action: "write", url: SHEET_URL, sheet: "日志", range: "A2", values: [["row"]] })];
+  const runtime = new ProxyRuntime({ platform: adapter, bridge, loaded: config(dir) });
+  await runtime.start();
+  const job = runtime.ingest(dm(`修改 ${SHEET_URL} 的 A2`));
+  await waitFor(() => adapter.replies.length > 0);
+  // Use the actual message id from the pending job's reply path via outbound keys.
+  await runtime.stop();
+  await job;
+  const keys = [...((runtime as any).outbound as any).stores.values()].flatMap((store: any) =>
+    [...store.entries.keys()],
+  );
+  assert.ok(keys.some((key: string) => key.endsWith(":cancelled")) === false);
+  assert.equal(adapter.recalled.length, 1);
+  assert.equal(adapter.writes.length, 0);
+  await rm(dir, { recursive: true, force: true });
 });

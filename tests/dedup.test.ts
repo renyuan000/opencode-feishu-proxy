@@ -66,3 +66,20 @@ test("dedup caps entries and evicts oldest", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("concurrent flushes persist a sheet reservation added during a previous snapshot", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-dedup-"));
+  try {
+    const options = { file: join(dir, "outbound.json"), ttlMs: 60_000, maxEntries: 100 };
+    const store = new DedupStore(options);
+    store.add("reply");
+    const previous = store.flush();
+    store.add("sheet:feishu:m1");
+    await Promise.all([previous, store.flush()]);
+    const loaded = new DedupStore(options);
+    await loaded.load();
+    assert.ok(loaded.has("sheet:feishu:m1"));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

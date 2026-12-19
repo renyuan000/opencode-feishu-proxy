@@ -106,16 +106,19 @@ export class DedupStore {
   }
 
   async flush(): Promise<void> {
-    if (!this.dirty) return;
-    if (this.flushing) {
+    // Clear dirty before the snapshot, not after I/O: a concurrent add must
+    // cause another snapshot before its caller can dispatch a side effect.
+    while (this.flushing || this.dirty) {
+      if (!this.flushing) {
+        this.dirty = false;
+        this.flushing = this.writeSnapshot().catch((error) => {
+          this.dirty = true;
+          throw error;
+        }).finally(() => {
+          this.flushing = undefined;
+        });
+      }
       await this.flushing;
-      if (!this.dirty) return;
-    }
-    this.flushing = this.writeSnapshot();
-    try {
-      await this.flushing;
-    } finally {
-      this.flushing = undefined;
     }
   }
 
@@ -125,7 +128,6 @@ export class DedupStore {
       version: 1,
       entries: Object.fromEntries(this.entries),
     } satisfies DedupFile);
-    this.dirty = false;
   }
 
   async close(): Promise<void> {

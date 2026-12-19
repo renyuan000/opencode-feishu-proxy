@@ -249,3 +249,36 @@ test("append_row rejects unknown record columns and requires write permission", 
   assert.match(unknown.error ?? "", /表头不存在/);
   assert.match(unknown.error ?? "", /日期、工作内容/);
 });
+
+test("structure searches past empty grid rows and never guesses across an unread gap", async () => {
+  const rows = [["日期", "事项"], ...Array.from({ length: 99 }, (_, i) => [String(i + 2), "work"])];
+  let fail = false;
+  const platform = {
+    inspectOnlineDocument: async () => ({ kind: "sheets", sheets: [{ id: "s1", title: "log", rowCount: 1000, columnCount: 2 }] }),
+    readOnlineSheet: async (_url: string, _id: string, range: string) => {
+      const [, start, end] = /^A(\d+):B(\d+)$/.exec(range)!;
+      if (fail && Number(start) > 10) return undefined;
+      return { values: rows.slice(Number(start) - 1, Number(end)) };
+    },
+  } as unknown as PlatformAdapter;
+  const read = () => executeOnlineDocToolCall(platform, { tool: "feishu_sheet", action: "structure", url: URL }, { allowedUrls: [URL], allowWrite: false });
+  const result = await read();
+  assert.equal(result.lastDataRow, 100);
+  assert.deepEqual(result.samples?.at(-1), ["100", "work"]);
+  fail = true;
+  assert.equal((await read()).lastDataRow, undefined);
+});
+
+test("append_row refuses ambiguous columns instead of writing the first match", async () => {
+  let writes = 0;
+  const platform = {
+    inspectOnlineDocument: async () => ({ kind: "sheets", sheets: [{ id: "s1", title: "log" }] }),
+    readOnlineSheet: async () => ({ values: [["开始日期", "结束日期", "内容"]] }),
+    appendOnlineSheetRows: async () => { writes++; return { sheetId: "s1" }; },
+  } as unknown as PlatformAdapter;
+  const result = await executeOnlineDocToolCall(platform, {
+    tool: "feishu_sheet", action: "append_row", url: URL, records: [{ 日期: "2026-12-19" }],
+  }, { allowedUrls: [URL], allowWrite: true });
+  assert.equal(result.ok, false);
+  assert.equal(writes, 0);
+});

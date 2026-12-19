@@ -201,7 +201,13 @@ export class FeishuDocumentReader {
   private normalizeRange(sheetId: string, range: string | undefined): string {
     const value = (range ?? "").trim();
     if (!value) return `${sheetId}!A1`;
-    if (value.includes("!")) return value;
+    if (value.includes("!")) {
+      const [prefix, cells, extra] = value.split("!");
+      if (prefix !== sheetId || !cells || extra !== undefined) {
+        throw new Error("Range does not match the selected sheet");
+      }
+      return value;
+    }
     return `${sheetId}!${value}`;
   }
 
