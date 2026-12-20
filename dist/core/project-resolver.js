@@ -135,11 +135,7 @@ export class ProjectResolver {
     }
 }
 export function isActiveProject(project) {
-    return (project.vcs &&
-        project.worktree !== "/" &&
-        project.worktree !== "/root" &&
-        project.worktree !== "/home" &&
-        project.worktree !== homedir());
+    return project.vcs && project.worktree !== "/" && project.worktree !== homedir();
 }
 export function isInside(parent, child) {
     const rel = relative(resolve(parent), resolve(child));

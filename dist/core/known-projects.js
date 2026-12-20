@@ -12,14 +12,10 @@ const SENSITIVE_ROOTS = [
     resolve(homedir(), ".local", "share", "opencode"),
     resolve(homedir(), ".local", "state", "opencode-atme-proxy"),
 ];
-const SYSTEM_ROOTS = ["/etc", "/usr", "/var", "/bin", "/sbin", "/boot", "/dev", "/proc", "/sys", "/run", "/root"];
 export function isSensitivePath(path) {
     const normalized = resolve(path);
     if (normalized === "/" || normalized === resolve(homedir()))
         return true;
-    if (SYSTEM_ROOTS.some((root) => normalized === root || normalized.startsWith(root + sep))) {
-        return true;
-    }
     return SENSITIVE_ROOTS.some((root) => normalized === root || normalized.startsWith(root + sep));
 }
 export function extractAbsolutePaths(text) {

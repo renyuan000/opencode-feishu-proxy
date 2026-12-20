@@ -355,7 +355,6 @@ export class ProxyRuntime {
         this.ownerDmPermission = [
             ...withProjectReadPaths(OWNER_DM_PERMISSION, projectPaths),
             ...protectedProjectRules(projectPaths),
-            ...sensitivePathRules("ask"),
         ];
         this.webSearchPermission = withProjectReadPaths(WEB_SEARCH_PERMISSION, projectPaths);
         this.webFetchPermission = withProjectReadPaths(WEB_FETCH_PERMISSION, projectPaths);
