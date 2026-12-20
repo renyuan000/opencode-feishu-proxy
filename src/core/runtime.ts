@@ -459,7 +459,8 @@ export class ProxyRuntime {
   private readonly jobsByGroup = new Map<string, JobStore>();
   private readonly blockedDirectAlerts = new Map<string, number>();
   private readonly messageControllers = new Map<string, AbortController>();
-  private readonly activeOwnerFlowCards = new Map<string, FlowCard>();
+  private readonly activeOwnerFlowCards = new Map<string, Set<FlowCard>>();
+  private readonly flowCardsBySession = new Map<string, FlowCard>();
   private readonly flowCardsById = new Map<string, FlowCard>();
   private readonly ignoredCardRecallsMap = new Map<string, number>();
   private readonly analysisProgressCards = new Map<string, { messageId: string; createdAt: number }>();
@@ -1344,8 +1345,11 @@ export class ProxyRuntime {
       sendPermissionCard: async (view) => {
         const flowCard = this.flowCardForSession(view.sessionId);
         if (flowCard) {
-          await this.refreshFlowCardForSession(view.sessionId);
-          return true;
+          if (!flowCard.messageId) await flowCard.flushNow();
+          if (flowCard.messageId) {
+            await this.refreshFlowCardForSession(view.sessionId);
+            return true;
+          }
         }
         const rendered = this.options.platform.renderPermissionRequest?.(view);
         if (!rendered) return false;
@@ -3487,6 +3491,7 @@ export class ProxyRuntime {
       pending.interrupt();
     }
     this.activeOwnerFlowCards.clear();
+    this.flowCardsBySession.clear();
     this.flowCardsById.clear();
     this.poller.stop();
     await this.dispatcher.close(5000);
@@ -3603,7 +3608,11 @@ export class ProxyRuntime {
       allowlisted: this.groupIds.has(message.chat.id),
       textPreview: redactPreview(message.text),
     });
-    if (this.ownerOpenId() && message.sender.id === this.ownerOpenId()) {
+    if (
+      message.chat.kind === "direct" &&
+      this.ownerOpenId() &&
+      message.sender.id === this.ownerOpenId()
+    ) {
       await this.rememberProjectsFromMessage(message.text);
     }
     if (message.chat.kind === "group") {
@@ -5529,6 +5538,9 @@ export class ProxyRuntime {
       const style = detectReplyStyle(promptMessage, this.replyOptions);
       const streamCard = this.createOwnerDmFlowCard(message);
       const stream = streamCard ? (text: string) => streamCard.push(text) : undefined;
+      const onSession = streamCard
+        ? (sessionId: string) => this.bindOwnerFlowCardSession(streamCard, sessionId)
+        : undefined;
       try {
       let reply: string;
       try {
@@ -5541,6 +5553,7 @@ export class ProxyRuntime {
                 signal,
                 stream,
                 docUrls,
+                onSession,
               )
             : await this.askOpenCode(
                 promptMessage,
@@ -5548,6 +5561,7 @@ export class ProxyRuntime {
                 signal,
                 "answer",
                 stream,
+                { ...(onSession ? { onSession } : {}) },
               );
       } catch (error) {
         await streamCard?.cancel();
@@ -8027,14 +8041,23 @@ export class ProxyRuntime {
     return undefined;
   }
 
+  private bindOwnerFlowCardSession(card: FlowCard, sessionId: string): void {
+    if (!sessionId) return;
+    this.flowCardsBySession.set(sessionId, card);
+  }
+
   private flowCardForSession(sessionId?: string): FlowCard | undefined {
     if (!sessionId) return undefined;
+    const bound = this.flowCardsBySession.get(sessionId);
+    if (bound) return bound;
     const record = this.sessions
       .list()
       .find(([, item]) => item.sessionId === sessionId)?.[1];
     const chatId = record?.chatId;
     if (!chatId) return undefined;
-    return this.activeOwnerFlowCards.get(chatId);
+    const cards = this.activeOwnerFlowCards.get(chatId);
+    if (!cards || cards.size === 0) return undefined;
+    return cards.size === 1 ? [...cards][0] : undefined;
   }
 
   private async refreshFlowCardForSession(sessionId?: string): Promise<void> {
@@ -8052,11 +8075,16 @@ export class ProxyRuntime {
   }
 
   private forgetOwnerFlowCard(card: FlowCard, chatId: string): void {
-    if (this.activeOwnerFlowCards.get(chatId) === card) {
-      this.activeOwnerFlowCards.delete(chatId);
+    const cards = this.activeOwnerFlowCards.get(chatId);
+    if (cards) {
+      cards.delete(card);
+      if (cards.size === 0) this.activeOwnerFlowCards.delete(chatId);
     }
     for (const [id, item] of this.flowCardsById) {
       if (item === card) this.flowCardsById.delete(id);
+    }
+    for (const [sessionId, item] of this.flowCardsBySession) {
+      if (item === card) this.flowCardsBySession.delete(sessionId);
     }
   }
 
@@ -8105,7 +8133,7 @@ export class ProxyRuntime {
                 type: "primary" as const,
               },
               {
-                label: "本会话始终允许",
+                label: "始终允许",
                 action: "permission_always",
                 taskId: item.requestId,
                 type: "default" as const,
@@ -8140,7 +8168,16 @@ export class ProxyRuntime {
                     },
                   ],
                 }
-              : {}),
+              : {
+                  actions: [
+                    {
+                      label: "关闭",
+                      action: "card_dismiss",
+                      taskId: flowId,
+                      type: "default" as const,
+                    },
+                  ],
+                }),
           },
         ],
         footer: `来源：${truncate(message.text.replace(/\s+/g, " "), 80)}`,
@@ -8168,7 +8205,9 @@ export class ProxyRuntime {
           : {}),
       },
     });
-    this.activeOwnerFlowCards.set(message.chat.id, card);
+    const cards = this.activeOwnerFlowCards.get(message.chat.id) ?? new Set<FlowCard>();
+    cards.add(card);
+    this.activeOwnerFlowCards.set(message.chat.id, cards);
     this.flowCardsById.set(flowId, card);
     return card;
   }
@@ -8324,6 +8363,7 @@ export class ProxyRuntime {
     signal: AbortSignal,
     stream: ((text: string) => void) | undefined,
     allowedUrls: string[],
+    onSession?: (sessionId: string) => void | Promise<void>,
   ): Promise<string> {
     const urls = [...new Set(allowedUrls.map(normalizeFeishuDocUrl))];
     const toolResults: string[] = [];
@@ -8361,6 +8401,7 @@ export class ProxyRuntime {
             : toolInstructions,
           ...(toolResults.length > 0 ? { toolResults } : {}),
           skipLengthEnforce: true,
+          ...(onSession ? { onSession } : {}),
         }),
         receipt ? 0 : undefined,
       ).catch((error) => {
@@ -8886,7 +8927,12 @@ export class ProxyRuntime {
     signal: AbortSignal,
     depth: ReplyDepth = "answer",
     stream?: (text: string) => void,
-    options: { toolInstructions?: string; toolResults?: string[]; skipLengthEnforce?: boolean } = {},
+    options: {
+      toolInstructions?: string;
+      toolResults?: string[];
+      skipLengthEnforce?: boolean;
+      onSession?: (sessionId: string) => void | Promise<void>;
+    } = {},
   ): Promise<string> {
     return this.replyService.draft(message, style, signal, depth, false, {
       ...(stream ? { stream } : {}),

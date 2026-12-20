@@ -123,13 +123,15 @@ export class OpenCodeLlmClient implements LlmClient {
         ) {
           sessionId = record.sessionId;
           this.persistentSessions.set(persistentKey!, sessionId);
+          let modelKey = record.modelKey ?? modelToken;
           if (model && record.modelKey && record.modelKey !== modelToken) {
-            await this.switchFilterModel(sessionId, model);
+            const switched = await this.switchFilterModel(sessionId, model);
+            if (switched) modelKey = modelToken;
           }
           this.options.sessionStore?.set(registryKey, record.sessionId, record.directory, {
             kind: "filter",
             ...(sessionChatId ? { chatId: sessionChatId } : {}),
-            modelKey: modelToken,
+            modelKey,
             ...(record.createdAt ? { createdAt: record.createdAt } : {}),
           });
           this.logger.info("reusing persistent filter session", {
@@ -344,16 +346,18 @@ export class OpenCodeLlmClient implements LlmClient {
   private async switchFilterModel(
     sessionId: string,
     model: { providerID: string; modelID: string },
-  ): Promise<void> {
-    if (!this.options.bridge.switchModel) return;
+  ): Promise<boolean> {
+    if (!this.options.bridge.switchModel) return false;
     try {
       await this.options.bridge.switchModel(sessionId, model);
+      return true;
     } catch (error) {
       this.logger.warn("filter model switch failed; using existing session", {
         sessionId,
         model: `${model.providerID}/${model.modelID}`,
         error: toErrorMessage(error),
       });
+      return false;
     }
   }
 

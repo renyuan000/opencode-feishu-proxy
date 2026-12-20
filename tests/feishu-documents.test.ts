@@ -339,7 +339,7 @@ test("a qualified range cannot select a different sheet than the resolved target
 });
 
 
-test("writeSheetRange refuses partial merge overlap and allows full merge coverage", async () => {
+test("writeSheetRange refuses any merge overlap", async () => {
   const puts: Array<{ range: string; values: unknown[][] }> = [];
   const sheetValues: unknown[][] = [
     ["h1", "h2", "h3"],
@@ -405,8 +405,8 @@ test("writeSheetRange refuses partial merge overlap and allows full merge covera
   assert.equal(partial, undefined);
   assert.equal(puts.length, 0);
   const covered = await reader.writeSheetRange(url, "日志", "B2:B3", [["y"], ["z"]]);
-  assert.equal(covered?.range, "s1!B2:B3");
-  assert.equal(puts.length, 1);
+  assert.equal(covered, undefined);
+  assert.equal(puts.length, 0);
 });
 
 test("writeSheetRange validates dimensions and aborts when previous value read fails", async () => {
@@ -480,4 +480,121 @@ test("buildSheetDiffLines shows old to new cell changes", async () => {
   assert.deepEqual(lines, ["B2: 旧 → 新"]);
   const created = buildSheetDiffLines("A3:B3", [["x", ""]], [[], []]);
   assert.deepEqual(created, ["A3: （空） → x"]);
+});
+
+
+test("writeSheetRange preserves and verifies formula cells", async () => {
+  const puts: Array<{ range: string; values: unknown[][] }> = [];
+  const reader = new FeishuDocumentReader({
+    logger,
+    backupDir: "/tmp/opencode/feishu-doc-formula-test",
+    client: {
+      async request(input: Record<string, unknown>) {
+        const url = String(input.url ?? "");
+        if (url.includes("/metainfo")) {
+          return { code: 0, data: { sheets: [{ sheet_id: "s1", title: "日志", row_count: 20, column_count: 3 }] } };
+        }
+        if (input.method === "GET" && url.includes("/values/")) {
+          const params = (input.params ?? {}) as Record<string, unknown>;
+          const full = decodeURIComponent(url.split("/values/")[1] ?? "");
+          if (params.valueRenderOption === "Formula") {
+            return { code: 0, data: { valueRange: { values: [[full.endsWith("!B2") ? "=SUM(A1:A2)" : "old"]] } } };
+          }
+          return { code: 0, data: { valueRange: { values: [[full.endsWith("!B2") ? 3 : "old"]] } } };
+        }
+        if (input.method === "PUT") {
+          const data = input.data as { valueRange: { range: string; values: unknown[][] } };
+          puts.push(data.valueRange);
+          return { code: 0, data: { updatedCells: 1 } };
+        }
+        return { code: 0, data: {} };
+      },
+    },
+  });
+  const result = await reader.writeSheetRange(
+    "https://x.feishu.cn/sheets/Formula1",
+    "日志",
+    "B2",
+    [["=SUM(A1:A2)"]],
+  );
+  assert.equal(result?.range, "s1!B2");
+  assert.equal(puts.length, 1);
+});
+
+test("writeSheetRange aborts when backup cannot be saved", async () => {
+  let puts = 0;
+  const reader = new FeishuDocumentReader({
+    logger,
+    backupDir: "/dev/null/atme-backup",
+    client: {
+      async request(input: Record<string, unknown>) {
+        const url = String(input.url ?? "");
+        if (url.includes("/metainfo")) {
+          return { code: 0, data: { sheets: [{ sheet_id: "s1", title: "日志", row_count: 20, column_count: 3 }] } };
+        }
+        if (input.method === "GET" && url.includes("/values/")) {
+          return { code: 0, data: { valueRange: { values: [["old"]] } } };
+        }
+        if (input.method === "PUT") {
+          puts += 1;
+          return { code: 0, data: { updatedCells: 1 } };
+        }
+        return { code: 0, data: {} };
+      },
+    },
+  });
+  const result = await reader.writeSheetRange("https://x.feishu.cn/sheets/BackupFail", "日志", "A2", [["new"]]);
+  assert.equal(result, undefined);
+  assert.equal(puts, 0);
+});
+
+test("concurrent appends to the same sheet are serialized", async () => {
+  const sheet: unknown[][] = [["日期", "事项"], ["2026/12/18", "旧记录"]];
+  let inFlight = 0;
+  let maxInFlight = 0;
+  let index = 0;
+  const reader = new FeishuDocumentReader({
+    logger,
+    client: {
+      async request(input: Record<string, unknown>) {
+        const url = String(input.url ?? "");
+        if (url.includes("/metainfo")) {
+          return { code: 0, data: { sheets: [{ sheet_id: "s1", title: "日志", row_count: 20, column_count: 2 }] } };
+        }
+        if (input.method === "GET" && url.includes("/values/")) {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          inFlight -= 1;
+          const full = decodeURIComponent(url.split("/values/")[1] ?? "");
+          const match = full.match(/!([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$/);
+          if (!match) return { code: 0, data: { valueRange: { values: [] } } };
+          const startRow = Number(match[2]);
+          const endRow = Number(match[4] ?? match[2]);
+          const out: unknown[][] = [];
+          for (let r = startRow; r <= endRow; r += 1) out.push([...(sheet[r - 1] ?? ["", ""])]);
+          return { code: 0, data: { valueRange: { values: out } } };
+        }
+        if (input.method === "PUT") {
+          const data = input.data as { valueRange: { range: string; values: unknown[][] } };
+          const parsed = data.valueRange.range.match(/!A(\d+)(?::[A-Z]+\d+)?$/);
+          if (parsed) {
+            const start = Number(parsed[1]) - 1;
+            data.valueRange.values.forEach((values, i) => { sheet[start + i] = [...values]; });
+          }
+          return { code: 0, data: { updatedCells: data.valueRange.values.flat().length } };
+        }
+        return { code: 0, data: {} };
+      },
+    },
+  });
+  const url = "https://x.feishu.cn/sheets/Lock";
+  const results = await Promise.all([
+    reader.appendSheetRows(url, "日志", [[`a${++index}`, "one"]]),
+    reader.appendSheetRows(url, "日志", [[`b${++index}`, "two"]]),
+  ]);
+  assert.ok(results[0]);
+  assert.ok(results[1]);
+  assert.equal(maxInFlight, 1);
+  assert.deepEqual(sheet.slice(2), [["a1", "one"], ["b2", "two"]]);
 });

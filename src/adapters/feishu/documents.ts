@@ -29,7 +29,26 @@ function columnLetter(index: number): string {
 }
 
 export class FeishuDocumentReader {
+  private readonly writeLocks = new Map<string, Promise<void>>();
+
   constructor(private readonly options: FeishuDocumentReaderOptions) {}
+
+  private async withWriteLock<T>(key: string, run: () => Promise<T>): Promise<T> {
+    const previous = this.writeLocks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = previous.then(() => current);
+    this.writeLocks.set(key, tail);
+    await previous;
+    try {
+      return await run();
+    } finally {
+      release();
+      if (this.writeLocks.get(key) === tail) this.writeLocks.delete(key);
+    }
+  }
 
   async fetchDocumentText(
     url: string,
@@ -309,18 +328,34 @@ export class FeishuDocumentReader {
   private async readRangeValues(
     token: string,
     fullRange: string,
-    options: { raw?: boolean } = {},
+    options: { raw?: boolean; render?: "ToString" | "UnformattedValue" | "Formula" } = {},
   ): Promise<unknown[][] | undefined> {
+    const render =
+      options.render ?? (options.raw ? "UnformattedValue" : "ToString");
     const response = await this.options.client.request({
       method: "GET",
       url: `/open-apis/sheets/v2/spreadsheets/${encodeURIComponent(token)}/values/${encodeURIComponent(fullRange)}`,
-      params: options.raw
-        ? { valueRenderOption: "UnformattedValue", dateTimeRenderOption: "FormattedString" }
-        : { valueRenderOption: "ToString", dateTimeRenderOption: "FormattedString" },
+      params: { valueRenderOption: render, dateTimeRenderOption: "FormattedString" },
     });
     if (response?.code !== 0) return undefined;
     const values = response?.data?.valueRange?.values ?? response?.data?.values ?? [];
     return Array.isArray(values) ? (values as unknown[][]) : [];
+  }
+
+  private async readValuesForWrite(
+    token: string,
+    fullRange: string,
+  ): Promise<unknown[][] | undefined> {
+    const raw = await this.readRangeValues(token, fullRange, { raw: true });
+    if (!raw) return undefined;
+    const formula = await this.readRangeValues(token, fullRange, { render: "Formula" });
+    if (!formula) return raw;
+    return raw.map((row, rowIndex) =>
+      (Array.isArray(row) ? row : []).map((cell, cellIndex) => {
+        const value = formula[rowIndex]?.[cellIndex];
+        return typeof value === "string" && value.trim().startsWith("=") ? value : cell;
+      }),
+    );
   }
 
   private parseGrid(range: string): {
@@ -565,7 +600,7 @@ export class FeishuDocumentReader {
   ): Promise<{ range: string; values: unknown[][] } | undefined> {
     const columns = Math.max(1, Math.min(52, sheet.columnCount ?? 26));
     const range = `${sheet.id}!A${startRow}:${columnLetter(columns)}${endRow}`;
-    const values = await this.readRangeValues(token, range, { raw: true });
+    const values = await this.readValuesForWrite(token, range);
     if (!values) return undefined;
     return { range, values };
   }
@@ -588,6 +623,18 @@ export class FeishuDocumentReader {
   }
 
   async writeSheetRange(
+    url: string,
+    sheetRef: string | undefined,
+    range: string | undefined,
+    values: unknown[][],
+  ): Promise<OnlineSheetWriteResult | undefined> {
+    const key = this.parseUrl(url)?.token ?? url;
+    return this.withWriteLock(key, () =>
+      this.writeSheetRangeUnlocked(url, sheetRef, range, values),
+    );
+  }
+
+  private async writeSheetRangeUnlocked(
     url: string,
     sheetRef: string | undefined,
     range: string | undefined,
@@ -621,15 +668,16 @@ export class FeishuDocumentReader {
         return undefined;
       }
       const conflicts = this.mergeConflicts(sheet, grid);
-      if (conflicts.partial.length > 0) {
-        this.options.logger.warn("Feishu sheet write partially overlaps merged cells; refusing", {
+      if (conflicts.partial.length > 0 || conflicts.covered.length > 0) {
+        this.options.logger.warn("Feishu sheet write intersects merged cells; refusing", {
           url,
           range: fullRange,
           partialMerges: conflicts.partial,
+          coveredMerges: conflicts.covered,
         });
         return undefined;
       }
-      const previous = await this.readRangeValues(target.token, fullRange, { raw: true });
+      const previous = await this.readValuesForWrite(target.token, fullRange);
       if (!previous) {
         this.options.logger.warn("Feishu sheet write aborted: failed to read previous values", {
           url,
@@ -653,14 +701,16 @@ export class FeishuDocumentReader {
         values: previous,
         nextValues: values,
         rowSnapshot: snapshot,
-        merges: conflicts.covered.length > 0 || conflicts.partial.length > 0
-          ? (sheet.merges ?? []).filter((merge) => {
-              const m = this.mergeRange(merge);
-              return this.intersection(grid, m);
-            })
-          : [],
+        merges: [],
         action: "write",
       });
+      if (this.options.backupDir && !backupPath) {
+        this.options.logger.warn("Feishu sheet write aborted: failed to save backup", {
+          url,
+          range: fullRange,
+        });
+        return undefined;
+      }
       const written = await this.writeValues(target.token, fullRange, values);
       if (!written.ok) {
         this.options.logger.warn("Feishu sheet range write failed", {
@@ -671,7 +721,7 @@ export class FeishuDocumentReader {
         });
         return undefined;
       }
-      const actual = await this.readRangeValues(target.token, fullRange, { raw: true });
+      const actual = await this.readValuesForWrite(target.token, fullRange);
       if (!actual || !this.rowsMatch(actual, values)) {
         this.options.logger.warn("Feishu sheet write verification failed; restoring backup", {
           url,
@@ -695,6 +745,17 @@ export class FeishuDocumentReader {
   }
 
   async appendSheetRows(
+    url: string,
+    sheetRef: string | undefined,
+    values: unknown[][],
+  ): Promise<OnlineSheetAppendResult | undefined> {
+    const key = this.parseUrl(url)?.token ?? url;
+    return this.withWriteLock(key, () =>
+      this.appendSheetRowsUnlocked(url, sheetRef, values),
+    );
+  }
+
+  private async appendSheetRowsUnlocked(
     url: string,
     sheetRef: string | undefined,
     values: unknown[][],
@@ -732,7 +793,7 @@ export class FeishuDocumentReader {
         });
         return undefined;
       }
-      const previous = await this.readRangeValues(target.token, fullRange, { raw: true });
+      const previous = await this.readValuesForWrite(target.token, fullRange);
       if (!previous) {
         this.options.logger.warn("Feishu sheet append aborted: failed to read target values", {
           url,
@@ -772,6 +833,13 @@ export class FeishuDocumentReader {
         merges: [],
         action: "append",
       });
+      if (this.options.backupDir && !backupPath) {
+        this.options.logger.warn("Feishu sheet append aborted: failed to save backup", {
+          url,
+          range: fullRange,
+        });
+        return undefined;
+      }
       const written = await this.writeValues(target.token, fullRange, values);
       if (!written.ok) {
         this.options.logger.warn("Feishu sheet append failed", {
@@ -782,7 +850,7 @@ export class FeishuDocumentReader {
         });
         return undefined;
       }
-      const actual = await this.readRangeValues(target.token, fullRange, { raw: true });
+      const actual = await this.readValuesForWrite(target.token, fullRange);
       if (!actual || !this.rowsMatch(actual, values)) {
         this.options.logger.warn("Feishu sheet append verification failed; restoring backup", {
           url,

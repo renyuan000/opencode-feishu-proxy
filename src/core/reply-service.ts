@@ -687,6 +687,7 @@ export class ReplyService {
       toolInstructions?: string;
       toolResults?: string[];
       skipLengthEnforce?: boolean;
+      onSession?: (sessionId: string) => void | Promise<void>;
     } = {},
   ): Promise<string> {
     if (signal.aborted) throw signal.reason;
@@ -1123,7 +1124,11 @@ export class ReplyService {
       signal,
       images,
       ocrText,
-      { shallow, ...(options.stream ? { onTextDelta: options.stream } : {}) },
+      {
+        shallow,
+        ...(options.stream ? { onTextDelta: options.stream } : {}),
+        ...(options.onSession ? { onSession: options.onSession } : {}),
+      },
     );
     const cleaned = stripModelReasoning(raw);
     return options.skipLengthEnforce
