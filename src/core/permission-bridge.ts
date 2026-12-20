@@ -17,8 +17,11 @@ export interface PermissionBridgeOptions {
   bridge: OpenCodeBridge;
   sendToOwner(text: string): Promise<boolean>;
   sendPermissionCard?(view: PermissionView): Promise<boolean>;
+  onPendingChanged?(sessionId?: string): void | Promise<void>;
   onSessionCompacted?(sessionId: string): void | Promise<void>;
   isKnownSession?(sessionId: string): boolean;
+  directoryFor?(sessionId: string): string | undefined;
+  knownDirectories?(): string[];
   permissionTimeoutMs?: number;
   logger: Logger;
 }
@@ -114,6 +117,7 @@ export class PermissionBridge {
     }
     this.pending.delete(request.requestID);
     this.clearTimer(request.requestID);
+    void this.notifyPendingChanged(request.sessionID);
     this.options.logger.info("permission resolved", {
       requestID: request.requestID,
       sessionId: request.sessionID,
@@ -248,11 +252,24 @@ export class PermissionBridge {
     const data = event.data ?? event.properties ?? {};
     const requestId = String(data.requestID ?? data.requestId ?? data.permissionID ?? data.id ?? "");
     if (requestId) {
+      const request = this.pending.get(requestId);
       this.pending.delete(requestId);
       this.clearTimer(requestId);
+      void this.notifyPendingChanged(request?.sessionID);
       this.options.logger.info("permission resolved externally", { requestID: requestId });
     }
     return true;
+  }
+
+  private async notifyPendingChanged(sessionId?: string): Promise<void> {
+    try {
+      await this.options.onPendingChanged?.(sessionId);
+    } catch (error) {
+      this.options.logger.warn("permission pending change callback failed", {
+        sessionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   private async handleRequest(event: any): Promise<void> {
@@ -288,6 +305,7 @@ export class PermissionBridge {
     request.createdAt = Date.now();
     this.pending.set(request.requestID, request);
     this.scheduleTimeout(request);
+    void this.notifyPendingChanged(request.sessionID);
     this.options.logger.info("permission requested", {
       requestID: request.requestID,
       sessionId: request.sessionID,
@@ -315,6 +333,18 @@ export class PermissionBridge {
         `或：/允许 ${request.requestID} / 拒绝 ${request.requestID}`,
       ].join("\n"),
     );
+  }
+
+  pendingViews(sessionId?: string): PermissionView[] {
+    return [...this.pending.values()]
+      .filter((request) => !sessionId || request.sessionID === sessionId)
+      .map((request) => ({
+        requestId: request.requestID,
+        ...(request.sessionID ? { sessionId: request.sessionID } : {}),
+        permission: request.permission,
+        patterns: request.patterns,
+        ...(request.metadata ? { metadata: request.metadata } : {}),
+      }));
   }
 
   requestView(requestId: string): PermissionView | undefined {

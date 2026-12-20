@@ -6,6 +6,7 @@ permission:
   bash: deny
   webfetch: deny
   websearch: deny
+  external_directory: allow
   question: deny
 ---
 

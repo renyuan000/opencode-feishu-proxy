@@ -44,7 +44,7 @@ import { TokenBucket } from "./rate-limit.js";
 import { GitExecutor } from "./executor.js";
 import { ProjectResolver, candidateLogFields, isActiveProject } from "./project-resolver.js";
 import { prefilterMessage } from "./prefilter.js";
-import { dangerousBashRules, protectedProjectRules } from "./safety.js";
+import { dangerousBashRules, protectedProjectRules, sensitivePathRules } from "./safety.js";
 import {
   resolveWorkspaceRoot,
   type WorkspaceRootResolution,
@@ -58,6 +58,7 @@ import { classifyLlmCriticalError, type LlmErrorContext } from "./llm-error.js";
 import { cardKindForAction, shouldDeleteCardAfterAction, updateCardOrSend, type CardDeleteKind } from "./card-lifecycle.js";
 import { selectBurstExtensions, selectLateFollowups, selectMentionContext, mergeBurst } from "./burst.js";
 import { ProjectStore } from "./project-store.js";
+import { extractAbsolutePaths, isSensitivePath, KnownProjectsStore } from "./known-projects.js";
 import { ChatContextStore, type ContextMessage } from "./chat-context.js";
 import { EvidenceStore } from "./evidence-store.js";
 import { GroupContextStore, type GroupSummary } from "./group-context.js";
@@ -73,7 +74,7 @@ import { TaskAdminService } from "./task-admin.js";
 import { parsePermissionReply, PermissionBridge } from "./permission-bridge.js";
 import { QuestionBridge } from "./question-bridge.js";
 import { OpenCodeStreamHub } from "./stream-hub.js";
-import { StreamingCard } from "./streaming-card.js";
+import { FlowCard, type FlowPermissionItem } from "./flow-card.js";
 import {
   ONLINE_DOC_TOOL_INSTRUCTIONS,
   chooseSheet,
@@ -213,10 +214,11 @@ const WEB_FETCH_PERMISSION: typeof READ_ONLY_PERMISSION = [
 ];
 
 const EXECUTION_PERMISSION: typeof READ_ONLY_PERMISSION = [
+  { permission: "edit", pattern: "*", action: "allow" },
   { permission: "bash", pattern: "*", action: "allow" },
   { permission: "webfetch", pattern: "*", action: "deny" },
   { permission: "websearch", pattern: "*", action: "deny" },
-  { permission: "external_directory", pattern: "*", action: "deny" },
+  { permission: "external_directory", pattern: "*", action: "ask" },
   { permission: "question", pattern: "*", action: "deny" },
   ...dangerousBashRules(),
 ];
@@ -259,6 +261,11 @@ function configuredProjectPaths(config: AppConfig, workspaceRoot?: string): stri
     }
   }
   for (const repo of config.repos) paths.add(repo.path);
+  if (config.project.worktree) paths.add(config.project.worktree);
+  if (config.project.fallbackWorktree) paths.add(config.project.fallbackWorktree);
+  for (const path of config.project.allowlist ?? []) {
+    if (path) paths.add(path);
+  }
   return [...paths];
 }
 
@@ -389,6 +396,9 @@ export class ProxyRuntime {
   private readonly webSearchPermission: typeof READ_ONLY_PERMISSION;
   private readonly webFetchPermission: typeof READ_ONLY_PERMISSION;
   private readonly executionPermission: typeof READ_ONLY_PERMISSION;
+  private readonly knownProjects: KnownProjectsStore;
+  private readonly allowedProjectPaths = new Set<string>();
+  private readonly initialProjectPaths: string[];
   private readonly pending: ScopedPending;
   private readonly poller: PollingService;
   private readonly executor: GitExecutor;
@@ -448,6 +458,8 @@ export class ProxyRuntime {
   private readonly jobsByGroup = new Map<string, JobStore>();
   private readonly blockedDirectAlerts = new Map<string, number>();
   private readonly messageControllers = new Map<string, AbortController>();
+  private readonly activeOwnerFlowCards = new Map<string, FlowCard>();
+  private readonly flowCardsById = new Map<string, FlowCard>();
   private readonly ignoredCardRecallsMap = new Map<string, number>();
   private readonly analysisProgressCards = new Map<string, { messageId: string; createdAt: number }>();
   private readonly executionProgressCards = new Map<string, { messageId: string; createdAt: number }>();
@@ -499,13 +511,27 @@ export class ProxyRuntime {
       stateDir: this.stateDir,
     });
     const projectPaths = configuredProjectPaths(this.config, this.workspaceRootInfo.root);
-    this.readOnlyPermission = withProjectReadPaths(READ_ONLY_PERMISSION, projectPaths);
-    this.ownerDmPermission = [...OWNER_DM_PERMISSION, ...protectedProjectRules(projectPaths)];
+    this.initialProjectPaths = projectPaths;
+    for (const path of projectPaths) this.allowedProjectPaths.add(resolve(path));
+    this.knownProjects = new KnownProjectsStore(
+      join(this.stateDir, "known-projects.json"),
+      this.logger.child("known-projects"),
+    );
+    this.readOnlyPermission = [
+      ...withProjectReadPaths(READ_ONLY_PERMISSION, projectPaths),
+      ...sensitivePathRules("deny"),
+    ];
+    this.ownerDmPermission = [
+      ...withProjectReadPaths(OWNER_DM_PERMISSION, projectPaths),
+      ...protectedProjectRules(projectPaths),
+      ...sensitivePathRules("ask"),
+    ];
     this.webSearchPermission = withProjectReadPaths(WEB_SEARCH_PERMISSION, projectPaths);
     this.webFetchPermission = withProjectReadPaths(WEB_FETCH_PERMISSION, projectPaths);
     this.executionPermission = [
       ...withProjectReadPaths(EXECUTION_PERMISSION, projectPaths),
       ...protectedProjectRules(projectPaths),
+      ...sensitivePathRules("ask"),
     ];
     this.modelHealth = new ModelHealthStore(
       join(this.stateDir, "model-health.json"),
@@ -1296,8 +1322,18 @@ export class ProxyRuntime {
       bridge: this.options.bridge,
       isKnownSession: (sessionId) =>
         this.sessions.list().some(([, record]) => record.sessionId === sessionId),
+      directoryFor: (sessionId) =>
+        this.sessions.list().find(([, record]) => record.sessionId === sessionId)?.[1].directory,
+      knownDirectories: () => [
+        ...new Set(this.sessions.list().map(([, record]) => record.directory).filter(Boolean)),
+      ],
       sendToOwner: (text) => this.sendToOwner(text),
       sendPermissionCard: async (view) => {
+        const flowCard = this.flowCardForSession(view.sessionId);
+        if (flowCard) {
+          await this.refreshFlowCardForSession(view.sessionId);
+          return true;
+        }
         const rendered = this.options.platform.renderPermissionRequest?.(view);
         if (!rendered) return false;
         const ownerId = this.ownerOpenId();
@@ -1306,6 +1342,7 @@ export class ProxyRuntime {
         await this.options.platform.send({ kind: "user", userId: ownerId }, rendered);
         return true;
       },
+      onPendingChanged: (sessionId) => this.refreshFlowCardForSession(sessionId),
       onSessionCompacted: (sessionId) => {
         this.sessions.markContextDirty(sessionId);
         void this.sessions.flush().catch((error) => {
@@ -3061,6 +3098,12 @@ export class ProxyRuntime {
     await this.loadModelCardState();
     await this.sweepLegacyModelCards();
     await this.projectStore.load();
+    await this.knownProjects.load();
+    for (const path of this.initialProjectPaths) {
+      this.knownProjects.add({ path, source: "config" });
+    }
+    this.applyKnownProjectPermissions(this.knownProjects.paths());
+    await this.knownProjects.flush();
     await this.chatContext.load();
     await this.memory.load();
     await this.memory.migrateShards();
@@ -3425,6 +3468,8 @@ export class ProxyRuntime {
     for (const pending of [...this.docWriteConfirmations.values()]) {
       pending.interrupt();
     }
+    this.activeOwnerFlowCards.clear();
+    this.flowCardsById.clear();
     this.poller.stop();
     await this.dispatcher.close(5000);
     await this.drainBackground();
@@ -3442,6 +3487,7 @@ export class ProxyRuntime {
       this.tasks.close(),
       this.pending.flush(),
       this.projectStore.flush(),
+      this.knownProjects.flush(),
       this.chatContext.flush(),
       this.memory.flush(),
       this.modelHealth.flush(),
@@ -3539,6 +3585,9 @@ export class ProxyRuntime {
       allowlisted: this.groupIds.has(message.chat.id),
       textPreview: redactPreview(message.text),
     });
+    if (this.ownerOpenId() && message.sender.id === this.ownerOpenId()) {
+      await this.rememberProjectsFromMessage(message.text);
+    }
     if (message.chat.kind === "group") {
       await this.archiveGroupMessage(message);
       this.memberProfileService.maybeRefresh(message.chat.id);
@@ -5440,8 +5489,9 @@ export class ProxyRuntime {
     const run = async (signal: AbortSignal) => {
       if (signal.aborted || this.dedup.has(dedupKey, message.chat.id)) return;
       const style = detectReplyStyle(promptMessage, this.replyOptions);
-      const streamCard = this.createOwnerDmStreamingCard(message);
+      const streamCard = this.createOwnerDmFlowCard(message);
       const stream = streamCard ? (text: string) => streamCard.push(text) : undefined;
+      try {
       let reply: string;
       try {
         reply =
@@ -5507,6 +5557,9 @@ export class ProxyRuntime {
         action: "direct_message_replied",
         details: { messageId: message.messageId },
       });
+      } finally {
+        if (streamCard) this.forgetOwnerFlowCard(streamCard, message.chat.id);
+      }
     };
     try {
       // A sheet conversation queues its model/tool steps separately. Human
@@ -6659,21 +6712,42 @@ export class ProxyRuntime {
       action.action === "deliver_hold"
     ) {
       result = await this.onDeliveryAction(action);
-    } else if (action.action === "permission_allow" || action.action === "permission_deny") {
+    } else if (action.action === "flow_toggle_process") {
+      const flowCard = this.flowCardsById.get(action.taskId);
+      if (!flowCard) {
+        result = { ok: false, toast: "流程卡已失效" };
+      } else {
+        await flowCard.toggleExpanded();
+        result = { ok: true, suppressToast: true };
+      }
+    } else if (
+      action.action === "permission_allow" ||
+      action.action === "permission_always" ||
+      action.action === "permission_deny"
+    ) {
       if (action.actor.id !== this.ownerOpenId()) return { ok: false, toast: "无权操作" };
-      const allow = action.action === "permission_allow";
+      const allow = action.action !== "permission_deny";
+      const reply = action.action === "permission_always" ? "always" : allow ? "once" : "reject";
       const view = this.permissionBridge.requestView(action.taskId);
-      const text = await this.permissionBridge.reply(
-        action.taskId,
-        allow ? "once" : "reject",
-      );
-      const card = view
-        ? this.options.platform.renderPermissionRequest?.({
-            ...view,
-            resolution: allow ? "allow" : "deny",
-          })
-        : undefined;
-      result = { ok: true, toast: text, ...(card?.kind === "card" ? { card: card.card } : {}) };
+      const flowCard = this.flowCardForSession(view?.sessionId);
+      const inFlowCard = Boolean(flowCard && flowCard.messageId === action.messageId);
+      const text = await this.permissionBridge.reply(action.taskId, reply);
+      if (inFlowCard) {
+        await this.refreshFlowCardForSession(view?.sessionId);
+        result = {
+          ok: true,
+          toast: text,
+          ...(/^已(允许|拒绝)/.test(text) ? { suppressToast: true } : {}),
+        };
+      } else {
+        const card = view
+          ? this.options.platform.renderPermissionRequest?.({
+              ...view,
+              resolution: allow ? "allow" : "deny",
+            })
+          : undefined;
+        result = { ok: true, toast: text, ...(card?.kind === "card" ? { card: card.card } : {}) };
+      }
     } else {
       result = await this.approvalService.onAction(action);
     }
@@ -7846,23 +7920,189 @@ export class ProxyRuntime {
     return allSent;
   }
 
-  private createOwnerDmStreamingCard(message: IncomingMessage): StreamingCard | undefined {
+  private applyKnownProjectPermissions(paths: string[]): void {
+    const arrays = [
+      this.readOnlyPermission,
+      this.ownerDmPermission,
+      this.webSearchPermission,
+      this.webFetchPermission,
+      this.executionPermission,
+    ];
+    for (const raw of paths) {
+      if (!raw) continue;
+      const path = resolve(raw);
+      if (this.allowedProjectPaths.has(path) || isSensitivePath(path)) continue;
+      this.allowedProjectPaths.add(path);
+      const rules = [
+        { permission: "external_directory", pattern: path, action: "allow" as const },
+        { permission: "external_directory", pattern: `${path}/**`, action: "allow" as const },
+      ];
+      for (const array of arrays) {
+        array.push(...rules);
+      }
+    }
+  }
+
+  private async rememberProjectsFromMessage(text: string): Promise<void> {
+    const candidates = extractAbsolutePaths(text).filter((path) => !isSensitivePath(path));
+    if (candidates.length === 0) return;
+    let changed = false;
+    const added: string[] = [];
+    for (const candidate of candidates) {
+      const directory = await this.existingDirectoryForCandidate(candidate);
+      if (!directory) continue;
+      if (this.knownProjects.has(directory)) {
+        this.applyKnownProjectPermissions([directory]);
+        continue;
+      }
+      const record = this.knownProjects.add({ path: directory, source: "owner" });
+      if (record) {
+        changed = true;
+        added.push(record.path);
+        this.applyKnownProjectPermissions([record.path]);
+      }
+    }
+    if (changed) {
+      await this.knownProjects.flush();
+      this.logger.info("known projects remembered", { paths: added });
+    }
+  }
+
+  private async existingDirectoryForCandidate(candidate: string): Promise<string | undefined> {
+    let current = candidate.replace(/\/+$/, "");
+    let first = true;
+    for (let attempt = 0; attempt < 120 && current; attempt += 1) {
+      try {
+        const info = await stat(current);
+        return info.isDirectory() ? current : undefined;
+      } catch {
+        // continue trimming a trailing natural-language suffix
+      }
+      const next = current.replace(/[^/]+$/u, "");
+      if (!next || next === current) return undefined;
+      const removed = current.slice(next.length);
+      if (removed.includes("/")) return undefined;
+      if (first && !/^[^\x00-\x7f]/u.test(removed)) return undefined;
+      first = false;
+      current = next.replace(/\/+$/, "");
+    }
+    return undefined;
+  }
+
+  private flowCardForSession(sessionId?: string): FlowCard | undefined {
+    if (!sessionId) return undefined;
+    const record = this.sessions
+      .list()
+      .find(([, item]) => item.sessionId === sessionId)?.[1];
+    const chatId = record?.chatId;
+    if (!chatId) return undefined;
+    return this.activeOwnerFlowCards.get(chatId);
+  }
+
+  private async refreshFlowCardForSession(sessionId?: string): Promise<void> {
+    const flowCard = this.flowCardForSession(sessionId);
+    if (!flowCard) return;
+    const views = sessionId ? this.permissionBridge.pendingViews(sessionId) : [];
+    const permissions: FlowPermissionItem[] = views.map((view) => ({
+      requestId: view.requestId,
+      permission: view.permission,
+      patterns: view.patterns,
+      ...(view.sessionId ? { sessionId: view.sessionId } : {}),
+    }));
+    flowCard.setPermissions(permissions);
+    await flowCard.flushNow();
+  }
+
+  private forgetOwnerFlowCard(card: FlowCard, chatId: string): void {
+    if (this.activeOwnerFlowCards.get(chatId) === card) {
+      this.activeOwnerFlowCards.delete(chatId);
+    }
+    for (const [id, item] of this.flowCardsById) {
+      if (item === card) this.flowCardsById.delete(id);
+    }
+  }
+
+  private createOwnerDmFlowCard(message: IncomingMessage): FlowCard | undefined {
     if (this.config.cards?.streaming === false) return undefined;
     if (!this.options.platform.renderNotification || !this.options.platform.updateMessage) {
       return undefined;
     }
     const intervalMs = this.config.cards?.streamIntervalMs ?? 5_000;
-    return new StreamingCard({
-      logger: this.logger.child("stream-card"),
+    const previewChars = this.config.cards?.streamPreviewChars ?? 400;
+    const maxChars = this.config.cards?.streamMaxChars ?? 3_500;
+    const caveman = this.config.cards?.streamCaveman !== false;
+    const flowId = `flow_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const card = new FlowCard({
+      logger: this.logger.child("flow-card"),
       intervalMs,
-      viewFor: (text, state) => ({
-        title: state === "streaming" ? "正在生成回复" : "回复",
-        headerMeta: { right: state === "streaming" ? "生成中" : "完成" },
+      previewChars,
+      maxChars,
+      caveman,
+      viewFor: ({ text, state, expanded, permissions }) => ({
+        title:
+          state === "waiting"
+            ? "等待授权"
+            : state === "done"
+              ? "回复"
+              : "正在处理",
+        headerTemplate: state === "waiting" ? "orange" : undefined,
+        headerMeta: {
+          right:
+            state === "waiting"
+              ? `待授权 ${permissions.length}`
+              : state === "streaming"
+                ? "生成中"
+                : "完成",
+        },
         sections: [
+          ...permissions.map((item) => ({
+            title: `授权请求 · ${item.permission}`,
+            meta: item.patterns.join("、") || "unknown",
+            detail: `ID：${item.requestId}`,
+            actions: [
+              {
+                label: "允许本次",
+                action: "permission_allow",
+                taskId: item.requestId,
+                type: "primary" as const,
+              },
+              {
+                label: "本会话始终允许",
+                action: "permission_always",
+                taskId: item.requestId,
+                type: "default" as const,
+              },
+              {
+                label: "拒绝",
+                action: "permission_deny",
+                taskId: item.requestId,
+                type: "danger" as const,
+              },
+            ],
+          })),
           {
-            title: state === "streaming" ? "生成中" : "回答",
+            title:
+              state === "done"
+                ? "回答"
+                : expanded
+                  ? "过程（已展开）"
+                  : "过程",
             ...(state === "streaming" ? { meta: "完成后自动更新" } : {}),
-            body: text,
+            body:
+              text ||
+              (state === "waiting" ? "等待授权后继续…" : "正在处理…"),
+            ...(state !== "done"
+              ? {
+                  actions: [
+                    {
+                      label: expanded ? "收起过程" : "查看过程",
+                      action: "flow_toggle_process",
+                      taskId: flowId,
+                      type: "default" as const,
+                    },
+                  ],
+                }
+              : {}),
           },
         ],
         footer: `来源：${truncate(message.text.replace(/\s+/g, " "), 80)}`,
@@ -7873,7 +8113,7 @@ export class ProxyRuntime {
           await this.sendLimiter.take();
           const sent = await this.options.platform.reply(
             { chatId: message.chat.id, messageId: message.messageId },
-            { ...rendered, uuid: stableUuid("dm-stream-card", message.chat.id, message.messageId) },
+            { ...rendered, uuid: stableUuid("dm-flow-card", message.chat.id, message.messageId) },
           );
           return { ok: true, messageId: sent.messageId };
         },
@@ -7890,6 +8130,9 @@ export class ProxyRuntime {
           : {}),
       },
     });
+    this.activeOwnerFlowCards.set(message.chat.id, card);
+    this.flowCardsById.set(flowId, card);
+    return card;
   }
 
   private mergeOwnerDocLinks(

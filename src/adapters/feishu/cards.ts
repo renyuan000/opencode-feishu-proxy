@@ -138,7 +138,7 @@ export function renderNotificationCard(view: NotificationView): OutboundMessage 
     card: {
       config: { wide_screen_mode: true, update_multi: true },
       header: {
-        template: "blue",
+        template: view.headerTemplate ?? "blue",
         title: { tag: "plain_text", content: view.title },
       },
       elements,

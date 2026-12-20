@@ -2,9 +2,11 @@
 description: 按已批准计划执行开发，限制在指定工作目录
 mode: subagent
 permission:
+  edit: allow
+  bash: allow
   webfetch: deny
   websearch: deny
-  external_directory: deny
+  external_directory: allow
   question: deny
 ---
 

@@ -58,3 +58,49 @@ export function protectedProjectRules(paths: string[]): PermissionRule[] {
     { permission: "bash", pattern: `*rm -rf ${path}/*`, action: "deny" as const },
   ]);
 }
+
+const SENSITIVE_PATH_GLOBS = [
+  "**/.env",
+  "**/.env.*",
+  "**/auth.json",
+  "**/.credentials*",
+  "**/.netrc",
+  "**/.git-credentials",
+  "**/.ssh",
+  "**/.ssh/**",
+  "/root/.config/opencode",
+  "/root/.config/opencode/**",
+  "/root/.local/share/opencode",
+  "/root/.local/share/opencode/**",
+  "/root/.local/state/opencode-atme-proxy",
+  "/root/.local/state/opencode-atme-proxy/**",
+];
+
+const SENSITIVE_BASH_PATTERNS = [
+  "*.env*",
+  "*auth.json*",
+  "*.credentials*",
+  "*.netrc*",
+  "*.git-credentials*",
+  "*.ssh*",
+  "*/root/.config/opencode*",
+  "*/root/.local/share/opencode*",
+  "*/root/.local/state/opencode-atme-proxy*",
+];
+
+export function sensitivePathRules(action: "ask" | "deny"): PermissionRule[] {
+  return [
+    ...SENSITIVE_PATH_GLOBS.flatMap((pattern) => [
+      { permission: "read", pattern, action },
+      { permission: "edit", pattern, action },
+      { permission: "glob", pattern, action },
+      { permission: "grep", pattern, action },
+      { permission: "list", pattern, action },
+    ]),
+    ...SENSITIVE_BASH_PATTERNS.map((pattern) => ({
+      permission: "bash",
+      pattern,
+      action,
+    })),
+  ];
+}

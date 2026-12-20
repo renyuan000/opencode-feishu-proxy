@@ -176,6 +176,77 @@ test("persistent filter client reuses one session per chat and clears messages",
   assert.equal(bridge.deleted.length, 0);
 });
 
+test("permissions allow configured projects, keep unknown dirs restricted and guard sensitive paths", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-permissions-"));
+  try {
+    const bridge = new Bridge();
+    const runtime = new ProxyRuntime({ platform: adapter(), bridge, loaded: config(dir) });
+    const anyRuntime = runtime as any;
+    const owner = anyRuntime.ownerDmPermission as Array<{ permission: string; pattern: string; action: string }>;
+    const readOnly = anyRuntime.readOnlyPermission as Array<{ permission: string; pattern: string; action: string }>;
+    const execution = anyRuntime.executionPermission as Array<{ permission: string; pattern: string; action: string }>;
+    const has = (rules: typeof owner, permission: string, pattern: string, action: string) =>
+      rules.some((rule) => rule.permission === permission && rule.pattern === pattern && rule.action === action);
+    assert.equal(has(owner, "edit", "*", "allow"), true);
+    assert.equal(has(owner, "bash", "*", "allow"), true);
+    assert.equal(has(owner, "external_directory", "*", "ask"), true);
+    assert.equal(has(owner, "external_directory", "/tmp/x", "allow"), true);
+    assert.equal(has(owner, "external_directory", "/tmp/x/**", "allow"), true);
+    assert.equal(has(owner, "bash", "*rm -rf /tmp/x*", "deny"), true);
+    assert.equal(has(owner, "bash", "*git reset --hard*", "ask"), true);
+    assert.equal(has(owner, "read", "**/.env", "ask"), true);
+    assert.equal(has(owner, "read", "**/.ssh/**", "ask"), true);
+    assert.equal(has(readOnly, "edit", "*", "deny"), true);
+    assert.equal(has(readOnly, "bash", "*", "deny"), true);
+    assert.equal(has(readOnly, "external_directory", "*", "deny"), true);
+    assert.equal(has(readOnly, "external_directory", "/tmp/x", "allow"), true);
+    assert.equal(has(readOnly, "read", "**/.env", "deny"), true);
+    assert.equal(has(execution, "edit", "*", "allow"), true);
+    assert.equal(has(execution, "bash", "*", "allow"), true);
+    assert.equal(has(execution, "external_directory", "*", "ask"), true);
+    assert.equal(has(execution, "external_directory", "/tmp/x", "allow"), true);
+    assert.equal(has(execution, "bash", "*git reset --hard*", "ask"), true);
+    assert.equal(has(execution, "read", "**/auth.json", "ask"), true);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("remembered owner project is persisted and added to allowed permission paths", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-known-project-"));
+  const project = join(dir, "extra-project");
+  try {
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(project, { recursive: true });
+    const bridge = new Bridge();
+    const runtime = new ProxyRuntime({ platform: adapter(), bridge, loaded: config(dir) });
+    const anyRuntime = runtime as any;
+    await anyRuntime.rememberProjectsFromMessage(`看看 ${project} 里有什么`);
+    assert.equal(anyRuntime.allowedProjectPaths.has(project), true);
+    await anyRuntime.rememberProjectsFromMessage(`上 ${project}里检查一下`);
+    assert.equal(anyRuntime.allowedProjectPaths.has(project), true);
+    const hasRule = (rules: Array<{ permission: string; pattern: string; action: string }>) =>
+      rules.some(
+        (rule) =>
+          rule.permission === "external_directory" &&
+          rule.pattern === project &&
+          rule.action === "allow",
+      );
+    assert.equal(hasRule(anyRuntime.ownerDmPermission), true);
+    assert.equal(hasRule(anyRuntime.readOnlyPermission), true);
+    assert.equal(hasRule(anyRuntime.executionPermission), true);
+    await anyRuntime.knownProjects.flush();
+    const saved = JSON.parse(
+      await (await import("node:fs/promises")).readFile(join(dir, "known-projects.json"), "utf8"),
+    ) as { projects: Array<{ path: string }> };
+    assert.ok(saved.projects.some((item) => item.path === project));
+    await anyRuntime.rememberProjectsFromMessage(`敏感目录 ${join(dir, ".env")}`);
+    assert.equal(anyRuntime.allowedProjectPaths.has(join(dir, ".env")), false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("coordinator is reused and children are capped per task", async () => {
   const dir = await mkdtemp(join(tmpdir(), "atme-growth-"));
   try {

@@ -116,6 +116,34 @@ test("stream hub keeps distinct parts within the same message when one contains 
   hub.stop();
 });
 
+test("stream hub ignores reasoning parts and deltas", () => {
+  const bridge = {
+    getClient: () => ({
+      event: { subscribe: async () => ({ stream: (async function* () {})() }) },
+    }),
+  } as unknown as OpenCodeBridge;
+  const hub = new OpenCodeStreamHub({ bridge, logger });
+  const received: string[] = [];
+  hub.subscribe("ses_reason", (text) => received.push(text));
+  hub.handleEvent({
+    type: "message.part.delta",
+    properties: { sessionID: "ses_reason", messageID: "m1", partID: "p1", field: "reasoning", delta: "思考中" },
+  });
+  hub.handleEvent({
+    type: "message.part.updated",
+    properties: {
+      sessionID: "ses_reason",
+      part: { id: "p2", type: "reasoning", messageID: "m1", text: "思考内容" },
+    },
+  });
+  hub.handleEvent({
+    type: "message.part.delta",
+    properties: { sessionID: "ses_reason", messageID: "m1", partID: "p3", field: "text", delta: "正式回答" },
+  });
+  assert.deepEqual(received, ["正式回答"]);
+  hub.stop();
+});
+
 test("stopping all three event consumers aborts their subscription and prevents reconnection", async () => {
   const { QuestionBridge } = await import("../src/core/question-bridge.js");
   const { PermissionBridge } = await import("../src/core/permission-bridge.js");
