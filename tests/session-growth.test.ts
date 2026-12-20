@@ -271,3 +271,94 @@ test("coordinator is reused and children are capped per task", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("persistent filter client aborts a busy session and reuses it instead of recreating", async () => {
+  const bridge = new Bridge();
+  let busy = true;
+  const aborted: string[] = [];
+  const switched: Array<{ id: string; model: string }> = [];
+  bridge.getClient = () => ({
+    project: { list: async () => ({ data: [] }) },
+    experimental: { session: { list: async () => ({ data: [] }) } },
+    session: {
+      status: async () => ({ data: busy ? { ses_1: { type: "busy" } } : {} }),
+    },
+  });
+  (bridge as any).abort = async (id: string) => {
+    aborted.push(id);
+    busy = false;
+  };
+  (bridge as any).switchModel = async (
+    id: string,
+    model: { providerID: string; modelID: string },
+  ) => {
+    switched.push({ id, model: `${model.providerID}/${model.modelID}` });
+  };
+  const records = new Map<string, SessionRecord>();
+  const store = {
+    get: (key: string) => records.get(key),
+    set: (key: string, sessionId: string, directory: string, meta?: SessionMeta) => {
+      const now = Date.now();
+      records.set(key, {
+        sessionId,
+        directory,
+        updatedAt: now,
+        createdAt: now,
+        ...meta,
+        kind: meta?.kind ?? "filter",
+      });
+    },
+    delete: (key: string) => { records.delete(key); },
+  };
+  const client = new OpenCodeLlmClient({
+    bridge,
+    directory: "/tmp/x",
+    titlePrefix: "atme",
+    persistentSession: true,
+    sessionStore: store,
+    model: { providerID: "p1", modelID: "m1" },
+  });
+  await client.complete([{ role: "user", content: "a" }], undefined, { sessionKey: "oc_1" });
+  assert.equal(bridge.created.length, 1);
+  busy = true;
+  await client.complete([{ role: "user", content: "b" }], undefined, { sessionKey: "oc_1" });
+  assert.equal(bridge.created.length, 1);
+  assert.deepEqual(aborted, ["ses_1"]);
+  assert.equal(bridge.deleted.length, 0);
+  assert.equal(switched.length, 0);
+
+  const secondClient = new OpenCodeLlmClient({
+    bridge,
+    directory: "/tmp/x",
+    titlePrefix: "atme",
+    persistentSession: true,
+    sessionStore: store,
+    model: { providerID: "p2", modelID: "m2" },
+  });
+  busy = false;
+  await secondClient.complete([{ role: "user", content: "c" }], undefined, { sessionKey: "oc_1" });
+  assert.equal(bridge.created.length, 1);
+  assert.deepEqual(switched, [{ id: "ses_1", model: "p2/m2" }]);
+  assert.equal(bridge.deleted.length, 0);
+});
+
+test("persistent filter client keeps its session when clearing messages fails", async () => {
+  const bridge = new Bridge();
+  let failClear = false;
+  const originalClear = bridge.clearSessionMessages.bind(bridge);
+  bridge.clearSessionMessages = async (id: string, directory?: string, keepRecent = 0) => {
+    if (failClear) throw new Error("delete session message failed");
+    await originalClear(id, directory, keepRecent);
+  };
+  const client = new OpenCodeLlmClient({
+    bridge,
+    directory: "/tmp/x",
+    titlePrefix: "atme",
+    persistentSession: true,
+  });
+  await client.complete([{ role: "user", content: "a" }], undefined, { sessionKey: "oc_1" });
+  failClear = true;
+  await client.complete([{ role: "user", content: "b" }], undefined, { sessionKey: "oc_1" });
+  assert.equal(bridge.created.length, 1);
+  assert.equal(bridge.deleted.length, 0);
+});

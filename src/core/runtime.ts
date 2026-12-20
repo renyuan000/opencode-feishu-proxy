@@ -5470,6 +5470,26 @@ export class ProxyRuntime {
       this.activeMessageIds.delete(dedupKey);
       return;
     }
+    if (this.isDocWriteResendIntent(message.text) && this.lastDocWriteRequests.has(message.chat.id)) {
+      const controller = new AbortController();
+      this.messageControllers.set(dedupKey, controller);
+      try {
+        await this.track(this.handleDocWriteResend(message, controller.signal));
+        await this.markProcessed(message);
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          this.logger.error("doc write resend failed", {
+            messageId: message.messageId,
+            error: toErrorMessage(error),
+          });
+          await this.safeReply(message, `处理失败：${toErrorMessage(error)}`);
+        }
+      } finally {
+        this.messageControllers.delete(dedupKey);
+        this.activeMessageIds.delete(dedupKey);
+      }
+      return;
+    }
     const anchor = ownerId ? this.ownerDmAnchor.get(ownerId) : undefined;
     const anchorContinues =
       Boolean(anchor) &&
@@ -6668,7 +6688,7 @@ export class ProxyRuntime {
       action.action === "doc_write_confirm" ||
       action.action === "doc_write_cancel"
     ) {
-      result = this.handleDocWriteConfirmAction(action);
+      result = await this.handleDocWriteConfirmAction(action);
     } else if (action.action === "card_dismiss") {
       if (!(await this.approvalService.isAuthorizedActor(action.actor))) {
         result = { ok: false, toast: "无权操作" };

@@ -125,12 +125,17 @@ test("watchdog notifies on OpenCode health failure/recovery and auto-recovers or
     anyRuntime.opencodeStuckSince.set("ses_active", Date.now() - 120_000);
     await anyRuntime.sweepOpenCodeWatchdog();
     assert.deepEqual(aborted, ["ses_stuck"]);
-    assert.deepEqual(archived, ["ses_stuck"]);
+    assert.deepEqual(archived, []);
     assert.equal(
       anyRuntime.sessions.list().some(([, record]: any) => record.sessionId === "ses_stuck"),
-      false,
+      true,
     );
     assert.ok(sent.some((view) => view.title === "OpenCode 会话卡住，已自动恢复"));
+    assert.ok(
+      sent.some((view) =>
+        JSON.stringify(view).includes("继续复用同一会话"),
+      ),
+    );
     await runtime.stop();
   } finally {
     await rm(dir, { recursive: true, force: true });

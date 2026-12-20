@@ -131,7 +131,7 @@ test("idle filter sessions are retired while busy or recent ones are kept", asyn
   }
 });
 
-test("worker prompt timeout aborts and resets the persistent session mapping", async () => {
+test("worker prompt timeout aborts but keeps the persistent session mapping", async () => {
   const dir = await mkdtemp(join(tmpdir(), "atme-session-reset-"));
   try {
     const store = new SessionStore(join(dir, "sessions.json"), logger);
@@ -185,8 +185,8 @@ test("worker prompt timeout aborts and resets the persistent session mapping", a
       ),
       /timed out/,
     );
-    assert.deepEqual(calls, ["abort:ses_stuck", "archive:ses_stuck"]);
-    assert.equal(store.get(key), undefined);
+    assert.deepEqual(calls, ["abort:ses_stuck"]);
+    assert.equal(store.get(key)?.sessionId, "ses_stuck");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -81,7 +81,7 @@ test("worker permission sync failure recreates the session", async () => {
   }
 });
 
-test("worker model switch failure recreates the session", async () => {
+test("worker model switch failure reuses the existing session", async () => {
   const dir = await mkdtemp(join(tmpdir(), "atme-session-switch-"));
   try {
     const sessions = new SessionStore(join(dir, "sessions.json"));
@@ -128,9 +128,9 @@ test("worker model switch failure recreates the session", async () => {
       model: { providerID: "provider", modelID: "model" },
     });
 
-    assert.equal(sessionId, "new-worker");
-    assert.equal(created, 1);
-    assert.equal(sessions.get("worker:reply:feishu:chat:e1")?.sessionId, "new-worker");
+    assert.equal(sessionId, "existing-worker");
+    assert.equal(created, 0);
+    assert.equal(sessions.get("worker:reply:feishu:chat:e1")?.sessionId, "existing-worker");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

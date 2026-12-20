@@ -11,6 +11,7 @@ export interface FilterSessionStore {
   get(key: string): SessionRecord | undefined;
   set(key: string, sessionId: string, directory: string, meta?: SessionMeta): void;
   delete(key: string): void;
+  list?(kind?: string): Array<[string, SessionRecord]>;
 }
 
 export interface OpenCodeLlmOptions {
@@ -59,8 +60,10 @@ export class OpenCodeLlmClient implements LlmClient {
     const modelToken = model ? `${model.providerID}-${model.modelID}` : "default";
     const agentToken = `${this.options.agent ?? "default"}:v3`;
     const registryKey = persistentKey
-      ? `filter:${agentToken}:${modelToken}:${persistentKey}`
+      ? `filter:${agentToken}:${persistentKey}`
       : undefined;
+    const legacyPrefix = `filter:${agentToken}:`;
+    const legacySuffix = persistentKey ? `:${persistentKey}` : undefined;
     const sessionChatId = options?.chatId ?? persistentKey;
     const title = `${this.options.titlePrefix}:filter:${agentToken}:${modelToken}:${persistentKey ?? Date.now()}`;
     const timeoutMs = this.options.timeoutMs ?? 60_000;
@@ -87,13 +90,42 @@ export class OpenCodeLlmClient implements LlmClient {
         }
       }
       if (!sessionId && registryKey) {
-        const record = this.options.sessionStore?.get(registryKey);
+        const store = this.options.sessionStore;
+        let record = store?.get(registryKey);
+        if (!record && store?.list && legacyPrefix && legacySuffix) {
+          const legacy = store
+            .list("filter")
+            .find(([key, item]) => {
+              if (!key.startsWith(legacyPrefix) || !key.endsWith(legacySuffix)) return false;
+              const middle = key.slice(legacyPrefix.length, key.length - legacySuffix.length);
+              if (!middle || middle.includes(":")) return false;
+              return !item.directory || item.directory === this.options.directory;
+            });
+          if (legacy) {
+            record = legacy[1];
+            store.set(registryKey, legacy[1].sessionId, legacy[1].directory, {
+              kind: "filter",
+              ...(sessionChatId ? { chatId: sessionChatId } : {}),
+              modelKey: legacy[1].modelKey,
+              ...(legacy[1].createdAt ? { createdAt: legacy[1].createdAt } : {}),
+            });
+            store.delete(legacy[0]);
+            this.logger.info("migrated legacy filter session key", {
+              from: legacy[0],
+              to: registryKey,
+              sessionId: legacy[1].sessionId,
+            });
+          }
+        }
         if (
           record?.sessionId &&
           (!record.directory || record.directory === this.options.directory)
         ) {
           sessionId = record.sessionId;
           this.persistentSessions.set(persistentKey!, sessionId);
+          if (model && record.modelKey && record.modelKey !== modelToken) {
+            await this.switchFilterModel(sessionId, model);
+          }
           this.options.sessionStore?.set(registryKey, record.sessionId, record.directory, {
             kind: "filter",
             ...(sessionChatId ? { chatId: sessionChatId } : {}),
@@ -107,25 +139,46 @@ export class OpenCodeLlmClient implements LlmClient {
         }
       }
       if (sessionId) {
-        const state = await this.sessionState(sessionId);
+        let state = await this.sessionState(sessionId);
         if (state === "busy" || state === "retry") {
-          sessionBusy = true;
-          const error = new Error(`filter session is ${state}`);
-          Object.assign(error, { kind: "session_busy", sessionId });
-          throw error;
+          await this.abortFilterSession(sessionId);
+          const idle = await this.waitForFilterSessionIdle(sessionId);
+          if (!idle) {
+            sessionBusy = true;
+            const error = new Error(`filter session is ${state}`);
+            Object.assign(error, { kind: "session_busy", sessionId });
+            throw error;
+          }
         }
         try {
           await this.clearFilterSession(sessionId);
         } catch (error) {
-          this.persistentSessions.delete(persistentKey!);
-          if (registryKey) this.options.sessionStore?.delete(registryKey);
-          this.logger.warn("failed to prepare persistent filter session; recreating", {
-            sessionId,
-            sessionKey: persistentKey,
-            error: toErrorMessage(error),
-          });
-          await this.deleteFilterSession(sessionId).catch(() => {});
-          sessionId = undefined;
+          const message = toErrorMessage(error);
+          if (/busy|SessionBusyError|aborted|timed out|timeout/i.test(message)) {
+            await this.abortFilterSession(sessionId);
+            await this.waitForFilterSessionIdle(sessionId);
+            try {
+              await this.clearFilterSession(sessionId);
+            } catch (retryError) {
+              this.logger.warn(
+                "failed to clear persistent filter session; reusing session without clearing",
+                {
+                  sessionId,
+                  sessionKey: persistentKey,
+                  error: toErrorMessage(retryError),
+                },
+              );
+            }
+          } else {
+            this.logger.warn(
+              "failed to clear persistent filter session; reusing session without clearing",
+              {
+                sessionId,
+                sessionKey: persistentKey,
+                error: message,
+              },
+            );
+          }
         }
       }
       if (!sessionId) {
@@ -219,6 +272,9 @@ export class OpenCodeLlmClient implements LlmClient {
             ? rawKind
             : "model_error";
       timedOut = kind === "model_timeout";
+      if (sessionId) {
+        await this.abortFilterSession(sessionId);
+      }
       try {
         this.options.onCriticalError?.(error, {
           model: modelLabel,
@@ -257,15 +313,14 @@ export class OpenCodeLlmClient implements LlmClient {
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
-      if (sessionId && !sessionBusy) {
-        if (!persistentKey) {
-          await this.deleteFilterSession(sessionId).catch((error) => {
-            this.logger.warn("failed to delete filter session", {
-              sessionId,
-              error: toErrorMessage(error),
-            });
+      if (sessionId && !sessionBusy && !persistentKey) {
+        if (timedOut) await this.abortFilterSession(sessionId);
+        await this.deleteFilterSession(sessionId).catch((error) => {
+          this.logger.warn("failed to delete filter session", {
+            sessionId,
+            error: toErrorMessage(error),
           });
-        }
+        });
       }
     }
   }
@@ -284,6 +339,50 @@ export class OpenCodeLlmClient implements LlmClient {
     } catch {
       return undefined;
     }
+  }
+
+  private async switchFilterModel(
+    sessionId: string,
+    model: { providerID: string; modelID: string },
+  ): Promise<void> {
+    if (!this.options.bridge.switchModel) return;
+    try {
+      await this.options.bridge.switchModel(sessionId, model);
+    } catch (error) {
+      this.logger.warn("filter model switch failed; using existing session", {
+        sessionId,
+        model: `${model.providerID}/${model.modelID}`,
+        error: toErrorMessage(error),
+      });
+    }
+  }
+
+  private async abortFilterSession(sessionId: string): Promise<void> {
+    if (!this.options.bridge.abort) return;
+    try {
+      await this.options.bridge.abort(sessionId, this.options.directory);
+    } catch (error) {
+      this.logger.warn("filter session abort failed", {
+        sessionId,
+        error: toErrorMessage(error),
+      });
+    }
+  }
+
+  private async waitForFilterSessionIdle(
+    sessionId: string,
+    timeoutMs = 10_000,
+  ): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const state = await this.sessionState(sessionId);
+      if (!state || state === "idle" || state === "unknown") return true;
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 250);
+        timer.unref?.();
+      });
+    }
+    return false;
   }
 
   private async clearFilterSession(sessionId: string): Promise<void> {

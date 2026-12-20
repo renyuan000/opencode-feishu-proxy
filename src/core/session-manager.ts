@@ -528,9 +528,7 @@ export class SessionManager {
             input.model,
             `worker:${input.role}`,
           );
-          if (result === "failed") {
-            modelOk = false;
-          } else if (result === "ok") {
+          if (result === "ok") {
             this.options.sessions.set(key, existing.sessionId, existing.directory, {
               kind: "worker",
               chatId: input.chatId,
@@ -539,6 +537,15 @@ export class SessionManager {
               modelKey: desiredModelKey,
             });
             await this.options.sessions.flush();
+          } else if (result === "failed") {
+            modelOk = true;
+            this.options.logger.warn(
+              "worker model switch failed; keeping existing session and old model",
+              {
+                sessionId: existing.sessionId,
+                role: input.role,
+              },
+            );
           }
         }
 
@@ -673,31 +680,6 @@ export class SessionManager {
     }
   }
 
-  private async resetWorkerSession(
-    key: string,
-    sessionId: string,
-    reason: string,
-  ): Promise<void> {
-    const record = this.options.sessions.get(key);
-    if (!record || record.sessionId !== sessionId) return;
-    this.options.sessions.delete(key);
-    await this.options.sessions.flush();
-    try {
-      await this.options.bridge.archiveSession?.(sessionId, record.directory);
-    } catch (error) {
-      this.options.logger.warn("failed to archive unstuck worker session", {
-        sessionId,
-        reason,
-        error: toErrorMessage(error),
-      });
-    }
-    this.options.logger.warn("worker session reset after failure", {
-      sessionId,
-      role: record.kind,
-      reason,
-    });
-  }
-
   private async abortOnPromptFailure(
     sessionId: string,
     directory: string,
@@ -711,6 +693,26 @@ export class SessionManager {
         error: toErrorMessage(error),
       });
     }
+  }
+
+  private async waitForSessionIdle(
+    sessionId: string,
+    directory: string,
+    timeoutMs = 10_000,
+  ): Promise<boolean> {
+    if (!this.options.bridge.sessionStatus) return true;
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const status = await this.sessionStatus(sessionId, directory).catch(
+        () => "unknown" as const,
+      );
+      if (status === "idle" || status === "unknown") return true;
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 250);
+        timer.unref?.();
+      });
+    }
+    return false;
   }
 
   async runWorker(
@@ -768,15 +770,17 @@ export class SessionManager {
           () => "unknown" as const,
         );
         if (status === "busy" || status === "retry") {
-          this.options.logger.warn("worker session busy before prompt; resetting", {
+          this.options.logger.warn("worker session busy before prompt; aborting and reusing", {
             sessionId,
             role: input.role,
             chatId: input.chatId,
             status,
           });
           await this.abortOnPromptFailure(sessionId, input.directory);
-          await this.resetWorkerSession(key, sessionId, `busy_before_prompt:${status}`);
-          sessionId = await this.createWorkerSession(input);
+          const idle = await this.waitForSessionIdle(sessionId, input.directory);
+          if (!idle) {
+            throw new Error(`worker session is still busy (${status})`);
+          }
         }
       }
       const hydrate =
@@ -821,7 +825,6 @@ export class SessionManager {
         });
         if (aborted) {
           await this.abortOnPromptFailure(sessionId, input.directory);
-          await this.resetWorkerSession(key, sessionId, "prompt_failed");
         }
         throw error;
       } finally {
@@ -873,30 +876,16 @@ export class SessionManager {
         error: toErrorMessage(error),
       });
     }
-    this.options.sessions.delete(key);
-    await this.options.sessions.flush();
-    let archived = false;
-    if (this.options.bridge.archiveSession) {
-      try {
-        await this.options.bridge.archiveSession(sessionId, record.directory);
-        archived = true;
-      } catch (error) {
-        this.options.logger.warn("stuck session archive failed", {
-          sessionId,
-          reason,
-          error: toErrorMessage(error),
-        });
-      }
-    }
-    this.options.logger.warn("stuck session recovered", {
+    const idle = await this.waitForSessionIdle(sessionId, record.directory);
+    this.options.logger.warn("stuck session aborted; reusing existing session", {
       key,
       sessionId,
       reason,
       kind: record.kind,
       chatId: record.chatId,
-      archived,
+      idle,
     });
-    return { key, record, archived };
+    return { key, record, archived: false };
   }
 
   async abortSession(sessionId: string, directory?: string): Promise<void> {
@@ -1140,13 +1129,13 @@ export class SessionManager {
           };
         }
       | undefined;
-    const list = client?.experimental?.session?.list;
-    if (typeof list !== "function") return 0;
+    const sessionClient = client?.experimental?.session;
+    if (typeof sessionClient?.list !== "function") return 0;
     const prefix = this.options.config.opencode?.sessionTitlePrefix ?? "atme";
     const search = `${prefix}:filter:`;
     let result: { data?: unknown; error?: unknown } | undefined;
     try {
-      result = await list({ search, limit: 200 });
+      result = await sessionClient.list({ search, limit: 200 });
     } catch (error) {
       this.options.logger.warn("legacy filter session list failed", {
         error: toErrorMessage(error),
