@@ -323,7 +323,7 @@ Conclusions:
 ### P0 / Harness reliability（剩余）
 
 - 真实飞书 + 真实 OpenCode 的完整闭环仍需手动/专用环境回归（本地“审批→执行→测试→diff”门禁已进 CI：`npm run e2e:execution`；真实环境只读 `e2e:smoke` 与手动 workflow 已提供）。
-- 旧任务（`needs_info/group_scan`）仍需按需清理/归档；旧 OpenCode session 已对账/清理（失效映射、child、长期空闲 filter/coordinator/group/worker、一次性 filter session）；原始消息 retention 当前部署 `enabled=false`（部署决策）。
+- 旧任务（`needs_info/group_scan`）仍需按需清理/归档；旧 OpenCode session 已对账/清理（失效映射、child、长期空闲 filter session、一次性 filter session）；coordinator/group/worker 持久会话不参与空闲清理；原始消息 retention 当前部署 `enabled=false`（部署决策）。
 - 旧筛选失败批次（无 `cardMessageId`）的兼容迁移：基本已 moot（`loadFailedBatches` 超过 1 小时即丢弃，旧批次早已过期）。
 
 ### 已完成（2026-12-19 校准）

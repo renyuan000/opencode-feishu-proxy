@@ -916,7 +916,7 @@ Context Manifest：告诉模型这次到底带了什么、缺了什么、是否�
 - `group-knowledge.json` 增加 `terms` 和 `sessionEpoch`
 - 旧 `group-profile.json` 自动迁移，缺省 `terms={}`、`sessionEpoch=1`
 - 产品画像自动生成基础术语，例如“指纹=资产指纹识别”
-- 群职责/画像语义变化时自动升 `sessionEpoch`
+- 群职责/方向/关键词/工作空间由 owner 显式变更时升 `sessionEpoch`；画像/摘要自动刷新不升代际
 - SessionKey 追加 `:e<epoch>`，新 epoch 使用新的 coordinator/worker session
 - 回复 prompt 分为：
   - `可信系统上下文`
@@ -1123,7 +1123,7 @@ owner 私聊、审批、跨群汇总不再放在一个全局 LLM session，而�
 - 私聊每 `summaryEveryMessages` 条更新一次摘要
 - 摘要只保留偏好、决策、目标、未解决问题，不保存寒暄和敏感信息
 - 私聊 prompt 注入 `私聊长期上下文`
-- 偏好/决策变化时升私聊 `sessionEpoch`
+- 私聊偏好/决策变化只更新 `dm-context.json` 并通过 prompt 注入，不自动升 `sessionEpoch`
 - 私聊 session 长期复用；失效时用 DM context 重建
 - DM context 和群 context 隔离，跨群信息只通过显式 owner target / 汇总进入
 
