@@ -79,7 +79,7 @@ export class GroupKnowledgeService {
                 terms,
                 ownerDirection,
                 ownerKeywords,
-                sessionEpoch: (existing?.sessionEpoch ?? 1) + (semanticChanged ? 1 : 0),
+                sessionEpoch: existing?.sessionEpoch ?? 1,
                 source: explicit ? "owner" : "inferred",
                 confidence: explicit ? 1 : features.length > 0 ? 0.6 : 0.3,
                 updatedAt: Date.now(),

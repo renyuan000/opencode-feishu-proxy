@@ -1,6 +1,16 @@
 import type { Logger } from "./logger.js";
 import type { OpenCodeBridge } from "./opencode.js";
 import type { PermissionView } from "./types.js";
+interface PermissionRequest {
+    requestID: string;
+    permission: string;
+    patterns: string[];
+    sessionID: string;
+    directory?: string;
+    metadata?: Record<string, unknown>;
+    createdAt?: number;
+    source?: "legacy" | "v2";
+}
 export interface PermissionBridgeOptions {
     bridge: OpenCodeBridge;
     sendToOwner(text: string): Promise<boolean>;
@@ -14,6 +24,12 @@ export interface PermissionBridgeOptions {
     logger: Logger;
 }
 export declare function parsePermissionReply(text: string): "allow" | "deny" | undefined;
+export declare function parseExplicitPermissionReply(text: string): "allow" | "deny" | undefined;
+export declare function requiresExplicitPermissionApproval(view: {
+    permission: string;
+    patterns: string[];
+}): boolean;
+export declare function pendingRequestText(request: PermissionRequest): string;
 export declare class PermissionBridge {
     private readonly options;
     private pending;
@@ -33,8 +49,14 @@ export declare class PermissionBridge {
     private handleReplied;
     private notifyPendingChanged;
     private handleRequest;
+    pendingRequests(): Array<{
+        requestId: string;
+        permission: string;
+        patterns: string[];
+    }>;
     pendingViews(sessionId?: string): PermissionView[];
     requestView(requestId: string): PermissionView | undefined;
     reply(arg: string, reply: "once" | "always" | "reject"): Promise<string>;
     stop(): void;
 }
+export {};

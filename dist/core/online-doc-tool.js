@@ -302,6 +302,85 @@ export function buildSheetDiffLines(range, values, previous) {
     }
     return lines;
 }
+function recordsToRows(headers, records) {
+    const rows = [];
+    for (const record of records) {
+        const row = new Array(headers.length).fill("");
+        const unknown = [];
+        const assigned = new Set();
+        for (const [key, value] of Object.entries(record)) {
+            const index = matchHeaderIndex(headers, key);
+            if (index < 0 || assigned.has(index)) {
+                unknown.push(key);
+                continue;
+            }
+            assigned.add(index);
+            row[index] = cellText(value);
+        }
+        if (unknown.length > 0) {
+            return {
+                error: `records 中有表头不存在、匹配不唯一或重复的列：${unknown.join("、")}；可用表头：${headers.join("、")}`,
+            };
+        }
+        rows.push(row);
+    }
+    return { rows };
+}
+export async function buildAppendPreviewLines(platform, url, call) {
+    if (call.action !== "append" && call.action !== "append_row")
+        return [];
+    const structure = await readSheetStructure(platform, url, call.sheet, true);
+    if (!structure.ok)
+        return [];
+    const sheetLabel = structure.sheetTitle ?? structure.sheetId ?? "";
+    let rows;
+    let columns = 0;
+    if (call.action === "append_row") {
+        if (!call.records || call.records.length === 0)
+            return [];
+        const headers = structure.headers ?? [];
+        if (headers.length === 0)
+            return [];
+        const mapped = recordsToRows(headers, call.records);
+        if ("error" in mapped)
+            return [`列映射错误：${mapped.error}`];
+        rows = mapped.rows;
+        columns = headers.length;
+    }
+    else if (call.values) {
+        rows = call.values.map((row) => (Array.isArray(row) ? row.map((cell) => cellText(cell)) : []));
+        columns = rows.reduce((max, row) => Math.max(max, row.length), 0);
+    }
+    if (!rows || rows.length === 0 || columns === 0)
+        return [];
+    const lastDataRow = structure.lastDataRow;
+    const lines = [];
+    if (lastDataRow !== undefined) {
+        const startRow = lastDataRow + 1;
+        const endRow = startRow + rows.length - 1;
+        lines.push(`将追加到：${sheetLabel ? `${sheetLabel}!` : ""}A${startRow}:${columnLetter(columns)}${endRow}`);
+    }
+    else {
+        lines.push("将追加到：表尾（未确定最后数据行，写入前会重新校验）");
+    }
+    if (call.action === "append_row") {
+        const headers = (structure.headers ?? []).slice(0, columns);
+        for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
+            const row = rows[rowIndex];
+            const parts = [];
+            for (let col = 0; col < columns; col += 1) {
+                const header = headers[col] || columnLetter(col + 1);
+                const value = row[col] ?? "";
+                if (!value)
+                    continue;
+                parts.push(`${header}=${truncate(value.replace(/\n/g, " "), 120)}`);
+            }
+            if (parts.length > 0)
+                lines.push(`第 ${rowIndex + 1} 行：${parts.join("；")}`);
+        }
+    }
+    return lines;
+}
 export function isSheetWrite(call) {
     return ["write", "formula", "append", "append_row"].includes(call.action);
 }
@@ -352,31 +431,17 @@ export async function executeOnlineDocToolCall(platform, call, input) {
             if (headers.length === 0) {
                 return { ok: false, action: "append_row", url, error: "未识别到表头，请先查看 structure 或改用 append 指定 values" };
             }
-            const rows = [];
-            for (const record of call.records) {
-                const row = new Array(headers.length).fill("");
-                const unknown = [];
-                const assigned = new Set();
-                for (const [key, value] of Object.entries(record)) {
-                    const index = matchHeaderIndex(headers, key);
-                    if (index < 0 || assigned.has(index)) {
-                        unknown.push(key);
-                        continue;
-                    }
-                    assigned.add(index);
-                    row[index] = cellText(value);
-                }
-                if (unknown.length > 0) {
-                    return {
-                        ok: false,
-                        action: "append_row",
-                        url,
-                        error: `records 中有表头不存在、匹配不唯一或重复的列：${unknown.join("、")}；可用表头：${headers.join("、")}`,
-                        headers,
-                    };
-                }
-                rows.push(row);
+            const mapped = recordsToRows(headers, call.records);
+            if ("error" in mapped) {
+                return {
+                    ok: false,
+                    action: "append_row",
+                    url,
+                    error: mapped.error,
+                    headers,
+                };
             }
+            const rows = mapped.rows;
             const cellCount = rows.reduce((sum, row) => sum + row.length, 0);
             if (cellCount > 2_000) {
                 return { ok: false, action: "append_row", url, error: "追加数据过多（>2000 个单元格），请分批追加" };

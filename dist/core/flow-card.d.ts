@@ -17,6 +17,7 @@ export interface FlowPermissionItem {
 export type FlowCardState = "streaming" | "waiting" | "done";
 export interface FlowCardViewInput {
     text: string;
+    finalText?: string;
     state: FlowCardState;
     expanded: boolean;
     permissions: FlowPermissionItem[];
@@ -54,6 +55,7 @@ export declare class FlowCard {
     private failed;
     private expanded;
     private lastError;
+    private finalizedText?;
     constructor(options: FlowCardOptions);
     get messageId(): string | undefined;
     get active(): boolean;

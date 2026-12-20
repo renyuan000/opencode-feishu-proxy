@@ -969,50 +969,6 @@ export class SessionManager {
         await this.sweepLegacyFilterSessions(now);
         const archiveMs = this.options.config.subagents.archiveAfterDays * 86_400_000;
         const deleteMs = this.options.config.subagents.deleteAfterDays * 86_400_000;
-        for (const [key, record] of this.options.sessions.list()) {
-            if (record.kind !== "coordinator" && record.kind !== "group" && record.kind !== "worker") {
-                continue;
-            }
-            const lastActive = record.updatedAt || record.createdAt || 0;
-            if (now - lastActive < archiveMs)
-                continue;
-            if (this.options.bridge.sessionStatus) {
-                const status = await this.options.bridge
-                    .sessionStatus(record.sessionId, record.directory)
-                    .catch(() => "unknown");
-                if (status === "busy" || status === "retry")
-                    continue;
-            }
-            try {
-                let archived = false;
-                if (this.options.bridge.archiveSession) {
-                    archived = await this.options.bridge
-                        .archiveSession(record.sessionId, record.directory)
-                        .then(() => true)
-                        .catch(() => false);
-                }
-                if (!archived) {
-                    if (now - lastActive < deleteMs)
-                        continue;
-                    await this.options.bridge.deleteSession(record.sessionId);
-                }
-                this.options.sessions.delete(key);
-                this.options.logger.info("idle persistent session retired", {
-                    key,
-                    sessionId: record.sessionId,
-                    kind: record.kind,
-                    idleDays: Math.round((now - lastActive) / 86_400_000),
-                    archived,
-                });
-            }
-            catch (error) {
-                this.options.logger.warn("persistent session cleanup failed", {
-                    sessionId: record.sessionId,
-                    kind: record.kind,
-                    error: toErrorMessage(error),
-                });
-            }
-        }
         for (const [key, record] of this.options.sessions.list("filter")) {
             const lastActive = record.updatedAt || record.createdAt || 0;
             if (now - lastActive < archiveMs)

@@ -315,6 +315,7 @@ export declare class ProxyRuntime {
     private onCardActionFailure;
     private sendOwnerCommandReply;
     private applyKnownProjectPermissions;
+    private backfillKnownProjects;
     private rememberProjectsFromMessage;
     private existingDirectoryForCandidate;
     private bindOwnerFlowCardSession;
@@ -334,6 +335,7 @@ export declare class ProxyRuntime {
     private buildDocWriteResultView;
     private buildDocWriteFailureView;
     private confirmOnlineDocWrite;
+    private removeLastDocWriteRequest;
     private isDocWriteResendIntent;
     private handleDocWriteResend;
     private handleDocWriteConfirmAction;
