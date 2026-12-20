@@ -1,3 +1,5 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { Logger } from "../../core/logger.js";
 import type {
   OnlineDocumentInfo,
@@ -12,6 +14,7 @@ import type { LarkClientLike } from "./adapter.js";
 export interface FeishuDocumentReaderOptions {
   client: LarkClientLike;
   logger: Logger;
+  backupDir?: string;
 }
 
 function columnLetter(index: number): string {
@@ -168,11 +171,35 @@ export class FeishuDocumentReader {
           sheet.gridProperties?.columnCount ??
           0,
       );
+      const frozenRowCount = Number(
+        sheet.frozen_row_count ??
+          sheet.frozenRowCount ??
+          sheet.grid_properties?.frozen_row_count ??
+          sheet.gridProperties?.frozenRowCount ??
+          0,
+      );
+      const rawMerges = Array.isArray(sheet.merges) ? sheet.merges : [];
+      const merges = rawMerges
+        .map((merge: any) => ({
+          startRow: Number(merge.startRowIndex ?? merge.startRow ?? 0),
+          startColumn: Number(merge.startColumnIndex ?? merge.startColumn ?? 0),
+          rowCount: Number(merge.rowCount ?? 1),
+          columnCount: Number(merge.columnCount ?? 1),
+        }))
+        .filter(
+          (merge: any) =>
+            Number.isFinite(merge.startRow) &&
+            Number.isFinite(merge.startColumn) &&
+            merge.rowCount > 0 &&
+            merge.columnCount > 0,
+        );
       sheets.push({
         id,
         title: typeof sheet.title === "string" && sheet.title ? sheet.title : id,
         ...(rowCount > 0 ? { rowCount } : {}),
         ...(columnCount > 0 ? { columnCount } : {}),
+        ...(frozenRowCount > 0 ? { frozenRowCount } : {}),
+        ...(merges.length > 0 ? { merges } : {}),
       });
     }
     return {
@@ -279,6 +306,287 @@ export class FeishuDocumentReader {
     }
   }
 
+  private async readRangeValues(
+    token: string,
+    fullRange: string,
+    options: { raw?: boolean } = {},
+  ): Promise<unknown[][] | undefined> {
+    const response = await this.options.client.request({
+      method: "GET",
+      url: `/open-apis/sheets/v2/spreadsheets/${encodeURIComponent(token)}/values/${encodeURIComponent(fullRange)}`,
+      params: options.raw
+        ? { valueRenderOption: "UnformattedValue", dateTimeRenderOption: "FormattedString" }
+        : { valueRenderOption: "ToString", dateTimeRenderOption: "FormattedString" },
+    });
+    if (response?.code !== 0) return undefined;
+    const values = response?.data?.valueRange?.values ?? response?.data?.values ?? [];
+    return Array.isArray(values) ? (values as unknown[][]) : [];
+  }
+
+  private parseGrid(range: string): {
+    sheetId: string;
+    startRow: number;
+    startColumn: number;
+    endRow: number;
+    endColumn: number;
+  } | undefined {
+    const match = range.match(/^(.*)!\$?([A-Za-z]{1,3})\$?(\d+)(?::\$?([A-Za-z]{1,3})\$?(\d+))?$/);
+    if (!match) return undefined;
+    const columns = (value: string): number => {
+      let number = 0;
+      for (const char of value.toUpperCase()) {
+        number = number * 26 + (char.charCodeAt(0) - 64);
+      }
+      return number;
+    };
+    const startColumn = columns(match[2]!);
+    const startRow = Number(match[3]);
+    const endColumn = match[4] ? columns(match[4]) : startColumn;
+    const endRow = match[5] ? Number(match[5]) : startRow;
+    if (
+      !Number.isFinite(startRow) ||
+      !Number.isFinite(endRow) ||
+      startColumn < 1 ||
+      endColumn < startColumn ||
+      startRow < 1 ||
+      endRow < startRow
+    ) {
+      return undefined;
+    }
+    return { sheetId: match[1]!, startRow, startColumn, endRow, endColumn };
+  }
+
+  private mergeRange(merge: NonNullable<OnlineSheetInfo["merges"]>[number]): {
+    startRow: number;
+    startColumn: number;
+    endRow: number;
+    endColumn: number;
+  } {
+    return {
+      startRow: merge.startRow + 1,
+      startColumn: merge.startColumn + 1,
+      endRow: merge.startRow + merge.rowCount,
+      endColumn: merge.startColumn + merge.columnCount,
+    };
+  }
+
+  private intersection(
+    a: { startRow: number; startColumn: number; endRow: number; endColumn: number },
+    b: { startRow: number; startColumn: number; endRow: number; endColumn: number },
+  ): boolean {
+    return (
+      a.startRow <= b.endRow &&
+      a.endRow >= b.startRow &&
+      a.startColumn <= b.endColumn &&
+      a.endColumn >= b.startColumn
+    );
+  }
+
+  private contains(
+    outer: { startRow: number; startColumn: number; endRow: number; endColumn: number },
+    inner: { startRow: number; startColumn: number; endRow: number; endColumn: number },
+  ): boolean {
+    return (
+      inner.startRow >= outer.startRow &&
+      inner.endRow <= outer.endRow &&
+      inner.startColumn >= outer.startColumn &&
+      inner.endColumn <= outer.endColumn
+    );
+  }
+
+  private mergeConflicts(
+    sheet: OnlineSheetInfo,
+    target: { startRow: number; startColumn: number; endRow: number; endColumn: number },
+  ): { partial: number[]; covered: number[] } {
+    const partial: number[] = [];
+    const covered: number[] = [];
+    for (const merge of sheet.merges ?? []) {
+      const grid = this.mergeRange(merge);
+      if (!this.intersection(target, grid)) continue;
+      if (this.contains(target, grid)) covered.push(merge.startRow + 1);
+      else partial.push(merge.startRow + 1);
+    }
+    return { partial, covered };
+  }
+
+  private async saveBackup(input: {
+    url: string;
+    sheetId: string;
+    sheetTitle?: string;
+    range: string;
+    values: unknown[][];
+    nextValues: unknown[][];
+    rowSnapshot: { range: string; values: unknown[][] };
+    merges: NonNullable<OnlineSheetInfo["merges"]>;
+    action: "write" | "append";
+  }): Promise<string | undefined> {
+    if (!this.options.backupDir) return undefined;
+    try {
+      await mkdir(this.options.backupDir, { recursive: true });
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+      const path = join(
+        this.options.backupDir,
+        `${stamp}_${input.sheetId}_${Math.random().toString(36).slice(2, 8)}.json`,
+      );
+      await writeFile(
+        path,
+        JSON.stringify(
+          {
+            version: 1,
+            createdAt: Date.now(),
+            ...input,
+          },
+          null,
+          2,
+        ),
+        { encoding: "utf8", mode: 0o600 },
+      );
+      return path;
+    } catch (error) {
+      this.options.logger.warn("failed to save sheet write backup", {
+        url: input.url,
+        range: input.range,
+        error: toErrorMessage(error),
+      });
+      return undefined;
+    }
+  }
+
+  private async detectTableColumns(
+    token: string,
+    sheet: OnlineSheetInfo,
+  ): Promise<number> {
+    const cap = Math.max(1, Math.min(52, sheet.columnCount ?? 26));
+    const lastColumn = columnLetter(cap);
+    const values = await this.readRangeValues(token, `${sheet.id}!A1:${lastColumn}10`);
+    if (!values) return cap;
+    let columns = 1;
+    for (const row of values) {
+      if (!Array.isArray(row)) continue;
+      for (let index = row.length - 1; index >= 0; index -= 1) {
+        const cell = row[index];
+        if (cell !== null && cell !== undefined && String(cell).trim() !== "") {
+          columns = Math.max(columns, index + 1);
+          break;
+        }
+      }
+    }
+    return Math.max(1, Math.min(cap, columns));
+  }
+
+  private async findLastDataRow(
+    token: string,
+    sheet: OnlineSheetInfo,
+    columns: number,
+  ): Promise<number> {
+    const rowCount = Math.max(1, sheet.rowCount ?? 1000);
+    const lastColumn = columnLetter(columns);
+    const rowsPerRead = Math.max(1, Math.min(500, Math.floor(5000 / Math.max(1, columns))));
+    let end = rowCount;
+    let lastDataRow = 0;
+    for (let attempt = 0; end >= 1 && attempt < 40; attempt += 1) {
+      const start = Math.max(1, end - rowsPerRead + 1);
+      const values = await this.readRangeValues(
+        token,
+        `${sheet.id}!A${start}:${lastColumn}${end}`,
+      );
+      if (values) {
+        for (let index = values.length - 1; index >= 0; index -= 1) {
+          const row = values[index];
+          if (
+            Array.isArray(row) &&
+            row.some((cell) => cell !== null && cell !== undefined && String(cell).trim() !== "")
+          ) {
+            lastDataRow = start + index;
+            break;
+          }
+        }
+      }
+      if (lastDataRow > 0) break;
+      end = start - 1;
+    }
+    for (const merge of sheet.merges ?? []) {
+      const grid = this.mergeRange(merge);
+      if (grid.startRow <= lastDataRow && grid.endRow > lastDataRow) {
+        lastDataRow = grid.endRow;
+      }
+    }
+    return lastDataRow;
+  }
+
+  private normalizeCell(value: unknown): string {
+    if (value === null || value === undefined) return "";
+    return String(value).trim();
+  }
+
+  private rowsMatch(actual: unknown[][], expected: unknown[][]): boolean {
+    if (actual.length < expected.length) return false;
+    for (let row = 0; row < expected.length; row += 1) {
+      const a: unknown[] = Array.isArray(actual[row]) ? (actual[row] ?? []) : [];
+      const e: unknown[] = Array.isArray(expected[row]) ? (expected[row] ?? []) : [];
+      const width = Math.max(a.length, e.length);
+      for (let col = 0; col < width; col += 1) {
+        if (this.normalizeCell(a[col]) !== this.normalizeCell(e[col])) return false;
+      }
+    }
+    return true;
+  }
+
+  private async writeValues(
+    token: string,
+    range: string,
+    values: unknown[][],
+  ): Promise<{ ok: boolean; updatedCells?: number; code?: number; msg?: string }> {
+    const response = await this.options.client.request({
+      method: "PUT",
+      url: `/open-apis/sheets/v2/spreadsheets/${encodeURIComponent(token)}/values`,
+      data: { valueRange: { range, values } },
+    });
+    if (response?.code !== 0) {
+      return {
+        ok: false,
+        ...(typeof response?.code === "number" ? { code: response.code } : {}),
+        ...(typeof response?.msg === "string" ? { msg: response.msg } : {}),
+      };
+    }
+    return {
+      ok: true,
+      ...(typeof response?.data?.updatedCells === "number"
+        ? { updatedCells: response.data.updatedCells }
+        : {}),
+    };
+  }
+
+  private async rowSnapshot(
+    token: string,
+    sheet: OnlineSheetInfo,
+    startRow: number,
+    endRow: number,
+  ): Promise<{ range: string; values: unknown[][] } | undefined> {
+    const columns = Math.max(1, Math.min(52, sheet.columnCount ?? 26));
+    const range = `${sheet.id}!A${startRow}:${columnLetter(columns)}${endRow}`;
+    const values = await this.readRangeValues(token, range, { raw: true });
+    if (!values) return undefined;
+    return { range, values };
+  }
+
+  private validateDimensions(
+    fullRange: string,
+    values: unknown[][],
+  ): boolean {
+    const grid = this.parseGrid(fullRange);
+    if (!grid) return false;
+    const rows = values.length;
+    const columns = values.reduce(
+      (max, row) => Math.max(max, Array.isArray(row) ? row.length : 0),
+      0,
+    );
+    if (rows === 0 || columns === 0) return false;
+    if (rows !== grid.endRow - grid.startRow + 1) return false;
+    if (columns !== grid.endColumn - grid.startColumn + 1) return false;
+    return values.every((row) => Array.isArray(row) && row.length === columns);
+  }
+
   async writeSheetRange(
     url: string,
     sheetRef: string | undefined,
@@ -293,26 +601,92 @@ export class FeishuDocumentReader {
       const sheet = this.resolveSheet(meta.sheets, sheetRef);
       if (!sheet) return undefined;
       const fullRange = this.normalizeRange(sheet.id, range);
-      const response = await this.options.client.request({
-        method: "PUT",
-        url: `/open-apis/sheets/v2/spreadsheets/${encodeURIComponent(target.token)}/values`,
-        data: { valueRange: { range: fullRange, values } },
-      });
-      if (response?.code !== 0) {
-        this.options.logger.warn("Feishu sheet range write failed", {
+      const grid = this.parseGrid(fullRange);
+      if (!grid) return undefined;
+      if (
+        grid.endRow > Math.max(1, sheet.rowCount ?? grid.endRow) ||
+        grid.endColumn > Math.max(1, sheet.columnCount ?? grid.endColumn)
+      ) {
+        this.options.logger.warn("Feishu sheet write range is outside sheet bounds", {
           url,
           range: fullRange,
-          code: response?.code,
-          msg: response?.msg,
         });
         return undefined;
       }
-      const updatedCells = response?.data?.updatedCells;
+      if (!this.validateDimensions(fullRange, values)) {
+        this.options.logger.warn("Feishu sheet write values do not match range dimensions", {
+          url,
+          range: fullRange,
+        });
+        return undefined;
+      }
+      const conflicts = this.mergeConflicts(sheet, grid);
+      if (conflicts.partial.length > 0) {
+        this.options.logger.warn("Feishu sheet write partially overlaps merged cells; refusing", {
+          url,
+          range: fullRange,
+          partialMerges: conflicts.partial,
+        });
+        return undefined;
+      }
+      const previous = await this.readRangeValues(target.token, fullRange, { raw: true });
+      if (!previous) {
+        this.options.logger.warn("Feishu sheet write aborted: failed to read previous values", {
+          url,
+          range: fullRange,
+        });
+        return undefined;
+      }
+      const snapshot = await this.rowSnapshot(target.token, sheet, grid.startRow, grid.endRow);
+      if (!snapshot) {
+        this.options.logger.warn("Feishu sheet write aborted: failed to read row backup", {
+          url,
+          range: fullRange,
+        });
+        return undefined;
+      }
+      const backupPath = await this.saveBackup({
+        url,
+        sheetId: sheet.id,
+        sheetTitle: sheet.title,
+        range: fullRange,
+        values: previous,
+        nextValues: values,
+        rowSnapshot: snapshot,
+        merges: conflicts.covered.length > 0 || conflicts.partial.length > 0
+          ? (sheet.merges ?? []).filter((merge) => {
+              const m = this.mergeRange(merge);
+              return this.intersection(grid, m);
+            })
+          : [],
+        action: "write",
+      });
+      const written = await this.writeValues(target.token, fullRange, values);
+      if (!written.ok) {
+        this.options.logger.warn("Feishu sheet range write failed", {
+          url,
+          range: fullRange,
+          code: written.code,
+          msg: written.msg,
+        });
+        return undefined;
+      }
+      const actual = await this.readRangeValues(target.token, fullRange, { raw: true });
+      if (!actual || !this.rowsMatch(actual, values)) {
+        this.options.logger.warn("Feishu sheet write verification failed; restoring backup", {
+          url,
+          range: fullRange,
+          backupPath,
+        });
+        await this.writeValues(target.token, fullRange, previous).catch(() => undefined);
+        return undefined;
+      }
       return {
         url,
         sheetId: sheet.id,
         range: fullRange,
-        ...(typeof updatedCells === "number" ? { updatedCells } : {}),
+        ...(written.updatedCells !== undefined ? { updatedCells: written.updatedCells } : {}),
+        ...(backupPath ? { backupPath } : {}),
       };
     } catch (error) {
       this.options.logger.warn("Feishu sheet range write failed", { url, error: toErrorMessage(error) });
@@ -333,29 +707,96 @@ export class FeishuDocumentReader {
       const sheet = this.resolveSheet(meta.sheets, sheetRef);
       if (!sheet) return undefined;
       const width = values.reduce((max, row) => Math.max(max, Array.isArray(row) ? row.length : 0), 1);
-      const range = `${sheet.id}!A1:${columnLetter(width)}1`;
-      const response = await this.options.client.request({
-        method: "POST",
-        url: `/open-apis/sheets/v2/spreadsheets/${encodeURIComponent(target.token)}/values_append`,
-        data: { valueRange: { range, values } },
-      });
-      if (response?.code !== 0) {
-        this.options.logger.warn("Feishu sheet append failed", {
+      const columns = await this.detectTableColumns(target.token, sheet);
+      const lastColumn = columnLetter(width);
+      const lastDataRow = await this.findLastDataRow(target.token, sheet, columns);
+      const startRow = lastDataRow + 1;
+      const endRow = startRow + values.length - 1;
+      if (endRow > Math.max(1, sheet.rowCount ?? endRow)) {
+        this.options.logger.warn("Feishu sheet append exceeds sheet row count", {
           url,
-          range,
-          code: response?.code,
-          msg: response?.msg,
+          startRow,
+          endRow,
+          rowCount: sheet.rowCount,
         });
         return undefined;
       }
-      const updatedRange =
-        response?.data?.tableRange ??
-        response?.data?.updatedRange ??
-        response?.data?.valueRange?.range;
+      const fullRange = `${sheet.id}!A${startRow}:${lastColumn}${endRow}`;
+      const grid = { startRow, startColumn: 1, endRow, endColumn: width };
+      const conflicts = this.mergeConflicts(sheet, grid);
+      if (conflicts.partial.length > 0 || conflicts.covered.length > 0) {
+        this.options.logger.warn("Feishu sheet append intersects merged cells; refusing", {
+          url,
+          range: fullRange,
+          merges: [...conflicts.partial, ...conflicts.covered],
+        });
+        return undefined;
+      }
+      const previous = await this.readRangeValues(target.token, fullRange, { raw: true });
+      if (!previous) {
+        this.options.logger.warn("Feishu sheet append aborted: failed to read target values", {
+          url,
+          range: fullRange,
+        });
+        return undefined;
+      }
+      const nonEmpty = previous.some(
+        (row) =>
+          Array.isArray(row) &&
+          row.some((cell) => cell !== null && cell !== undefined && String(cell).trim() !== ""),
+      );
+      if (nonEmpty) {
+        this.options.logger.warn("Feishu sheet append target row is not empty; refusing", {
+          url,
+          range: fullRange,
+          lastDataRow,
+        });
+        return undefined;
+      }
+      const snapshot = await this.rowSnapshot(target.token, sheet, startRow, endRow);
+      if (!snapshot) {
+        this.options.logger.warn("Feishu sheet append aborted: failed to read row backup", {
+          url,
+          range: fullRange,
+        });
+        return undefined;
+      }
+      const backupPath = await this.saveBackup({
+        url,
+        sheetId: sheet.id,
+        sheetTitle: sheet.title,
+        range: fullRange,
+        values: previous,
+        nextValues: values,
+        rowSnapshot: snapshot,
+        merges: [],
+        action: "append",
+      });
+      const written = await this.writeValues(target.token, fullRange, values);
+      if (!written.ok) {
+        this.options.logger.warn("Feishu sheet append failed", {
+          url,
+          range: fullRange,
+          code: written.code,
+          msg: written.msg,
+        });
+        return undefined;
+      }
+      const actual = await this.readRangeValues(target.token, fullRange, { raw: true });
+      if (!actual || !this.rowsMatch(actual, values)) {
+        this.options.logger.warn("Feishu sheet append verification failed; restoring backup", {
+          url,
+          range: fullRange,
+          backupPath,
+        });
+        await this.writeValues(target.token, fullRange, previous).catch(() => undefined);
+        return undefined;
+      }
       return {
         url,
         sheetId: sheet.id,
-        ...(typeof updatedRange === "string" ? { updatedRange } : {}),
+        updatedRange: fullRange,
+        ...(backupPath ? { backupPath } : {}),
       };
     } catch (error) {
       this.options.logger.warn("Feishu sheet append failed", { url, error: toErrorMessage(error) });

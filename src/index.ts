@@ -35,6 +35,7 @@ const plugin = {
         config: loaded.config.platforms.feishu,
         appSecret,
         logger: logger.child("feishu"),
+        backupDir: join(stateDir, "sheet-backups"),
       });
       const events = new FeishuEventSource({
         config: loaded.config.platforms.feishu,

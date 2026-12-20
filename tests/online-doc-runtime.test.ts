@@ -53,6 +53,7 @@ class Adapter implements PlatformAdapter {
   reads: Array<{ url: string; sheet?: string; range?: string }> = [];
   writes: Array<{ url: string; sheet?: string; range?: string; values?: unknown[][] }> = [];
   appends: Array<{ url: string; sheet?: string; values?: unknown[][] }> = [];
+  updates: Array<{ messageId: string; message: OutboundMessage }> = [];
   rendered = 0;
   recalled: string[] = [];
   async start(): Promise<void> {}
@@ -72,6 +73,9 @@ class Adapter implements PlatformAdapter {
   }
   async recallMessage(_chatId: string, messageId: string): Promise<void> {
     this.recalled.push(messageId);
+  }
+  async updateMessage(messageId: string, message: OutboundMessage): Promise<void> {
+    this.updates.push({ messageId, message });
   }
   renderNotification(view: NotificationView): OutboundMessage {
     this.rendered += 1;
@@ -179,6 +183,8 @@ test("owner DM write request asks for card confirmation then executes and return
     const card = adapter.replies[0];
     assert.equal(card?.kind, "card");
     assert.match(JSON.stringify(card), /确认写入在线表格/);
+    assert.match(JSON.stringify(card), /变更差异/);
+    assert.match(JSON.stringify(card), /B2/);
     assert.match(JSON.stringify(card), /doc_write_confirm/);
     assert.match(JSON.stringify(card), /doc_write_cancel/);
     assert.equal(adapter.rendered, 1);
@@ -191,21 +197,34 @@ test("owner DM write request asks for card confirmation then executes and return
       taskId,
       action: "doc_write_confirm",
       chatId: "p2p",
-      messageId: "card_1",
+      messageId: "reply_1",
       actor: { platform: "feishu", id: "owner" },
     });
     assert.equal(confirmed.ok, true);
-    assert.equal(confirmed.deleteMessage, true);
-    await waitFor(() => adapter.writes.length === 1 && adapter.replies.length >= 2);
+    assert.notEqual(confirmed.deleteMessage, true);
+    assert.equal(adapter.recalled.includes("reply_1"), false);
+    assert.match(JSON.stringify(adapter.updates.at(-1)?.message), /正在写入在线表格/);
+    await waitFor(
+      () =>
+        adapter.writes.length === 1 &&
+        adapter.replies.length >= 2 &&
+        adapter.updates.some((item) => JSON.stringify(item.message).includes("在线表格写入成功")),
+    );
     assert.equal(adapter.writes[0]?.range, "B2");
     assert.deepEqual(adapter.writes[0]?.values, [["42"]]);
+    const successCard = adapter.updates.find((item) =>
+      JSON.stringify(item.message).includes("在线表格写入成功"),
+    );
+    assert.equal(successCard?.messageId, "reply_1");
+    assert.match(JSON.stringify(successCard?.message), /已写入/);
     assert.match(JSON.stringify(adapter.replies.at(-1)), /已把日志表 B2 改为 42/);
     assert.equal(bridge.prompts.length, 2);
     assert.match(bridge.prompts[0]!, /在线表格工具规则/);
     assert.ok(bridge.prompts[0]!.includes("未自动拉取单元格内容"));
     await runtime.stop();
+    await new Promise((resolve) => setTimeout(resolve, 20));
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 });
   }
 });
 
@@ -536,4 +555,65 @@ test("stopping while a confirmation is pending does not persist cancellation", a
   assert.equal(adapter.recalled.length, 1);
   assert.equal(adapter.writes.length, 0);
   await rm(dir, { recursive: true, force: true });
+});
+
+test("timed-out doc write keeps an expired card and 重发确认卡 re-sends confirmation", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-online-doc-resend-"));
+  try {
+    const adapter = new Adapter();
+    const bridge = new Bridge();
+    bridge.responses = [
+      JSON.stringify({
+        tool: "feishu_sheet",
+        action: "write",
+        url: SHEET_URL,
+        sheet: "日志",
+        range: "B2",
+        values: [["42"]],
+      }),
+      "确认已超时，未修改表格。",
+    ];
+    const runtime = new ProxyRuntime({ platform: adapter, bridge, loaded: config(dir) });
+    (runtime as any).docWriteConfirmTimeoutMs = 30;
+    await runtime.start();
+    await runtime.ingest(dm(`把 ${SHEET_URL} 这个表的 B2 改成 42`));
+    assert.equal(adapter.writes.length, 0);
+    assert.equal(adapter.recalled.length, 0);
+    assert.ok(
+      adapter.updates.some((item) =>
+        JSON.stringify(item.message).includes("在线表格写入确认已超时"),
+      ),
+    );
+    const before = adapter.replies.length;
+    const resendJob = runtime.ingest(dm("重发确认卡"));
+    await waitFor(() => adapter.replies.length > before);
+    const card = adapter.replies
+      .slice(before)
+      .find(
+        (item) => item.kind === "card" && JSON.stringify(item).includes("doc_write_confirm"),
+      );
+    const taskId = confirmTaskId(card);
+    assert.ok(taskId);
+    const confirmed = await (runtime as any).onAction({
+      platform: "feishu",
+      actionId: "confirm_resend",
+      taskId,
+      action: "doc_write_confirm",
+      chatId: "p2p",
+      actor: { platform: "feishu", id: "owner" },
+    });
+    assert.equal(confirmed.ok, true);
+    await resendJob;
+    assert.equal(adapter.writes.length, 1);
+    assert.deepEqual(adapter.writes[0]?.values, [["42"]]);
+    assert.ok(
+      adapter.updates.some((item) =>
+        JSON.stringify(item.message).includes("在线表格写入成功"),
+      ),
+    );
+    assert.match(JSON.stringify(adapter.replies.at(-1)), /已写入在线表格/);
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
 });

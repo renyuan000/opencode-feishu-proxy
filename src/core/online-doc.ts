@@ -1,10 +1,19 @@
 export type OnlineDocumentKind = "sheets" | "docx" | "docs";
 
+export interface OnlineSheetMerge {
+  startRow: number;
+  startColumn: number;
+  rowCount: number;
+  columnCount: number;
+}
+
 export interface OnlineSheetInfo {
   id: string;
   title: string;
   rowCount?: number;
   columnCount?: number;
+  frozenRowCount?: number;
+  merges?: OnlineSheetMerge[];
 }
 
 export interface OnlineDocumentInfo {
@@ -28,10 +37,12 @@ export interface OnlineSheetWriteResult {
   sheetId: string;
   range: string;
   updatedCells?: number;
+  backupPath?: string;
 }
 
 export interface OnlineSheetAppendResult {
   url: string;
   sheetId: string;
   updatedRange?: string;
+  backupPath?: string;
 }

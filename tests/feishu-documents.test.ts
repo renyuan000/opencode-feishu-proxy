@@ -153,10 +153,16 @@ test("readSheetRange reads by sheet title and normalizes range", async () => {
   assert.match(decodeURIComponent(requests.find((r) => r.url.includes("/values/"))?.url ?? ""), /s_log!A1:B2$/);
 });
 
-test("writeSheetRange and appendSheetRows call expected Feishu sheet endpoints", async () => {
+test("writeSheetRange and appendSheetRows write explicit verified ranges with backups", async () => {
   const requests: Array<{ url: string; method: string; data?: any }> = [];
+  const sheet: unknown[][] = Array.from({ length: 100 }, (_, index) => {
+    if (index === 0) return ["日期", "事项", "", "", ""];
+    if (index === 1) return ["2026/12/18", "旧记录", "", "", ""];
+    return [null, null, null, null, null];
+  });
   const reader = new FeishuDocumentReader({
     logger,
+    backupDir: "/tmp/opencode/feishu-doc-backup-test",
     client: {
       async request(input: Record<string, unknown>) {
         const url = String(input.url ?? "");
@@ -164,11 +170,33 @@ test("writeSheetRange and appendSheetRows call expected Feishu sheet endpoints",
         if (url.includes("/metainfo")) {
           return { code: 0, data: { sheets: [{ sheet_id: "s_log", title: "日志", row_count: 100, column_count: 5 }] } };
         }
-        if (input.method === "PUT") {
-          return { code: 0, data: { updatedCells: 2 } };
+        if (input.method === "GET" && url.includes("/values/")) {
+          const full = decodeURIComponent(url.split("/values/")[1] ?? "");
+          const range = full.match(/!([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$/);
+          if (!range) return { code: 0, data: { valueRange: { values: [] } } };
+          const startCol = range[1]!.charCodeAt(0) - 64;
+          const startRow = Number(range[2]);
+          const endCol = (range[3] ?? range[1]!).charCodeAt(0) - 64;
+          const endRow = Number(range[4] ?? range[2]);
+          const out: unknown[][] = [];
+          for (let r = startRow; r <= endRow; r += 1) {
+            const row = sheet[r - 1] ?? [];
+            out.push(Array.from({ length: endCol - startCol + 1 }, (_, i) => row[startCol - 1 + i] ?? ""));
+          }
+          return { code: 0, data: { valueRange: { values: out } } };
         }
-        if (url.includes("/values_append")) {
-          return { code: 0, data: { tableRange: "s_log!A100:B100" } };
+        if (input.method === "PUT") {
+          const data = input.data as { valueRange: { range: string; values: unknown[][] } };
+          const parsed = data.valueRange.range.match(/!([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$/);
+          if (parsed) {
+            const startCol = parsed[1]!.charCodeAt(0) - 64;
+            const startRow = Number(parsed[2]);
+            data.valueRange.values.forEach((values, index) => {
+              const target = (sheet[startRow - 1 + index] ??= []);
+              values.forEach((cell, c) => { target[startCol - 1 + c] = cell; });
+            });
+          }
+          return { code: 0, data: { updatedCells: data.valueRange.values.flat().length } };
         }
         return { code: 0, data: {} };
       },
@@ -182,7 +210,8 @@ test("writeSheetRange and appendSheetRows call expected Feishu sheet endpoints",
   );
   assert.equal(written?.sheetId, "s_log");
   assert.equal(written?.range, "s_log!B2:C3");
-  assert.equal(written?.updatedCells, 2);
+  assert.equal(written?.updatedCells, 4);
+  assert.ok(written?.backupPath);
   const put = requests.find((item) => item.method === "PUT");
   assert.match(String(put?.url), /\/open-apis\/sheets\/v2\/spreadsheets\/Token3\/values$/);
   assert.deepEqual(put?.data, {
@@ -197,23 +226,108 @@ test("writeSheetRange and appendSheetRows call expected Feishu sheet endpoints",
     "日志",
     [["12/19", "新增"]],
   );
-  assert.equal(appended?.updatedRange, "s_log!A100:B100");
-  const post = requests.find((item) => item.method === "POST");
-  assert.match(String(post?.url), /\/open-apis\/sheets\/v2\/spreadsheets\/Token3\/values_append$/);
-  assert.deepEqual(post?.data, {
+  assert.equal(appended?.updatedRange, "s_log!A4:B4");
+  assert.ok(appended?.backupPath);
+  const appendPut = requests
+    .filter((item) => item.method === "PUT")
+    .find((item) => (item.data as any)?.valueRange?.range === "s_log!A4:B4");
+  assert.ok(appendPut);
+  assert.deepEqual(appendPut?.data, {
     valueRange: {
-      range: "s_log!A1:B1",
+      range: "s_log!A4:B4",
       values: [["12/19", "新增"]],
     },
   });
+  assert.equal(requests.some((item) => item.url.includes("/values_append")), false);
+});
+
+test("appendSheetRows refuses a non-empty target row", async () => {
+  const sheet: unknown[][] = [
+    ["日期", "事项", "", "", ""],
+    ["2026/12/18", "旧记录", "", "", ""],
+    ["2026/12/19", "已有记录", "", "", ""],
+  ];
+  const writes: Array<{ range: string; values: unknown[][] }> = [];
+  const reader = new FeishuDocumentReader({
+    logger,
+    backupDir: "/tmp/opencode/feishu-doc-backup-test",
+    client: {
+      async request(input: Record<string, unknown>) {
+        const url = String(input.url ?? "");
+        if (url.includes("/metainfo")) {
+          return { code: 0, data: { sheets: [{ sheet_id: "s_log", title: "日志", row_count: 50, column_count: 5 }] } };
+        }
+        if (input.method === "GET" && url.includes("/values/")) {
+          const full = decodeURIComponent(url.split("/values/")[1] ?? "");
+          const rows = full.match(/!(?:[A-Z]+)(\d+):(?:[A-Z]+)(\d+)$/);
+          if (!rows) return { code: 0, data: { valueRange: { values: [] } } };
+          const start = Number(rows[1]);
+          const end = Number(rows[2]);
+          const values: unknown[][] = [];
+          for (let row = start; row <= end; row += 1) {
+            const found = sheet[row - 1];
+            values.push(found ? [...found] : []);
+          }
+          return { code: 0, data: { valueRange: { values } } };
+        }
+        if (input.method === "PUT") {
+          const data = input.data as { valueRange: { range: string; values: unknown[][] } };
+          writes.push(data.valueRange);
+          const row = data.valueRange.range.match(/!A(\d+):/);
+          if (row) {
+            const start = Number(row[1]) - 1;
+            data.valueRange.values.forEach((values, index) => {
+              sheet[start + index] = [...values];
+            });
+          }
+          return { code: 0, data: { updatedCells: data.valueRange.values.flat().length } };
+        }
+        return { code: 0, data: {} };
+      },
+    },
+  });
+  const url = "https://x.feishu.cn/sheets/Token4";
+  const appended = await reader.appendSheetRows(url, "日志", [["2026/12/20", "新增"]]);
+  assert.equal(appended?.updatedRange, "s_log!A4:B4");
+  assert.equal(writes.length, 1);
+  const client = (reader as any).options.client;
+  const originalRequest = client.request.bind(client);
+  client.request = async (input: Record<string, unknown>) => {
+    const urlValue = String(input.url ?? "");
+    if (
+      input.method === "GET" &&
+      urlValue.includes("/values/") &&
+      decodeURIComponent(urlValue).includes("!A5:B5")
+    ) {
+      return { code: 0, data: { valueRange: { values: [["并发写入", "冲突"]] } } };
+    }
+    return originalRequest(input);
+  };
+  const refused = await reader.appendSheetRows(url, "日志", [["2026/12/20", "新增2"]]);
+  assert.equal(refused, undefined);
+  assert.equal(writes.length, 1);
 });
 
 test("a qualified range cannot select a different sheet than the resolved target", async () => {
+  const values: Record<string, unknown[][]> = {};
   const reader = new FeishuDocumentReader({
     logger,
     client: { async request(input: Record<string, unknown>) {
-      if (input.method === "PUT") writes.push(input.data);
-      return { code: 0, data: { sheets: [{ sheet_id: "a", title: "Team" }, { sheet_id: "b", title: "Personal" }] } };
+      const url = String(input.url ?? "");
+      if (url.includes("/metainfo")) {
+        return { code: 0, data: { sheets: [{ sheet_id: "a", title: "Team" }, { sheet_id: "b", title: "Personal" }] } };
+      }
+      if (input.method === "GET" && url.includes("/values/")) {
+        const full = decodeURIComponent(url.split("/values/")[1] ?? "");
+        return { code: 0, data: { valueRange: { values: values[full] ?? [] } } };
+      }
+      if (input.method === "PUT") {
+        const data = input.data as { valueRange: { range: string; values: unknown[][] } };
+        writes.push(data);
+        values[data.valueRange.range] = data.valueRange.values;
+        return { code: 0, data: { updatedCells: 1 } };
+      }
+      return { code: 0, data: {} };
     } },
   });
   const writes: unknown[] = [];
@@ -222,4 +336,148 @@ test("a qualified range cannot select a different sheet than the resolved target
   assert.equal(writes.length, 0);
   assert.equal((await reader.writeSheetRange(url, "Personal", "b!B4", [[1]]))?.range, "b!B4");
   assert.equal(writes.length, 1);
+});
+
+
+test("writeSheetRange refuses partial merge overlap and allows full merge coverage", async () => {
+  const puts: Array<{ range: string; values: unknown[][] }> = [];
+  const sheetValues: unknown[][] = [
+    ["h1", "h2", "h3"],
+    ["a", "b", "c"],
+    ["d", "e", "f"],
+  ];
+  const reader = new FeishuDocumentReader({
+    logger,
+    client: {
+      async request(input: Record<string, unknown>) {
+        const url = String(input.url ?? "");
+        if (url.includes("/metainfo")) {
+          return {
+            code: 0,
+            data: {
+              sheets: [
+                {
+                  sheet_id: "s1",
+                  title: "日志",
+                  row_count: 20,
+                  column_count: 3,
+                  merges: [{ startRowIndex: 1, startColumnIndex: 1, rowCount: 2, columnCount: 1 }],
+                },
+              ],
+            },
+          };
+        }
+        if (input.method === "GET" && url.includes("/values/")) {
+          const full = decodeURIComponent(url.split("/values/")[1] ?? "");
+          const rows = full.match(/!([A-Z]+)(\d+):([A-Z]+)(\d+)$/);
+          if (!rows) return { code: 0, data: { valueRange: { values: [] } } };
+          const startCol = rows[1]!.charCodeAt(0) - 64;
+          const start = Number(rows[2]);
+          const endCol = rows[3]!.charCodeAt(0) - 64;
+          const end = Number(rows[4]);
+          const out: unknown[][] = [];
+          for (let r = start; r <= end; r += 1) {
+            const row = sheetValues[r - 1] ?? [];
+            out.push(Array.from({ length: endCol - startCol + 1 }, (_, i) => row[startCol - 1 + i] ?? ""));
+          }
+          return { code: 0, data: { valueRange: { values: out } } };
+        }
+        if (input.method === "PUT") {
+          const data = input.data as { valueRange: { range: string; values: unknown[][] } };
+          puts.push(data.valueRange);
+          const parsed = data.valueRange.range.match(/!([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$/);
+          if (parsed) {
+            const startCol = parsed[1]!.charCodeAt(0) - 64;
+            const startRow = Number(parsed[2]);
+            data.valueRange.values.forEach((row, r) => {
+              const target = (sheetValues[startRow - 1 + r] ??= []);
+              row.forEach((cell, c) => { target[startCol - 1 + c] = cell; });
+            });
+          }
+          return { code: 0, data: { updatedCells: data.valueRange.values.flat().length } };
+        }
+        return { code: 0, data: {} };
+      },
+    },
+  });
+  const url = "https://x.feishu.cn/sheets/Merge";
+  const partial = await reader.writeSheetRange(url, "日志", "B3", [["x"]]);
+  assert.equal(partial, undefined);
+  assert.equal(puts.length, 0);
+  const covered = await reader.writeSheetRange(url, "日志", "B2:B3", [["y"], ["z"]]);
+  assert.equal(covered?.range, "s1!B2:B3");
+  assert.equal(puts.length, 1);
+});
+
+test("writeSheetRange validates dimensions and aborts when previous value read fails", async () => {
+  let puts = 0;
+  let failRead = false;
+  const reader = new FeishuDocumentReader({
+    logger,
+    client: {
+      async request(input: Record<string, unknown>) {
+        const url = String(input.url ?? "");
+        if (url.includes("/metainfo")) {
+          return { code: 0, data: { sheets: [{ sheet_id: "s1", title: "日志", row_count: 20, column_count: 3 }] } };
+        }
+        if (input.method === "GET" && url.includes("/values/")) {
+          if (failRead) return { code: 1770002, msg: "no permission" };
+          return { code: 0, data: { valueRange: { values: [["old"]] } } };
+        }
+        if (input.method === "PUT") {
+          puts += 1;
+          return { code: 0, data: { updatedCells: 1 } };
+        }
+        return { code: 0, data: {} };
+      },
+    },
+  });
+  const url = "https://x.feishu.cn/sheets/Val";
+  assert.equal(await reader.writeSheetRange(url, "日志", "A2:B2", [["only-one"]]), undefined);
+  assert.equal(puts, 0);
+  failRead = true;
+  assert.equal(await reader.writeSheetRange(url, "日志", "A2", [["new"]]), undefined);
+  assert.equal(puts, 0);
+});
+
+test("writeSheetRange rolls back when read-back verification fails", async () => {
+  const puts: Array<{ range: string; values: unknown[][] }> = [];
+  let mutated = false;
+  const reader = new FeishuDocumentReader({
+    logger,
+    client: {
+      async request(input: Record<string, unknown>) {
+        const url = String(input.url ?? "");
+        if (url.includes("/metainfo")) {
+          return { code: 0, data: { sheets: [{ sheet_id: "s1", title: "日志", row_count: 20, column_count: 3 }] } };
+        }
+        if (input.method === "GET" && url.includes("/values/")) {
+          const full = decodeURIComponent(url.split("/values/")[1] ?? "");
+          if (full.endsWith("!A2")) {
+            return { code: 0, data: { valueRange: { values: mutated ? [["wrong"]] : [["old"]] } } };
+          }
+          return { code: 0, data: { valueRange: { values: [["old", "b", "c"]] } } };
+        }
+        if (input.method === "PUT") {
+          const data = input.data as { valueRange: { range: string; values: unknown[][] } };
+          puts.push(data.valueRange);
+          if (puts.length === 1) mutated = true;
+          return { code: 0, data: { updatedCells: 1 } };
+        }
+        return { code: 0, data: {} };
+      },
+    },
+  });
+  const result = await reader.writeSheetRange("https://x.feishu.cn/sheets/Verify", "日志", "A2", [["new"]]);
+  assert.equal(result, undefined);
+  assert.equal(puts.length, 2);
+  assert.deepEqual(puts[1]?.values, [["old"]]);
+});
+
+test("buildSheetDiffLines shows old to new cell changes", async () => {
+  const { buildSheetDiffLines } = await import("../src/core/online-doc-tool.js");
+  const lines = buildSheetDiffLines("B2:C2", [["新", "同"]], [["旧", "同"]]);
+  assert.deepEqual(lines, ["B2: 旧 → 新"]);
+  const created = buildSheetDiffLines("A3:B3", [["x", ""]], [[], []]);
+  assert.deepEqual(created, ["A3: （空） → x"]);
 });

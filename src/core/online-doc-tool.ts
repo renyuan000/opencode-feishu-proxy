@@ -32,6 +32,7 @@ export interface OnlineDocToolResult {
   range?: string;
   updatedRange?: string;
   updatedCells?: number;
+  backupPath?: string;
   sheets?: NonNullable<OnlineDocumentInfo["sheets"]>;
   values?: unknown[][];
   headers?: string[];
@@ -53,9 +54,9 @@ export const ONLINE_DOC_TOOL_INSTRUCTIONS = [
   "- 如果 owner 没提供具体内容，优先从今天与 owner 的私聊/任务记录中提取今天做过的事项；仍无法确定时先向 owner 确认内容，不要编造。日期和其他列要模仿 samples 中已有的格式。",
   "- 同一条私聊消息至多执行一次写入，请把多行合并为一次请求。写入后直接汇报结果。",
   "- write 用 values 覆盖 range 对应区域；append 用 values 追加原始二维数组；append_row 用 records 按表头追加；formula 在单个单元格写入公式（formula 以 = 开头）。",
-  "- 只追加新行优先用 append/append_row，避免覆盖已有数据。write/formula 会修改已有行或列，系统会先给 owner 发确认卡片，owner 点击确认后才会真正写入；如果你调用后收到“owner 取消/未确认”，不要再次提交，直接告诉 owner 已取消。",
+  "- 只追加新行优先用 append/append_row，避免覆盖已有数据。write/formula 会修改已有行或列，系统会先给 owner 发确认卡片（含旧值→新值差异），owner 点击确认后才会真正写入；如果你调用后收到“owner 取消/未确认”，不要自动再次提交，直接告诉 owner 未写入；owner 明确要求重发确认卡时会由系统重新发送确认卡。",
   "- 更新已有工作日志时：先 read 当天对应的已有行，确认哪些列已经填好；只 write 真正需要变化的列/单元格（例如只改“完成情况”），不要用 write 覆盖整行；只有新增一天/新增一行才用 append/append_row 写整行。表里已有当天行时优先更新该行，找不到当天行再追加。",
-  "- structure 未返回 lastDataRow 时表示未能确定最后数据行，不能用表格总行数或样例行推断。",
+  "- structure 未返回 lastDataRow 时表示未能确定最后数据行，不能用表格总行数或样例行推断。写入/追加前系统会校验表头列宽、合并单元格、values 与 range 维度、目标行非空并做整行备份；命中合并单元格、维度不一致或校验失败会拒绝/回滚。",
   "- 统计可以先 read 指定范围后在回答里计算，或按 owner 要求用 formula 写入公式。",
   "- 每次工具调用后系统会把执行结果作为下一条消息返回给你；请基于结果继续处理或直接回答。",
   "- 只能操作当前 owner 消息或最近私聊消息里出现的飞书文档链接。",
@@ -318,6 +319,50 @@ function matchHeaderIndex(headers: string[], key: string): number {
   return matches.length === 1 ? matches[0]! : -1;
 }
 
+function parseGridRange(range: string):
+  | { startRow: number; startColumn: number; endRow: number; endColumn: number }
+  | undefined {
+  const value = range.includes("!") ? range.slice(range.indexOf("!") + 1) : range;
+  const match = value.match(/^([A-Za-z]{1,3})(\d+)(?::([A-Za-z]{1,3})(\d+))?$/);
+  if (!match) return undefined;
+  const startColumn = columnNumber(match[1]!);
+  const startRow = Number(match[2]);
+  const endColumn = match[3] ? columnNumber(match[3]) : startColumn;
+  const endRow = match[4] ? Number(match[4]) : startRow;
+  return { startRow, startColumn, endRow, endColumn };
+}
+
+export function buildSheetDiffLines(
+  range: string | undefined,
+  values: unknown[][] | undefined,
+  previous: unknown[][] | undefined,
+): string[] {
+  if (!range || !values || values.length === 0) return [];
+  const grid = parseGridRange(range);
+  if (!grid) return [];
+  const lines: string[] = [];
+  for (let rowIndex = 0; rowIndex < values.length; rowIndex += 1) {
+    const row = values[rowIndex] ?? [];
+    for (let colIndex = 0; colIndex < row.length; colIndex += 1) {
+      const before = cellText(previous?.[rowIndex]?.[colIndex]);
+      const after = cellText(row[colIndex]);
+      if (before === after) continue;
+      const col = columnLetter(grid.startColumn + colIndex);
+      const ref = `${col}${grid.startRow + rowIndex}`;
+      lines.push(
+        `${ref}: ${before ? truncate(before.replace(/\n/g, " "), 120) : "（空）"} → ${
+          after ? truncate(after.replace(/\n/g, " "), 160) : "（空）"
+        }`,
+      );
+      if (lines.length >= 12) {
+        lines.push("…（更多变更已省略，完整内容见备份）");
+        return lines;
+      }
+    }
+  }
+  return lines;
+}
+
 export function isSheetWrite(call: OnlineDocToolCall): boolean {
   return ["write", "formula", "append", "append_row"].includes(call.action);
 }
@@ -406,7 +451,7 @@ export async function executeOnlineDocToolCall(
       }
       await input.beforeWrite?.();
       const result = await platform.appendOnlineSheetRows(url, structure.sheetId, rows);
-      if (!result) return { ok: false, action: "append_row", url, error: "追加在线表格失败，请检查工作表或应用权限" };
+      if (!result) return { ok: false, action: "append_row", url, error: "追加在线表格失败或校验未通过已回滚，请检查目标行是否为空、合并单元格、权限或协作者编辑权限" };
       return {
         ok: true,
         action: "append_row",
@@ -415,6 +460,7 @@ export async function executeOnlineDocToolCall(
         ...(structure.sheetTitle ? { sheetTitle: structure.sheetTitle } : {}),
         headers,
         ...(result.updatedRange ? { updatedRange: result.updatedRange } : {}),
+        ...(result.backupPath ? { backupPath: result.backupPath } : {}),
       };
     }
     if (call.action === "read") {
@@ -479,9 +525,36 @@ export async function executeOnlineDocToolCall(
       if (cellCount > 2_000) {
         return { ok: false, action: call.action, url, error: "写入数据过多（>2000 个单元格），请分批写入" };
       }
+      const rangeGrid = parseGridRange(call.range);
+      if (rangeGrid) {
+        const rows = call.values.length;
+        const columns = call.values.reduce(
+          (max, row) => Math.max(max, Array.isArray(row) ? row.length : 0),
+          0,
+        );
+        if (
+          rows !== rangeGrid.endRow - rangeGrid.startRow + 1 ||
+          columns !== rangeGrid.endColumn - rangeGrid.startColumn + 1 ||
+          call.values.some((row) => !Array.isArray(row) || row.length !== columns)
+        ) {
+          return {
+            ok: false,
+            action: call.action,
+            url,
+            error: `values 维度（${rows} 行 × ${columns} 列）与 range ${call.range} 不一致，已拒绝写入`,
+          };
+        }
+      }
       await input.beforeWrite?.();
       const result = await platform.writeOnlineSheet(url, call.sheet, call.range, call.values);
-      if (!result) return { ok: false, action: call.action, url, error: "写入在线表格失败，请检查范围、权限或协作者编辑权限" };
+      if (!result) {
+        return {
+          ok: false,
+          action: call.action,
+          url,
+          error: "写入在线表格失败或校验未通过已回滚，请检查范围、合并单元格、权限或协作者编辑权限",
+        };
+      }
       return {
         ok: true,
         action: call.action,
@@ -489,6 +562,7 @@ export async function executeOnlineDocToolCall(
         sheetId: result.sheetId,
         range: result.range,
         ...(result.updatedCells !== undefined ? { updatedCells: result.updatedCells } : {}),
+        ...(result.backupPath ? { backupPath: result.backupPath } : {}),
       };
     }
     if (call.action === "append") {
@@ -504,13 +578,14 @@ export async function executeOnlineDocToolCall(
       }
       await input.beforeWrite?.();
       const result = await platform.appendOnlineSheetRows(url, call.sheet, call.values);
-      if (!result) return { ok: false, action: "append", url, error: "追加在线表格失败，请检查工作表或应用权限" };
+      if (!result) return { ok: false, action: "append", url, error: "追加在线表格失败或校验未通过已回滚，请检查目标行是否为空、合并单元格、权限或协作者编辑权限" };
       return {
         ok: true,
         action: "append",
         url,
         sheetId: result.sheetId,
         ...(result.updatedRange ? { updatedRange: result.updatedRange } : {}),
+        ...(result.backupPath ? { backupPath: result.backupPath } : {}),
       };
     }
     return { ok: false, url, error: "不支持的操作" };

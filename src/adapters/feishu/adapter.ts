@@ -318,6 +318,7 @@ export interface FeishuAdapterOptions {
   appSecret: string;
   logger?: Logger;
   client?: LarkClientLike;
+  backupDir?: string;
 }
 
 export interface LarkClientLike {
@@ -339,6 +340,7 @@ export class FeishuAdapter implements PlatformAdapter {
     this.documentReader = new FeishuDocumentReader({
       client: this.client,
       logger: this.logger.child("documents"),
+      ...(options.backupDir ? { backupDir: options.backupDir } : {}),
     });
   }
 
