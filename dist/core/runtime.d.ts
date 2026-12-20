@@ -124,6 +124,7 @@ export declare class ProxyRuntime {
     private readonly blockedDirectAlerts;
     private readonly messageControllers;
     private readonly activeOwnerFlowCards;
+    private readonly flowCardsBySession;
     private readonly flowCardsById;
     private readonly ignoredCardRecallsMap;
     private readonly analysisProgressCards;
@@ -316,6 +317,7 @@ export declare class ProxyRuntime {
     private applyKnownProjectPermissions;
     private rememberProjectsFromMessage;
     private existingDirectoryForCandidate;
+    private bindOwnerFlowCardSession;
     private flowCardForSession;
     private refreshFlowCardForSession;
     private forgetOwnerFlowCard;

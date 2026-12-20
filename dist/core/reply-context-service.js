@@ -110,6 +110,7 @@ export class ReplyContextService {
                 ? { agent: this.options.config.opencode.agent }
                 : {}),
             ...(options.onTextDelta ? { onTextDelta: options.onTextDelta } : {}),
+            ...(options.onSession ? { onSession: options.onSession } : {}),
         }, text, signal, attachments);
         try {
             return await run(({ hydrate }) => prompt(hydrate), images);

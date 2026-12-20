@@ -232,7 +232,6 @@ export async function runCardActionWithFastAck(input) {
         promise.then((result) => ({ type: "result", result }), (error) => ({ type: "error", error })),
         new Promise((resolve) => {
             timer = setTimeout(() => resolve({ type: "timeout" }), timeoutMs);
-            timer.unref?.();
         }),
     ]);
     if (timer)

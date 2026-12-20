@@ -61,6 +61,7 @@ export declare class ReplyContextService {
     runReplyWorker(message: IncomingMessage, directory: string, prompt: (hydrate: boolean) => string, contextKey: string, signal: AbortSignal, images: PromptAttachment[], ocrText?: string, options?: {
         shallow?: boolean;
         onTextDelta?: (text: string) => void;
+        onSession?: (sessionId: string) => void | Promise<void>;
     }): Promise<string>;
     loadTaskMedia(task: TaskRecord): Promise<{
         attachments: PromptAttachment[];

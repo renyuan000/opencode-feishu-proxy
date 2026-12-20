@@ -4,14 +4,22 @@ import { createLogger } from "./logger.js";
 import { readJsonFile, toErrorMessage, writeJsonAtomic } from "./util.js";
 const SENSITIVE_ROOTS = [
     resolve(homedir(), ".ssh"),
+    resolve(homedir(), ".aws"),
+    resolve(homedir(), ".kube"),
     resolve(homedir(), ".config", "opencode"),
+    resolve(homedir(), ".config", "gh"),
+    resolve(homedir(), ".config", "gcloud"),
     resolve(homedir(), ".local", "share", "opencode"),
     resolve(homedir(), ".local", "state", "opencode-atme-proxy"),
 ];
+const SYSTEM_ROOTS = ["/etc", "/usr", "/var", "/bin", "/sbin", "/boot", "/dev", "/proc", "/sys", "/run", "/root"];
 export function isSensitivePath(path) {
     const normalized = resolve(path);
     if (normalized === "/" || normalized === resolve(homedir()))
         return true;
+    if (SYSTEM_ROOTS.some((root) => normalized === root || normalized.startsWith(root + sep))) {
+        return true;
+    }
     return SENSITIVE_ROOTS.some((root) => normalized === root || normalized.startsWith(root + sep));
 }
 export function extractAbsolutePaths(text) {

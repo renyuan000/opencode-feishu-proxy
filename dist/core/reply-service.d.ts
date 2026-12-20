@@ -143,6 +143,7 @@ export declare class ReplyService {
         toolInstructions?: string;
         toolResults?: string[];
         skipLengthEnforce?: boolean;
+        onSession?: (sessionId: string) => void | Promise<void>;
     }): Promise<string>;
     loadTaskMedia(task: TaskRecord): Promise<{
         attachments: PromptAttachment[];

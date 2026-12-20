@@ -8,7 +8,9 @@ export interface FeishuDocumentReaderOptions {
 }
 export declare class FeishuDocumentReader {
     private readonly options;
+    private readonly writeLocks;
     constructor(options: FeishuDocumentReaderOptions);
+    private withWriteLock;
     fetchDocumentText(url: string): Promise<{
         title?: string;
         text: string;
@@ -22,6 +24,7 @@ export declare class FeishuDocumentReader {
     inspectDocument(url: string): Promise<OnlineDocumentInfo | undefined>;
     readSheetRange(url: string, sheetRef: string | undefined, range: string | undefined): Promise<OnlineSheetReadResult | undefined>;
     private readRangeValues;
+    private readValuesForWrite;
     private parseGrid;
     private mergeRange;
     private intersection;
@@ -36,7 +39,9 @@ export declare class FeishuDocumentReader {
     private rowSnapshot;
     private validateDimensions;
     writeSheetRange(url: string, sheetRef: string | undefined, range: string | undefined, values: unknown[][]): Promise<OnlineSheetWriteResult | undefined>;
+    private writeSheetRangeUnlocked;
     appendSheetRows(url: string, sheetRef: string | undefined, values: unknown[][]): Promise<OnlineSheetAppendResult | undefined>;
+    private appendSheetRowsUnlocked;
     private readSpreadsheet;
     private readDocx;
     private readLegacyDoc;

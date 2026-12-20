@@ -315,6 +315,7 @@ export class ProxyRuntime {
     blockedDirectAlerts = new Map();
     messageControllers = new Map();
     activeOwnerFlowCards = new Map();
+    flowCardsBySession = new Map();
     flowCardsById = new Map();
     ignoredCardRecallsMap = new Map();
     analysisProgressCards = new Map();
@@ -1026,8 +1027,12 @@ export class ProxyRuntime {
             sendPermissionCard: async (view) => {
                 const flowCard = this.flowCardForSession(view.sessionId);
                 if (flowCard) {
-                    await this.refreshFlowCardForSession(view.sessionId);
-                    return true;
+                    if (!flowCard.messageId)
+                        await flowCard.flushNow();
+                    if (flowCard.messageId) {
+                        await this.refreshFlowCardForSession(view.sessionId);
+                        return true;
+                    }
                 }
                 const rendered = this.options.platform.renderPermissionRequest?.(view);
                 if (!rendered)
@@ -2982,6 +2987,7 @@ export class ProxyRuntime {
             pending.interrupt();
         }
         this.activeOwnerFlowCards.clear();
+        this.flowCardsBySession.clear();
         this.flowCardsById.clear();
         this.poller.stop();
         await this.dispatcher.close(5000);
@@ -3083,7 +3089,9 @@ export class ProxyRuntime {
             allowlisted: this.groupIds.has(message.chat.id),
             textPreview: redactPreview(message.text),
         });
-        if (this.ownerOpenId() && message.sender.id === this.ownerOpenId()) {
+        if (message.chat.kind === "direct" &&
+            this.ownerOpenId() &&
+            message.sender.id === this.ownerOpenId()) {
             await this.rememberProjectsFromMessage(message.text);
         }
         if (message.chat.kind === "group") {
@@ -4919,13 +4927,16 @@ export class ProxyRuntime {
             const style = detectReplyStyle(promptMessage, this.replyOptions);
             const streamCard = this.createOwnerDmFlowCard(message);
             const stream = streamCard ? (text) => streamCard.push(text) : undefined;
+            const onSession = streamCard
+                ? (sessionId) => this.bindOwnerFlowCardSession(streamCard, sessionId)
+                : undefined;
             try {
                 let reply;
                 try {
                     reply =
                         docUrls.length > 0
-                            ? await this.askOwnerDmWithDocTools(sourceMessage, promptMessage, style, signal, stream, docUrls)
-                            : await this.askOpenCode(promptMessage, style, signal, "answer", stream);
+                            ? await this.askOwnerDmWithDocTools(sourceMessage, promptMessage, style, signal, stream, docUrls, onSession)
+                            : await this.askOpenCode(promptMessage, style, signal, "answer", stream, { ...(onSession ? { onSession } : {}) });
                 }
                 catch (error) {
                     await streamCard?.cancel();
@@ -7244,16 +7255,27 @@ export class ProxyRuntime {
         }
         return undefined;
     }
+    bindOwnerFlowCardSession(card, sessionId) {
+        if (!sessionId)
+            return;
+        this.flowCardsBySession.set(sessionId, card);
+    }
     flowCardForSession(sessionId) {
         if (!sessionId)
             return undefined;
+        const bound = this.flowCardsBySession.get(sessionId);
+        if (bound)
+            return bound;
         const record = this.sessions
             .list()
             .find(([, item]) => item.sessionId === sessionId)?.[1];
         const chatId = record?.chatId;
         if (!chatId)
             return undefined;
-        return this.activeOwnerFlowCards.get(chatId);
+        const cards = this.activeOwnerFlowCards.get(chatId);
+        if (!cards || cards.size === 0)
+            return undefined;
+        return cards.size === 1 ? [...cards][0] : undefined;
     }
     async refreshFlowCardForSession(sessionId) {
         const flowCard = this.flowCardForSession(sessionId);
@@ -7270,12 +7292,19 @@ export class ProxyRuntime {
         await flowCard.flushNow();
     }
     forgetOwnerFlowCard(card, chatId) {
-        if (this.activeOwnerFlowCards.get(chatId) === card) {
-            this.activeOwnerFlowCards.delete(chatId);
+        const cards = this.activeOwnerFlowCards.get(chatId);
+        if (cards) {
+            cards.delete(card);
+            if (cards.size === 0)
+                this.activeOwnerFlowCards.delete(chatId);
         }
         for (const [id, item] of this.flowCardsById) {
             if (item === card)
                 this.flowCardsById.delete(id);
+        }
+        for (const [sessionId, item] of this.flowCardsBySession) {
+            if (item === card)
+                this.flowCardsBySession.delete(sessionId);
         }
     }
     createOwnerDmFlowCard(message) {
@@ -7322,7 +7351,7 @@ export class ProxyRuntime {
                                 type: "primary",
                             },
                             {
-                                label: "本会话始终允许",
+                                label: "始终允许",
                                 action: "permission_always",
                                 taskId: item.requestId,
                                 type: "default",
@@ -7355,7 +7384,16 @@ export class ProxyRuntime {
                                     },
                                 ],
                             }
-                            : {}),
+                            : {
+                                actions: [
+                                    {
+                                        label: "关闭",
+                                        action: "card_dismiss",
+                                        taskId: flowId,
+                                        type: "default",
+                                    },
+                                ],
+                            }),
                     },
                 ],
                 footer: `来源：${truncate(message.text.replace(/\s+/g, " "), 80)}`,
@@ -7380,7 +7418,9 @@ export class ProxyRuntime {
                     : {}),
             },
         });
-        this.activeOwnerFlowCards.set(message.chat.id, card);
+        const cards = this.activeOwnerFlowCards.get(message.chat.id) ?? new Set();
+        cards.add(card);
+        this.activeOwnerFlowCards.set(message.chat.id, cards);
         this.flowCardsById.set(flowId, card);
         return card;
     }
@@ -7520,7 +7560,7 @@ export class ProxyRuntime {
             return undefined;
         return [`[系统补充的今日上下文，用于生成工作日志；请据此填写，不确定的内容不要编造]`, ...lines].join("\n");
     }
-    async askOwnerDmWithDocTools(original, promptMessage, style, signal, stream, allowedUrls) {
+    async askOwnerDmWithDocTools(original, promptMessage, style, signal, stream, allowedUrls, onSession) {
         const urls = [...new Set(allowedUrls.map(normalizeFeishuDocUrl))];
         const toolResults = [];
         const toolInstructions = [
@@ -7563,6 +7603,7 @@ export class ProxyRuntime {
                     : toolInstructions,
                 ...(toolResults.length > 0 ? { toolResults } : {}),
                 skipLengthEnforce: true,
+                ...(onSession ? { onSession } : {}),
             }), receipt ? 0 : undefined).catch((error) => {
                 if (receipt && !signal.aborted)
                     return receipt;
