@@ -13,6 +13,7 @@ import { toErrorMessage } from "./util.js";
 interface PendingQuestion {
   requestId: string;
   sessionId?: string;
+  directory?: string;
   questions: QuestionItemView[];
   selections: string[][];
   answers?: string[][];
@@ -27,6 +28,8 @@ export interface QuestionBridgeOptions {
   updateCard?(messageId: string, view: NotificationView): Promise<void>;
   notifyOwner?(text: string): Promise<boolean>;
   isKnownSession?(sessionId: string): boolean;
+  directoryFor?(sessionId: string): string | undefined;
+  knownDirectories?(): string[];
   questionTimeoutMs?: number;
   logger: Logger;
 }
@@ -37,13 +40,19 @@ export interface QuestionActionResult {
 }
 
 interface QuestionClient {
+  global?: {
+    event?: (options?: { signal?: AbortSignal }) => Promise<{ stream: AsyncIterable<any> }>;
+  };
   event?: {
-    subscribe(input?: { directory?: string }): Promise<{ stream: AsyncIterable<any> }>;
+    subscribe(
+      input?: { directory?: string; workspace?: string },
+      options?: { signal?: AbortSignal },
+    ): Promise<{ stream: AsyncIterable<any> }>;
   };
   question?: {
     list?(input?: Record<string, unknown>): Promise<any>;
-    reply?(input: { requestID: string; answers: string[][] }): Promise<any>;
-    reject?(input: { requestID: string }): Promise<any>;
+    reply?(input: { requestID: string; answers: string[][]; directory?: string }): Promise<any>;
+    reject?(input: { requestID: string; directory?: string }): Promise<any>;
   };
 }
 
@@ -184,7 +193,7 @@ export class QuestionBridge {
   async start(): Promise<void> {
     if (this.started) return;
     const client = this.options.bridge.getClient() as unknown as QuestionClient;
-    if (!client.event?.subscribe) {
+    if (!client.global?.event && !client.event?.subscribe) {
       this.options.logger.warn("opencode event subscribe unavailable; question bridge disabled");
       return;
     }
@@ -398,7 +407,11 @@ export class QuestionBridge {
   private async apiReply(state: PendingQuestion, answers: string[][]): Promise<void> {
     const client = this.options.bridge.getClient() as unknown as QuestionClient;
     if (!client.question?.reply) throw new Error("当前 OpenCode 不支持问题回复");
-    const result = await client.question.reply({ requestID: state.requestId, answers });
+    const result = await client.question.reply({
+      requestID: state.requestId,
+      answers,
+      ...(state.directory ? { directory: state.directory } : {}),
+    });
     if (result?.error) {
       throw new Error(`问题回复失败：${JSON.stringify(result.error).slice(0, 300)}`);
     }
@@ -407,7 +420,10 @@ export class QuestionBridge {
   private async apiReject(state: PendingQuestion): Promise<void> {
     const client = this.options.bridge.getClient() as unknown as QuestionClient;
     if (!client.question?.reject) throw new Error("当前 OpenCode 不支持拒绝问题");
-    const result = await client.question.reject({ requestID: state.requestId });
+    const result = await client.question.reject({
+      requestID: state.requestId,
+      ...(state.directory ? { directory: state.directory } : {}),
+    });
     if (result?.error) {
       throw new Error(`拒绝问题失败：${JSON.stringify(result.error).slice(0, 300)}`);
     }
@@ -417,11 +433,27 @@ export class QuestionBridge {
     const signal = this.abort?.signal;
     const client = this.options.bridge.getClient() as unknown as QuestionClient;
     if (!client.question?.list) return;
-    let items: any[] = [];
+    const directories = [
+      ...new Set(
+        (this.options.knownDirectories?.() ?? [])
+          .map((value) => value.trim())
+          .filter(Boolean),
+      ),
+    ];
+    const scopes: Array<string | undefined> = directories.length > 0 ? directories : [undefined];
+    const items: any[] = [];
+    const queried = new Set<string>();
     try {
-      const result = await client.question.list();
-      if (result?.error) return;
-      items = Array.isArray(result?.data) ? result.data : Array.isArray(result) ? result : [];
+      for (const directory of scopes) {
+        const result = await client.question
+          .list(directory ? { directory } : undefined)
+          .catch(() => undefined);
+        if (signal?.aborted) return;
+        if (!result || result.error) continue;
+        if (directory) queried.add(directory);
+        const found = Array.isArray(result?.data) ? result.data : Array.isArray(result) ? result : [];
+        for (const item of found) items.push({ ...item, ...(directory ? { directory } : {}) });
+      }
     } catch (error) {
       this.options.logger.debug("question pending sync failed", {
         error: toErrorMessage(error),
@@ -437,12 +469,14 @@ export class QuestionBridge {
       await this.handleAsked({
         id: item?.id ?? item?.requestID,
         sessionID: item?.sessionID,
+        ...(item?.directory ? { directory: item.directory } : {}),
         questions: item?.questions,
       });
     }
     for (const state of this.states.values()) {
       if (signal?.aborted) return;
       if (state.resolved || active.has(state.requestId)) continue;
+      if (state.directory && directories.length > 0 && !queried.has(state.directory)) continue;
       if (reconcileStartedAt - state.createdAt < 15_000) continue;
       state.resolved = "answered";
       state.answers = [];
@@ -462,6 +496,9 @@ export class QuestionBridge {
       await this.handleAsked({
         id: data.id ?? data.requestID,
         sessionID: data.sessionID ?? data.sessionId,
+        ...(typeof event?.directory === "string" && event.directory
+          ? { directory: event.directory }
+          : {}),
         questions: data.questions,
       });
       return;
@@ -480,11 +517,15 @@ export class QuestionBridge {
   private async handleAsked(data: {
     id?: unknown;
     sessionID?: unknown;
+    directory?: unknown;
     questions?: unknown;
   }): Promise<void> {
     const requestId = typeof data.id === "string" ? data.id.trim() : "";
     if (!requestId || this.states.has(requestId)) return;
     const sessionId = typeof data.sessionID === "string" ? data.sessionID : "";
+    const directory =
+      (typeof data.directory === "string" && data.directory) ||
+      (sessionId ? this.options.directoryFor?.(sessionId) : undefined);
     if (
       sessionId &&
       this.options.isKnownSession &&
@@ -503,6 +544,7 @@ export class QuestionBridge {
       ...(typeof data.sessionID === "string" && data.sessionID
         ? { sessionId: data.sessionID }
         : {}),
+      ...(directory ? { directory } : {}),
       questions,
       selections: questions.map(() => []),
       createdAt: Date.now(),

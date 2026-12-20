@@ -32,9 +32,10 @@ export class OpenCodeStreamHub {
   start(): void {
     if (this.started) return;
     const client = this.options.bridge.getClient() as unknown as {
+      global?: { event?: unknown };
       event?: { subscribe(input?: { directory?: string }): Promise<{ stream: AsyncIterable<any> }> };
     };
-    if (!client?.event?.subscribe) {
+    if (!client?.global?.event && !client?.event?.subscribe) {
       this.unavailable = true;
       this.options.logger.warn("opencode event subscribe unavailable; streaming cards disabled");
       return;

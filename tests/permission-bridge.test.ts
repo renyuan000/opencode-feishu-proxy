@@ -258,3 +258,109 @@ test("permission bridge ignores requests from unknown sessions", async () => {
   assert.equal(permissionBridge.pendingCount(), 0);
   permissionBridge.stop();
 });
+
+test("permission bridge consumes global events and replies in the event directory", async () => {
+  const cards: PermissionView[] = [];
+  const replies: Array<Record<string, unknown>> = [];
+  let releaseStream: (() => void) | undefined;
+  const streamReady = new Promise<void>((resolve) => {
+    releaseStream = resolve;
+  });
+  const bridge = {
+    getClient: () => ({
+      global: {
+        event: async () => ({
+          stream: (async function* () {
+            yield {
+              directory: "/mnt/d/Work/source/demo.git",
+              project: "p1",
+              payload: {
+                type: "permission.asked",
+                properties: {
+                  id: "per_global",
+                  sessionID: "ses_other_dir",
+                  permission: "external_directory",
+                  patterns: ["/home/renyuan/opencode-atme-proxy.git/*"],
+                },
+              },
+            };
+            await streamReady;
+          })(),
+        }),
+      },
+      permission: {
+        list: async () => ({ data: [] }),
+        reply: async (input: Record<string, unknown>) => {
+          replies.push(input);
+          return { data: true };
+        },
+      },
+    }),
+  } as unknown as OpenCodeBridge;
+  const permissionBridge = new PermissionBridge({
+    bridge,
+    sendToOwner: async () => true,
+    sendPermissionCard: async (view) => {
+      cards.push(view);
+      return true;
+    },
+    isKnownSession: (id) => id === "ses_other_dir",
+    logger: { info() {}, warn() {}, debug() {}, error() {}, child() { return this; } } as never,
+  });
+  await permissionBridge.start();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  releaseStream?.();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0]?.requestId, "per_global");
+  const reply = await permissionBridge.reply("per_global", "once");
+  assert.match(reply, /已允许/);
+  assert.deepEqual(replies, [
+    { requestID: "per_global", reply: "once", directory: "/mnt/d/Work/source/demo.git" },
+  ]);
+  permissionBridge.stop();
+});
+
+test("permission reconcile queries each known session directory", async () => {
+  const cards: PermissionView[] = [];
+  const listed: unknown[] = [];
+  const bridge = {
+    getClient: () => ({
+      permission: {
+        list: async (input: unknown) => {
+          listed.push(input);
+          if (JSON.stringify(input).includes("dir-b")) {
+            return {
+              data: [
+                {
+                  id: "perm_b",
+                  permission: "external_directory",
+                  patterns: ["/repo/*"],
+                  sessionID: "ses_b",
+                },
+              ],
+            };
+          }
+          return { data: [] };
+        },
+        reply: async () => ({ data: true }),
+      },
+      event: { subscribe: async () => ({ stream: (async function* () {})() }) },
+    }),
+  } as unknown as OpenCodeBridge;
+  const permissionBridge = new PermissionBridge({
+    bridge,
+    knownDirectories: () => ["dir-a", "dir-b"],
+    sendToOwner: async () => true,
+    sendPermissionCard: async (view) => {
+      cards.push(view);
+      return true;
+    },
+    logger: { info() {}, warn() {}, debug() {}, error() {}, child() { return this; } } as never,
+  });
+  await permissionBridge.reconcilePending();
+  assert.deepEqual(listed, [{ directory: "dir-a" }, { directory: "dir-b" }]);
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0]?.requestId, "perm_b");
+  permissionBridge.stop();
+});

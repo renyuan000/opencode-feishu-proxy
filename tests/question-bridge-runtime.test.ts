@@ -111,7 +111,10 @@ test("runtime wires question events to owner card and submits selected answer", 
       chatId: "chat",
     });
     await runtime.start();
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    const started = Date.now();
+    while (sent.length === 0 && Date.now() - started < 1000) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
     assert.equal(sent.length, 1);
     const cardView = sent[0]?.kind === "card" ? (sent[0].card as any).view as NotificationView : undefined;
     assert.equal(cardView?.title, "OpenCode 需要你确认");
@@ -125,7 +128,9 @@ test("runtime wires question events to owner card and submits selected answer", 
       actor: { platform: "feishu", id: "owner" },
     });
     assert.equal(result.ok, true);
-    assert.deepEqual(replies, [{ requestID: "q_runtime", answers: [["预发"]] }]);
+    assert.deepEqual(replies, [
+      { requestID: "q_runtime", answers: [["预发"]], directory: "/repo/demo" },
+    ]);
     assert.equal(updates.at(-1)?.messageId, "card_1");
     assert.match(JSON.stringify(updates.at(-1)?.message), /问题已回答/);
     await runtime.stop();

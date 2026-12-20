@@ -1358,6 +1358,11 @@ export class ProxyRuntime {
       bridge: this.options.bridge,
       isKnownSession: (sessionId) =>
         this.sessions.list().some(([, record]) => record.sessionId === sessionId),
+      directoryFor: (sessionId) =>
+        this.sessions.list().find(([, record]) => record.sessionId === sessionId)?.[1].directory,
+      knownDirectories: () => [
+        ...new Set(this.sessions.list().map(([, record]) => record.directory).filter(Boolean)),
+      ],
       notifyOwner: (text) => this.sendToOwner(text),
       send: (view) => this.sendOwnerNotificationResult(view),
       updateCard: async (messageId, view) => {

@@ -8,6 +8,7 @@ interface PermissionRequest {
   permission: string;
   patterns: string[];
   sessionID: string;
+  directory?: string;
   metadata?: Record<string, unknown>;
   createdAt?: number;
   source?: "legacy" | "v2";
@@ -98,7 +99,11 @@ export class PermissionBridge {
     };
     if (!client.permission?.reply) return "unsupported";
     try {
-      const result = await client.permission.reply({ requestID: request.requestID, reply });
+      const result = await (client.permission.reply as (input: Record<string, unknown>) => Promise<any>)({
+        requestID: request.requestID,
+        reply,
+        ...(request.directory ? { directory: request.directory } : {}),
+      });
       if (result?.error) {
         this.options.logger.warn("permission reply failed", {
           requestID: request.requestID,
@@ -130,9 +135,10 @@ export class PermissionBridge {
   async start(): Promise<void> {
     if (this.started) return;
     const client = this.options.bridge.getClient() as unknown as {
+      global?: { event?: unknown };
       event?: { subscribe(input?: { directory?: string }): Promise<{ stream: AsyncIterable<any> }> };
     };
-    if (!client.event?.subscribe) {
+    if (!client.global?.event && !client.event?.subscribe) {
       this.options.logger.warn("opencode event subscribe unavailable; permission bridge disabled");
       return;
     }
@@ -161,45 +167,65 @@ export class PermissionBridge {
     const active = new Set<string>();
     let legacyOk = false;
     let v2Ok = false;
+    const directories = [
+      ...new Set(
+        (this.options.knownDirectories?.() ?? [])
+          .map((value) => value.trim())
+          .filter(Boolean),
+      ),
+    ];
+    const scopes: Array<string | undefined> = directories.length > 0 ? directories : [undefined];
+    const queriedLegacy = new Set<string>();
+    const queriedV2 = new Set<string>();
     try {
-      const legacy = await client.permission?.list().catch(() => undefined);
-      if (signal?.aborted) return;
-      if (legacy && !legacy.error) {
-        legacyOk = true;
-        for (const item of collect(legacy)) {
-          if (signal?.aborted) return;
-          const id = String(item?.id ?? item?.requestID ?? "");
-          if (id) active.add(id);
-          await this.handleRequest({
-            type: "permission.asked",
-            data: {
-              id: item.id ?? item.requestID,
-              permission: item.permission ?? item.action,
-              patterns: item.patterns ?? item.resources,
-              sessionID: item.sessionID ?? item.sessionId,
-              metadata: item.metadata,
-            },
-          });
+      for (const directory of scopes) {
+        const legacy = await client.permission
+          ?.list(directory ? { directory } : undefined)
+          .catch(() => undefined);
+        if (signal?.aborted) return;
+        if (legacy && !legacy.error) {
+          legacyOk = true;
+          if (directory) queriedLegacy.add(directory);
+          for (const item of collect(legacy)) {
+            if (signal?.aborted) return;
+            const id = String(item?.id ?? item?.requestID ?? "");
+            if (id) active.add(id);
+            await this.handleRequest({
+              type: "permission.asked",
+              ...(directory ? { directory } : {}),
+              data: {
+                id: item.id ?? item.requestID,
+                permission: item.permission ?? item.action,
+                patterns: item.patterns ?? item.resources,
+                sessionID: item.sessionID ?? item.sessionId,
+                metadata: item.metadata,
+              },
+            });
+          }
         }
-      }
-      const v2 = await client.v2?.permission?.request?.list?.().catch(() => undefined);
-      if (signal?.aborted) return;
-      if (v2 && !v2.error) {
-        v2Ok = true;
-        for (const item of collect(v2)) {
-          if (signal?.aborted) return;
-          const id = String(item?.id ?? item?.requestID ?? "");
-          if (id) active.add(id);
-          await this.handleRequest({
-            type: "permission.v2.asked",
-            data: {
-              id: item.id ?? item.requestID,
-              action: item.action ?? item.permission,
-              resources: item.resources ?? item.patterns,
-              sessionID: item.sessionID ?? item.sessionId,
-              metadata: item.metadata,
-            },
-          });
+        const v2 = await client.v2?.permission?.request
+          ?.list?.(directory ? { location: { directory } } : undefined)
+          .catch(() => undefined);
+        if (signal?.aborted) return;
+        if (v2 && !v2.error) {
+          v2Ok = true;
+          if (directory) queriedV2.add(directory);
+          for (const item of collect(v2)) {
+            if (signal?.aborted) return;
+            const id = String(item?.id ?? item?.requestID ?? "");
+            if (id) active.add(id);
+            await this.handleRequest({
+              type: "permission.v2.asked",
+              ...(directory ? { directory } : {}),
+              data: {
+                id: item.id ?? item.requestID,
+                action: item.action ?? item.permission,
+                resources: item.resources ?? item.patterns,
+                sessionID: item.sessionID ?? item.sessionId,
+                metadata: item.metadata,
+              },
+            });
+          }
         }
       }
     } catch (error) {
@@ -214,9 +240,14 @@ export class PermissionBridge {
       if (active.has(id)) continue;
       if (request.source === "v2" && !v2Ok) continue;
       if (request.source !== "v2" && !legacyOk) continue;
+      if (request.directory) {
+        if (request.source === "v2" && !queriedV2.has(request.directory)) continue;
+        if (request.source !== "v2" && !queriedLegacy.has(request.directory)) continue;
+      }
       if (now - (request.createdAt ?? now) < 15_000) continue;
       this.pending.delete(id);
       this.clearTimer(id);
+      void this.notifyPendingChanged(request.sessionID);
       this.options.logger.info("permission request resolved externally", { requestID: id });
     }
   }
@@ -280,11 +311,17 @@ export class PermissionBridge {
       : Array.isArray(data.resources)
         ? data.resources.map(String)
         : [];
+    const sessionID = String(data.sessionID ?? data.sessionId ?? "");
+    const directory =
+      (typeof event?.directory === "string" && event.directory) ||
+      (typeof data.directory === "string" && data.directory) ||
+      (sessionID ? this.options.directoryFor?.(sessionID) : undefined);
     const request: PermissionRequest = {
       requestID: String(data.id ?? data.requestID ?? ""),
       permission: String(data.permission ?? data.action ?? "unknown"),
       patterns,
-      sessionID: String(data.sessionID ?? data.sessionId ?? ""),
+      sessionID,
+      ...(directory ? { directory } : {}),
       source: event?.type === "permission.v2.asked" ? "v2" : "legacy",
       ...(data.metadata && typeof data.metadata === "object"
         ? { metadata: data.metadata as Record<string, unknown> }
