@@ -249,21 +249,23 @@ test("disabled subagents still track and clean up child sessions", async () => {
   }
 });
 
-test("idle persistent sessions are archived while busy or recent ones are kept", async () => {
+test("persistent coordinator/group/worker sessions are never retired by idle sweep", async () => {
   const dir = await mkdtemp(join(tmpdir(), "atme-persistent-sweep-"));
   try {
     const store = new SessionStore(join(dir, "sessions.json"), logger);
     await store.load();
-    const old = Date.now() - 40 * 86400_000;
+    const old = Date.now() - 400 * 86400_000;
     store.set("worker:old", "ses_old", "/repo", { kind: "worker", chatId: "chat", createdAt: old });
-    store.set("coordinator:busy", "ses_busy", "/repo", { kind: "coordinator", chatId: "chat", createdAt: old });
-    store.set("group:new", "ses_new", "/repo", { kind: "group", chatId: "chat" });
+    store.set("coordinator:old", "ses_coord", "/repo", { kind: "coordinator", chatId: "chat", createdAt: old });
+    store.set("group:old", "ses_group", "/repo", { kind: "group", chatId: "chat", createdAt: old });
+    store.set("filter:old", "ses_filter", "/repo", { kind: "filter", chatId: "chat", createdAt: old });
     const map: Map<string, any> = (store as any).sessions;
-    map.get("worker:old").updatedAt = old;
-    map.get("coordinator:busy").updatedAt = old;
+    for (const key of ["worker:old", "coordinator:old", "group:old", "filter:old"]) {
+      map.get(key).updatedAt = old;
+    }
     const archived: string[] = [];
     const bridge = {
-      sessionStatus: async (sessionId: string) => (sessionId === "ses_busy" ? "busy" : "idle"),
+      sessionStatus: async () => "idle",
       archiveSession: async (sessionId: string) => {
         archived.push(sessionId);
       },
@@ -289,10 +291,11 @@ test("idle persistent sessions are archived while busy or recent ones are kept",
       readOnlyPermission: [],
     });
     await manager.sweepSessions();
-    assert.deepEqual(archived, ["ses_old"]);
-    assert.equal(store.get("worker:old"), undefined);
-    assert.equal(store.get("coordinator:busy")?.sessionId, "ses_busy");
-    assert.equal(store.get("group:new")?.sessionId, "ses_new");
+    assert.deepEqual(archived, ["ses_filter"]);
+    assert.equal(store.get("worker:old")?.sessionId, "ses_old");
+    assert.equal(store.get("coordinator:old")?.sessionId, "ses_coord");
+    assert.equal(store.get("group:old")?.sessionId, "ses_group");
+    assert.equal(store.get("filter:old"), undefined);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

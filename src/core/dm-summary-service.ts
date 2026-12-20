@@ -81,11 +81,6 @@ export class DmSummaryService {
     const decisions = stringArray(parsed?.decisions);
     const ongoingGoals = stringArray(parsed?.ongoing_goals);
     const openQuestions = stringArray(parsed?.open_questions);
-    const semanticChanged = Boolean(
-      current &&
-        (JSON.stringify(current.preferences) !== JSON.stringify(preferences) ||
-          JSON.stringify(current.decisions) !== JSON.stringify(decisions)),
-    );
     const now = Date.now();
     this.options.dmContext.set({
       chatId,
@@ -96,7 +91,7 @@ export class DmSummaryService {
       openQuestions,
       lastMessageAt: messages[messages.length - 1]?.at ?? now,
       updatedAt: now,
-      sessionEpoch: (current?.sessionEpoch ?? 1) + (semanticChanged ? 1 : 0),
+      sessionEpoch: current?.sessionEpoch ?? 1,
     });
     await this.options.dmContext.flush();
     await this.options.audit.append({
