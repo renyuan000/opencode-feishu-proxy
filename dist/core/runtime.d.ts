@@ -61,6 +61,9 @@ export declare class ProxyRuntime {
     private readonly webSearchPermission;
     private readonly webFetchPermission;
     private readonly executionPermission;
+    private readonly knownProjects;
+    private readonly allowedProjectPaths;
+    private readonly initialProjectPaths;
     private readonly pending;
     private readonly poller;
     private readonly executor;
@@ -120,6 +123,8 @@ export declare class ProxyRuntime {
     private readonly jobsByGroup;
     private readonly blockedDirectAlerts;
     private readonly messageControllers;
+    private readonly activeOwnerFlowCards;
+    private readonly flowCardsById;
     private readonly ignoredCardRecallsMap;
     private readonly analysisProgressCards;
     private readonly executionProgressCards;
@@ -127,6 +132,8 @@ export declare class ProxyRuntime {
     private readonly pendingDeleteViews;
     private readonly ownerDocLinks;
     private readonly docWriteConfirmations;
+    private readonly lastDocWriteRequests;
+    private docWriteConfirmTimeoutMs;
     private mentionDecisionsLoaded;
     private recoveryPromise?;
     private readonly missingProjectNotices;
@@ -306,7 +313,13 @@ export declare class ProxyRuntime {
     private resolveProject;
     private onCardActionFailure;
     private sendOwnerCommandReply;
-    private createOwnerDmStreamingCard;
+    private applyKnownProjectPermissions;
+    private rememberProjectsFromMessage;
+    private existingDirectoryForCandidate;
+    private flowCardForSession;
+    private refreshFlowCardForSession;
+    private forgetOwnerFlowCard;
+    private createOwnerDmFlowCard;
     private mergeOwnerDocLinks;
     private persistOwnerDocLinks;
     private loadOwnerDocLinks;
@@ -315,7 +328,12 @@ export declare class ProxyRuntime {
     private todayWorkLogContext;
     private askOwnerDmWithDocTools;
     private auditOnlineDocToolCall;
+    private updateDocWriteCard;
+    private buildDocWriteResultView;
+    private buildDocWriteFailureView;
     private confirmOnlineDocWrite;
+    private isDocWriteResendIntent;
+    private handleDocWriteResend;
     private handleDocWriteConfirmAction;
     private askOpenCode;
     private safeReply;

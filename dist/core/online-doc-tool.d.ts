@@ -20,6 +20,7 @@ export interface OnlineDocToolResult {
     range?: string;
     updatedRange?: string;
     updatedCells?: number;
+    backupPath?: string;
     sheets?: NonNullable<OnlineDocumentInfo["sheets"]>;
     values?: unknown[][];
     headers?: string[];
@@ -34,6 +35,7 @@ export declare function normalizeFeishuDocUrl(value: string): string;
 export declare function extractFeishuDocUrls(text: string): string[];
 export declare function parseOnlineDocToolCall(raw: string): OnlineDocToolCall | undefined;
 export declare function chooseSheet(sheets: NonNullable<OnlineDocumentInfo["sheets"]>, ref: string | undefined): NonNullable<OnlineDocumentInfo["sheets"]>[number] | undefined;
+export declare function buildSheetDiffLines(range: string | undefined, values: unknown[][] | undefined, previous: unknown[][] | undefined): string[];
 export declare function isSheetWrite(call: OnlineDocToolCall): boolean;
 export declare function executeOnlineDocToolCall(platform: PlatformAdapter, call: OnlineDocToolCall, input: {
     allowedUrls: string[];

@@ -8,6 +8,7 @@ export interface FilterSessionStore {
     get(key: string): SessionRecord | undefined;
     set(key: string, sessionId: string, directory: string, meta?: SessionMeta): void;
     delete(key: string): void;
+    list?(kind?: string): Array<[string, SessionRecord]>;
 }
 export interface OpenCodeLlmOptions {
     bridge: OpenCodeBridge;
@@ -41,6 +42,9 @@ export declare class OpenCodeLlmClient implements LlmClient {
         chatId?: string;
     }): Promise<LlmCompletion>;
     private sessionState;
+    private switchFilterModel;
+    private abortFilterSession;
+    private waitForFilterSessionIdle;
     private clearFilterSession;
     private deleteFilterSession;
     private resolveModel;

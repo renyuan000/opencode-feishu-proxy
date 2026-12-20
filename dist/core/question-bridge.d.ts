@@ -10,6 +10,8 @@ export interface QuestionBridgeOptions {
     updateCard?(messageId: string, view: NotificationView): Promise<void>;
     notifyOwner?(text: string): Promise<boolean>;
     isKnownSession?(sessionId: string): boolean;
+    directoryFor?(sessionId: string): string | undefined;
+    knownDirectories?(): string[];
     questionTimeoutMs?: number;
     logger: Logger;
 }

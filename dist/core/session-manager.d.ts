@@ -113,8 +113,8 @@ export declare class SessionManager {
     private workerKey;
     createWorkerSession(input: WorkerInput): Promise<string>;
     private maybeCompactSession;
-    private resetWorkerSession;
     private abortOnPromptFailure;
+    private waitForSessionIdle;
     runWorker(input: WorkerInput, promptText: WorkerPrompt, signal?: AbortSignal, attachments?: PromptAttachment[]): Promise<string>;
     recoverStuckSession(sessionId: string, reason: string): Promise<{
         key: string;

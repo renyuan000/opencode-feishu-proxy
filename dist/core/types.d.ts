@@ -353,6 +353,7 @@ export interface NotificationAction {
 export interface NotificationView {
     title: string;
     noticeType?: "auto_reply" | "model";
+    headerTemplate?: string;
     subtitle?: string;
     headerMeta?: NotificationHeaderMeta;
     sections: NotificationSection[];

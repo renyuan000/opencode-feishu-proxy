@@ -30,16 +30,23 @@ async function main() {
             }
             : {}),
     });
-    if (!client.event?.subscribe)
-        throw new Error("OpenCode event subscribe unavailable");
     const controller = new AbortController();
-    const events = await client.event.subscribe(undefined, { signal: controller.signal });
+    const events = typeof client.global?.event === "function"
+        ? await client.global.event({ signal: controller.signal })
+        : typeof client.event?.subscribe === "function"
+            ? await client.event.subscribe(undefined, { signal: controller.signal })
+            : undefined;
+    if (!events)
+        throw new Error("OpenCode event subscribe unavailable");
     const eventsList = [];
     const counts = {};
     const shape = {};
     const timeout = setTimeout(() => controller.abort(), Math.max(1, seconds) * 1000);
     try {
-        for await (const event of events.stream) {
+        for await (const raw of events.stream) {
+            const event = raw && typeof raw === "object" && raw.payload && typeof raw.payload === "object"
+                ? { ...raw.payload, ...(typeof raw.directory === "string" ? { directory: raw.directory } : {}) }
+                : raw;
             const type = typeof event?.type === "string" ? event.type : "unknown";
             counts[type] = (counts[type] ?? 0) + 1;
             const payload = event?.data ?? event?.properties;

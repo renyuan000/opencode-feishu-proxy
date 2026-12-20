@@ -280,6 +280,7 @@ export class FeishuAdapter {
         this.documentReader = new FeishuDocumentReader({
             client: this.client,
             logger: this.logger.child("documents"),
+            ...(options.backupDir ? { backupDir: options.backupDir } : {}),
         });
     }
     capabilities() {

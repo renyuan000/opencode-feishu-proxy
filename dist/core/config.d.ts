@@ -1306,16 +1306,25 @@ export declare const AppConfigSchema: z.ZodObject<{
         noticeTtlMs: z.ZodOptional<z.ZodNumber>;
         streaming: z.ZodOptional<z.ZodBoolean>;
         streamIntervalMs: z.ZodOptional<z.ZodNumber>;
+        streamPreviewChars: z.ZodOptional<z.ZodNumber>;
+        streamMaxChars: z.ZodOptional<z.ZodNumber>;
+        streamCaveman: z.ZodOptional<z.ZodBoolean>;
     }, "strip", z.ZodTypeAny, {
         deleteAfterAction: ("filter" | "candidate" | "attention" | "mention" | "reminder")[];
         noticeTtlMs?: number | undefined;
         streaming?: boolean | undefined;
         streamIntervalMs?: number | undefined;
+        streamPreviewChars?: number | undefined;
+        streamMaxChars?: number | undefined;
+        streamCaveman?: boolean | undefined;
     }, {
         deleteAfterAction?: ("filter" | "candidate" | "attention" | "mention" | "reminder")[] | undefined;
         noticeTtlMs?: number | undefined;
         streaming?: boolean | undefined;
         streamIntervalMs?: number | undefined;
+        streamPreviewChars?: number | undefined;
+        streamMaxChars?: number | undefined;
+        streamCaveman?: boolean | undefined;
     }>>>;
     ocr: z.ZodOptional<z.ZodDefault<z.ZodObject<{
         provider: z.ZodDefault<z.ZodEnum<["auto", "tesseract", "rapidocr"]>>;
@@ -1827,6 +1836,9 @@ export declare const AppConfigSchema: z.ZodObject<{
         noticeTtlMs?: number | undefined;
         streaming?: boolean | undefined;
         streamIntervalMs?: number | undefined;
+        streamPreviewChars?: number | undefined;
+        streamMaxChars?: number | undefined;
+        streamCaveman?: boolean | undefined;
     } | undefined;
     ocr?: {
         timeoutMs: number;
@@ -2152,6 +2164,9 @@ export declare const AppConfigSchema: z.ZodObject<{
         noticeTtlMs?: number | undefined;
         streaming?: boolean | undefined;
         streamIntervalMs?: number | undefined;
+        streamPreviewChars?: number | undefined;
+        streamMaxChars?: number | undefined;
+        streamCaveman?: boolean | undefined;
     } | undefined;
     ocr?: {
         timeoutMs?: number | undefined;

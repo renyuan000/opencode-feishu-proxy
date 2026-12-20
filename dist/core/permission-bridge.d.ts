@@ -5,8 +5,11 @@ export interface PermissionBridgeOptions {
     bridge: OpenCodeBridge;
     sendToOwner(text: string): Promise<boolean>;
     sendPermissionCard?(view: PermissionView): Promise<boolean>;
+    onPendingChanged?(sessionId?: string): void | Promise<void>;
     onSessionCompacted?(sessionId: string): void | Promise<void>;
     isKnownSession?(sessionId: string): boolean;
+    directoryFor?(sessionId: string): string | undefined;
+    knownDirectories?(): string[];
     permissionTimeoutMs?: number;
     logger: Logger;
 }
@@ -28,7 +31,9 @@ export declare class PermissionBridge {
     pendingSessionIds(): Set<string>;
     private handleCompaction;
     private handleReplied;
+    private notifyPendingChanged;
     private handleRequest;
+    pendingViews(sessionId?: string): PermissionView[];
     requestView(requestId: string): PermissionView | undefined;
     reply(arg: string, reply: "once" | "always" | "reject"): Promise<string>;
     stop(): void;

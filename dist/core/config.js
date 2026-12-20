@@ -389,6 +389,9 @@ const CardsSchema = z
     noticeTtlMs: z.number().int().min(10).max(60_000).optional(),
     streaming: z.boolean().optional(),
     streamIntervalMs: z.number().int().min(1_000).max(60_000).optional(),
+    streamPreviewChars: z.number().int().min(80).max(2_000).optional(),
+    streamMaxChars: z.number().int().min(500).max(10_000).optional(),
+    streamCaveman: z.boolean().optional(),
 })
     .default({});
 const ConcurrencySchema = z.object({

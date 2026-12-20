@@ -10,7 +10,7 @@ import { PollingService } from "./poller.js";
 import { TokenBucket } from "./rate-limit.js";
 import { GitExecutor } from "./executor.js";
 import { ProjectResolver, candidateLogFields, isActiveProject } from "./project-resolver.js";
-import { dangerousBashRules, protectedProjectRules } from "./safety.js";
+import { dangerousBashRules, protectedProjectRules, sensitivePathRules } from "./safety.js";
 import { resolveWorkspaceRoot, } from "./workspace-root.js";
 import { OpenCodeLlmClient } from "./opencode-llm.js";
 import { ModelHealthStore } from "./model-health.js";
@@ -20,6 +20,7 @@ import { CircuitBreakerLlmClient } from "./circuit-breaker-llm.js";
 import { classifyLlmCriticalError } from "./llm-error.js";
 import { cardKindForAction, shouldDeleteCardAfterAction, updateCardOrSend } from "./card-lifecycle.js";
 import { selectBurstExtensions, selectLateFollowups, selectMentionContext, mergeBurst } from "./burst.js";
+import { extractAbsolutePaths, isSensitivePath, KnownProjectsStore } from "./known-projects.js";
 import { SenderLimiter } from "./sender-limiter.js";
 import { SessionManager } from "./session-manager.js";
 import { ContextService } from "./context-service.js";
@@ -31,8 +32,8 @@ import { TaskAdminService } from "./task-admin.js";
 import { parsePermissionReply, PermissionBridge } from "./permission-bridge.js";
 import { QuestionBridge } from "./question-bridge.js";
 import { OpenCodeStreamHub } from "./stream-hub.js";
-import { StreamingCard } from "./streaming-card.js";
-import { ONLINE_DOC_TOOL_INSTRUCTIONS, chooseSheet, describeOnlineDocWriteCall, executeOnlineDocToolCall, extractFeishuDocUrls, formatOnlineDocToolResult, isSheetWrite, isWorkSummaryRequest, normalizeFeishuDocUrl, parseOnlineDocToolCall, } from "./online-doc-tool.js";
+import { FlowCard } from "./flow-card.js";
+import { ONLINE_DOC_TOOL_INSTRUCTIONS, chooseSheet, describeOnlineDocWriteCall, executeOnlineDocToolCall, extractFeishuDocUrls, formatOnlineDocToolResult, isSheetWrite, isWorkSummaryRequest, normalizeFeishuDocUrl, parseOnlineDocToolCall, buildSheetDiffLines, } from "./online-doc-tool.js";
 import { ScopedTaskLinks } from "./task-links.js";
 import { ScopedTaskEvents } from "./task-events.js";
 import { ReplyService } from "./reply-service.js";
@@ -101,10 +102,11 @@ const WEB_FETCH_PERMISSION = [
     { permission: "question", pattern: "*", action: "deny" },
 ];
 const EXECUTION_PERMISSION = [
+    { permission: "edit", pattern: "*", action: "allow" },
     { permission: "bash", pattern: "*", action: "allow" },
     { permission: "webfetch", pattern: "*", action: "deny" },
     { permission: "websearch", pattern: "*", action: "deny" },
-    { permission: "external_directory", pattern: "*", action: "deny" },
+    { permission: "external_directory", pattern: "*", action: "ask" },
     { permission: "question", pattern: "*", action: "deny" },
     ...dangerousBashRules(),
 ];
@@ -150,6 +152,14 @@ function configuredProjectPaths(config, workspaceRoot) {
     }
     for (const repo of config.repos)
         paths.add(repo.path);
+    if (config.project.worktree)
+        paths.add(config.project.worktree);
+    if (config.project.fallbackWorktree)
+        paths.add(config.project.fallbackWorktree);
+    for (const path of config.project.allowlist ?? []) {
+        if (path)
+            paths.add(path);
+    }
     return [...paths];
 }
 function hasGroupIdentity(profile) {
@@ -242,6 +252,9 @@ export class ProxyRuntime {
     webSearchPermission;
     webFetchPermission;
     executionPermission;
+    knownProjects;
+    allowedProjectPaths = new Set();
+    initialProjectPaths;
     pending;
     poller;
     executor;
@@ -301,6 +314,8 @@ export class ProxyRuntime {
     jobsByGroup = new Map();
     blockedDirectAlerts = new Map();
     messageControllers = new Map();
+    activeOwnerFlowCards = new Map();
+    flowCardsById = new Map();
     ignoredCardRecallsMap = new Map();
     analysisProgressCards = new Map();
     executionProgressCards = new Map();
@@ -308,6 +323,8 @@ export class ProxyRuntime {
     pendingDeleteViews = new Map();
     ownerDocLinks = new Map();
     docWriteConfirmations = new Map();
+    lastDocWriteRequests = new Map();
+    docWriteConfirmTimeoutMs = 5 * 60_000;
     mentionDecisionsLoaded = false;
     recoveryPromise;
     missingProjectNotices = new Map();
@@ -326,13 +343,25 @@ export class ProxyRuntime {
             stateDir: this.stateDir,
         });
         const projectPaths = configuredProjectPaths(this.config, this.workspaceRootInfo.root);
-        this.readOnlyPermission = withProjectReadPaths(READ_ONLY_PERMISSION, projectPaths);
-        this.ownerDmPermission = [...OWNER_DM_PERMISSION, ...protectedProjectRules(projectPaths)];
+        this.initialProjectPaths = projectPaths;
+        for (const path of projectPaths)
+            this.allowedProjectPaths.add(resolve(path));
+        this.knownProjects = new KnownProjectsStore(join(this.stateDir, "known-projects.json"), this.logger.child("known-projects"));
+        this.readOnlyPermission = [
+            ...withProjectReadPaths(READ_ONLY_PERMISSION, projectPaths),
+            ...sensitivePathRules("deny"),
+        ];
+        this.ownerDmPermission = [
+            ...withProjectReadPaths(OWNER_DM_PERMISSION, projectPaths),
+            ...protectedProjectRules(projectPaths),
+            ...sensitivePathRules("ask"),
+        ];
         this.webSearchPermission = withProjectReadPaths(WEB_SEARCH_PERMISSION, projectPaths);
         this.webFetchPermission = withProjectReadPaths(WEB_FETCH_PERMISSION, projectPaths);
         this.executionPermission = [
             ...withProjectReadPaths(EXECUTION_PERMISSION, projectPaths),
             ...protectedProjectRules(projectPaths),
+            ...sensitivePathRules("ask"),
         ];
         this.modelHealth = new ModelHealthStore(join(this.stateDir, "model-health.json"), this.logger.child("model-health"));
         this.tokenBudget = new TokenBudgetStore(join(this.stateDir, "token-budget.json"), this.logger.child("token-budget"));
@@ -989,8 +1018,17 @@ export class ProxyRuntime {
         this.permissionBridge = new PermissionBridge({
             bridge: this.options.bridge,
             isKnownSession: (sessionId) => this.sessions.list().some(([, record]) => record.sessionId === sessionId),
+            directoryFor: (sessionId) => this.sessions.list().find(([, record]) => record.sessionId === sessionId)?.[1].directory,
+            knownDirectories: () => [
+                ...new Set(this.sessions.list().map(([, record]) => record.directory).filter(Boolean)),
+            ],
             sendToOwner: (text) => this.sendToOwner(text),
             sendPermissionCard: async (view) => {
+                const flowCard = this.flowCardForSession(view.sessionId);
+                if (flowCard) {
+                    await this.refreshFlowCardForSession(view.sessionId);
+                    return true;
+                }
                 const rendered = this.options.platform.renderPermissionRequest?.(view);
                 if (!rendered)
                     return false;
@@ -1001,6 +1039,7 @@ export class ProxyRuntime {
                 await this.options.platform.send({ kind: "user", userId: ownerId }, rendered);
                 return true;
             },
+            onPendingChanged: (sessionId) => this.refreshFlowCardForSession(sessionId),
             onSessionCompacted: (sessionId) => {
                 this.sessions.markContextDirty(sessionId);
                 void this.sessions.flush().catch((error) => {
@@ -1015,6 +1054,10 @@ export class ProxyRuntime {
         this.questionBridge = new QuestionBridge({
             bridge: this.options.bridge,
             isKnownSession: (sessionId) => this.sessions.list().some(([, record]) => record.sessionId === sessionId),
+            directoryFor: (sessionId) => this.sessions.list().find(([, record]) => record.sessionId === sessionId)?.[1].directory,
+            knownDirectories: () => [
+                ...new Set(this.sessions.list().map(([, record]) => record.directory).filter(Boolean)),
+            ],
             notifyOwner: (text) => this.sendToOwner(text),
             send: (view) => this.sendOwnerNotificationResult(view),
             updateCard: async (messageId, view) => {
@@ -2568,6 +2611,12 @@ export class ProxyRuntime {
         await this.loadModelCardState();
         await this.sweepLegacyModelCards();
         await this.projectStore.load();
+        await this.knownProjects.load();
+        for (const path of this.initialProjectPaths) {
+            this.knownProjects.add({ path, source: "config" });
+        }
+        this.applyKnownProjectPermissions(this.knownProjects.paths());
+        await this.knownProjects.flush();
         await this.chatContext.load();
         await this.memory.load();
         await this.memory.migrateShards();
@@ -2932,6 +2981,8 @@ export class ProxyRuntime {
         for (const pending of [...this.docWriteConfirmations.values()]) {
             pending.interrupt();
         }
+        this.activeOwnerFlowCards.clear();
+        this.flowCardsById.clear();
         this.poller.stop();
         await this.dispatcher.close(5000);
         await this.drainBackground();
@@ -2949,6 +3000,7 @@ export class ProxyRuntime {
             this.tasks.close(),
             this.pending.flush(),
             this.projectStore.flush(),
+            this.knownProjects.flush(),
             this.chatContext.flush(),
             this.memory.flush(),
             this.modelHealth.flush(),
@@ -3031,6 +3083,9 @@ export class ProxyRuntime {
             allowlisted: this.groupIds.has(message.chat.id),
             textPreview: redactPreview(message.text),
         });
+        if (this.ownerOpenId() && message.sender.id === this.ownerOpenId()) {
+            await this.rememberProjectsFromMessage(message.text);
+        }
         if (message.chat.kind === "group") {
             await this.archiveGroupMessage(message);
             this.memberProfileService.maybeRefresh(message.chat.id);
@@ -3634,7 +3689,7 @@ export class ProxyRuntime {
                                 `会话：${record.sessionId}`,
                                 `原因：${activeStartedAt ? "单次请求超过硬上限" : "无进行中请求但会话仍为忙/重试"}`,
                                 `状态：${status}`,
-                                `处理：已中止并重置会话映射${recovered.archived ? "（旧会话已归档）" : ""}，下一条消息会使用新会话。`,
+                                "处理：已中止当前请求并保留原会话，下一条消息继续复用同一会话（不重建 session）。",
                             ].join("\n"),
                         },
                     ],
@@ -4816,6 +4871,28 @@ export class ProxyRuntime {
             this.activeMessageIds.delete(dedupKey);
             return;
         }
+        if (this.isDocWriteResendIntent(message.text) && this.lastDocWriteRequests.has(message.chat.id)) {
+            const controller = new AbortController();
+            this.messageControllers.set(dedupKey, controller);
+            try {
+                await this.track(this.handleDocWriteResend(message, controller.signal));
+                await this.markProcessed(message);
+            }
+            catch (error) {
+                if (!controller.signal.aborted) {
+                    this.logger.error("doc write resend failed", {
+                        messageId: message.messageId,
+                        error: toErrorMessage(error),
+                    });
+                    await this.safeReply(message, `处理失败：${toErrorMessage(error)}`);
+                }
+            }
+            finally {
+                this.messageControllers.delete(dedupKey);
+                this.activeMessageIds.delete(dedupKey);
+            }
+            return;
+        }
         const anchor = ownerId ? this.ownerDmAnchor.get(ownerId) : undefined;
         const anchorContinues = Boolean(anchor) &&
             !message.replyToMessageId &&
@@ -4840,60 +4917,66 @@ export class ProxyRuntime {
             if (signal.aborted || this.dedup.has(dedupKey, message.chat.id))
                 return;
             const style = detectReplyStyle(promptMessage, this.replyOptions);
-            const streamCard = this.createOwnerDmStreamingCard(message);
+            const streamCard = this.createOwnerDmFlowCard(message);
             const stream = streamCard ? (text) => streamCard.push(text) : undefined;
-            let reply;
             try {
-                reply =
-                    docUrls.length > 0
-                        ? await this.askOwnerDmWithDocTools(sourceMessage, promptMessage, style, signal, stream, docUrls)
-                        : await this.askOpenCode(promptMessage, style, signal, "answer", stream);
-            }
-            catch (error) {
-                await streamCard?.cancel();
-                throw error;
-            }
-            if (docUrls.length === 0 && parseOnlineDocToolCall(reply)) {
-                reply =
-                    "我没有找到可用的在线表格链接。请先把飞书表格链接发我一次，再让我修改或追加。";
-            }
-            const finalReply = await this.withPermissionGuidance(message, this.sanitize(reply));
-            const finalized = streamCard
-                ? await streamCard.finalize(finalReply)
-                : { result: "none", truncated: false };
-            const streamResult = finalized.result;
-            let ok;
-            if (streamResult === "card" && streamCard?.messageId) {
-                await this.notificationService.recordReplyCard(message, finalReply, streamCard.messageId);
-                ok = true;
-                if (finalized.truncated) {
-                    const chunks = splitReplyForText(finalReply);
-                    let allSent = true;
-                    for (const [index, chunk] of chunks.entries()) {
-                        const sentChunk = await this.safeReply(message, chunks.length > 1 ? `${chunk}\n\n（长回复 ${index + 1}/${chunks.length}）` : chunk);
-                        if (!sentChunk)
-                            allSent = false;
-                    }
-                    ok = allSent;
+                let reply;
+                try {
+                    reply =
+                        docUrls.length > 0
+                            ? await this.askOwnerDmWithDocTools(sourceMessage, promptMessage, style, signal, stream, docUrls)
+                            : await this.askOpenCode(promptMessage, style, signal, "answer", stream);
                 }
-            }
-            else {
-                ok = await this.safeReply(message, finalReply);
-            }
-            if (ok) {
-                await this.markProcessed(message);
-                void this.dmSummaryService.refresh(message.platform, message.chat.id).catch((error) => {
-                    this.logger.warn("dm summary update failed", {
-                        chatId: message.chat.id,
-                        error: toErrorMessage(error),
+                catch (error) {
+                    await streamCard?.cancel();
+                    throw error;
+                }
+                if (docUrls.length === 0 && parseOnlineDocToolCall(reply)) {
+                    reply =
+                        "我没有找到可用的在线表格链接。请先把飞书表格链接发我一次，再让我修改或追加。";
+                }
+                const finalReply = await this.withPermissionGuidance(message, this.sanitize(reply));
+                const finalized = streamCard
+                    ? await streamCard.finalize(finalReply)
+                    : { result: "none", truncated: false };
+                const streamResult = finalized.result;
+                let ok;
+                if (streamResult === "card" && streamCard?.messageId) {
+                    await this.notificationService.recordReplyCard(message, finalReply, streamCard.messageId);
+                    ok = true;
+                    if (finalized.truncated) {
+                        const chunks = splitReplyForText(finalReply);
+                        let allSent = true;
+                        for (const [index, chunk] of chunks.entries()) {
+                            const sentChunk = await this.safeReply(message, chunks.length > 1 ? `${chunk}\n\n（长回复 ${index + 1}/${chunks.length}）` : chunk);
+                            if (!sentChunk)
+                                allSent = false;
+                        }
+                        ok = allSent;
+                    }
+                }
+                else {
+                    ok = await this.safeReply(message, finalReply);
+                }
+                if (ok) {
+                    await this.markProcessed(message);
+                    void this.dmSummaryService.refresh(message.platform, message.chat.id).catch((error) => {
+                        this.logger.warn("dm summary update failed", {
+                            chatId: message.chat.id,
+                            error: toErrorMessage(error),
+                        });
                     });
+                }
+                await this.audit.append({
+                    actor: message.sender,
+                    action: "direct_message_replied",
+                    details: { messageId: message.messageId },
                 });
             }
-            await this.audit.append({
-                actor: message.sender,
-                action: "direct_message_replied",
-                details: { messageId: message.messageId },
-            });
+            finally {
+                if (streamCard)
+                    this.forgetOwnerFlowCard(streamCard, message.chat.id);
+            }
         };
         try {
             // A sheet conversation queues its model/tool steps separately. Human
@@ -4912,7 +4995,7 @@ export class ProxyRuntime {
             });
             const detail = toErrorMessage(error);
             await this.safeReply(message, /timed out|timeout/i.test(detail)
-                ? `处理超时（${detail}）\n已中止并重置本次 OpenCode 会话；请重试。`
+                ? `处理超时（${detail}）\n已中止本次请求并保留原会话；请重试。`
                 : `处理失败：${detail}\n请检查 opencode serve 是否运行，或稍后重试。`);
         }
         finally {
@@ -5919,7 +6002,7 @@ export class ProxyRuntime {
         }
         else if (action.action === "doc_write_confirm" ||
             action.action === "doc_write_cancel") {
-            result = this.handleDocWriteConfirmAction(action);
+            result = await this.handleDocWriteConfirmAction(action);
         }
         else if (action.action === "card_dismiss") {
             if (!(await this.approvalService.isAuthorizedActor(action.actor))) {
@@ -5974,19 +6057,44 @@ export class ProxyRuntime {
             action.action === "deliver_hold") {
             result = await this.onDeliveryAction(action);
         }
-        else if (action.action === "permission_allow" || action.action === "permission_deny") {
+        else if (action.action === "flow_toggle_process") {
+            const flowCard = this.flowCardsById.get(action.taskId);
+            if (!flowCard) {
+                result = { ok: false, toast: "流程卡已失效" };
+            }
+            else {
+                await flowCard.toggleExpanded();
+                result = { ok: true, suppressToast: true };
+            }
+        }
+        else if (action.action === "permission_allow" ||
+            action.action === "permission_always" ||
+            action.action === "permission_deny") {
             if (action.actor.id !== this.ownerOpenId())
                 return { ok: false, toast: "无权操作" };
-            const allow = action.action === "permission_allow";
+            const allow = action.action !== "permission_deny";
+            const reply = action.action === "permission_always" ? "always" : allow ? "once" : "reject";
             const view = this.permissionBridge.requestView(action.taskId);
-            const text = await this.permissionBridge.reply(action.taskId, allow ? "once" : "reject");
-            const card = view
-                ? this.options.platform.renderPermissionRequest?.({
-                    ...view,
-                    resolution: allow ? "allow" : "deny",
-                })
-                : undefined;
-            result = { ok: true, toast: text, ...(card?.kind === "card" ? { card: card.card } : {}) };
+            const flowCard = this.flowCardForSession(view?.sessionId);
+            const inFlowCard = Boolean(flowCard && flowCard.messageId === action.messageId);
+            const text = await this.permissionBridge.reply(action.taskId, reply);
+            if (inFlowCard) {
+                await this.refreshFlowCardForSession(view?.sessionId);
+                result = {
+                    ok: true,
+                    toast: text,
+                    ...(/^已(允许|拒绝)/.test(text) ? { suppressToast: true } : {}),
+                };
+            }
+            else {
+                const card = view
+                    ? this.options.platform.renderPermissionRequest?.({
+                        ...view,
+                        resolution: allow ? "allow" : "deny",
+                    })
+                    : undefined;
+                result = { ok: true, toast: text, ...(card?.kind === "card" ? { card: card.card } : {}) };
+            }
         }
         else {
             result = await this.approvalService.onAction(action);
@@ -7062,24 +7170,192 @@ export class ProxyRuntime {
         }
         return allSent;
     }
-    createOwnerDmStreamingCard(message) {
+    applyKnownProjectPermissions(paths) {
+        const arrays = [
+            this.readOnlyPermission,
+            this.ownerDmPermission,
+            this.webSearchPermission,
+            this.webFetchPermission,
+            this.executionPermission,
+        ];
+        for (const raw of paths) {
+            if (!raw)
+                continue;
+            const path = resolve(raw);
+            if (this.allowedProjectPaths.has(path) || isSensitivePath(path))
+                continue;
+            this.allowedProjectPaths.add(path);
+            const rules = [
+                { permission: "external_directory", pattern: path, action: "allow" },
+                { permission: "external_directory", pattern: `${path}/**`, action: "allow" },
+            ];
+            for (const array of arrays) {
+                array.push(...rules);
+            }
+        }
+    }
+    async rememberProjectsFromMessage(text) {
+        const candidates = extractAbsolutePaths(text).filter((path) => !isSensitivePath(path));
+        if (candidates.length === 0)
+            return;
+        let changed = false;
+        const added = [];
+        for (const candidate of candidates) {
+            const directory = await this.existingDirectoryForCandidate(candidate);
+            if (!directory)
+                continue;
+            if (this.knownProjects.has(directory)) {
+                this.applyKnownProjectPermissions([directory]);
+                continue;
+            }
+            const record = this.knownProjects.add({ path: directory, source: "owner" });
+            if (record) {
+                changed = true;
+                added.push(record.path);
+                this.applyKnownProjectPermissions([record.path]);
+            }
+        }
+        if (changed) {
+            await this.knownProjects.flush();
+            this.logger.info("known projects remembered", { paths: added });
+        }
+    }
+    async existingDirectoryForCandidate(candidate) {
+        let current = candidate.replace(/\/+$/, "");
+        let first = true;
+        for (let attempt = 0; attempt < 120 && current; attempt += 1) {
+            try {
+                const info = await stat(current);
+                return info.isDirectory() ? current : undefined;
+            }
+            catch {
+                // continue trimming a trailing natural-language suffix
+            }
+            const next = current.replace(/[^/]+$/u, "");
+            if (!next || next === current)
+                return undefined;
+            const removed = current.slice(next.length);
+            if (removed.includes("/"))
+                return undefined;
+            if (first && !/^[^\x00-\x7f]/u.test(removed))
+                return undefined;
+            first = false;
+            current = next.replace(/\/+$/, "");
+        }
+        return undefined;
+    }
+    flowCardForSession(sessionId) {
+        if (!sessionId)
+            return undefined;
+        const record = this.sessions
+            .list()
+            .find(([, item]) => item.sessionId === sessionId)?.[1];
+        const chatId = record?.chatId;
+        if (!chatId)
+            return undefined;
+        return this.activeOwnerFlowCards.get(chatId);
+    }
+    async refreshFlowCardForSession(sessionId) {
+        const flowCard = this.flowCardForSession(sessionId);
+        if (!flowCard)
+            return;
+        const views = sessionId ? this.permissionBridge.pendingViews(sessionId) : [];
+        const permissions = views.map((view) => ({
+            requestId: view.requestId,
+            permission: view.permission,
+            patterns: view.patterns,
+            ...(view.sessionId ? { sessionId: view.sessionId } : {}),
+        }));
+        flowCard.setPermissions(permissions);
+        await flowCard.flushNow();
+    }
+    forgetOwnerFlowCard(card, chatId) {
+        if (this.activeOwnerFlowCards.get(chatId) === card) {
+            this.activeOwnerFlowCards.delete(chatId);
+        }
+        for (const [id, item] of this.flowCardsById) {
+            if (item === card)
+                this.flowCardsById.delete(id);
+        }
+    }
+    createOwnerDmFlowCard(message) {
         if (this.config.cards?.streaming === false)
             return undefined;
         if (!this.options.platform.renderNotification || !this.options.platform.updateMessage) {
             return undefined;
         }
         const intervalMs = this.config.cards?.streamIntervalMs ?? 5_000;
-        return new StreamingCard({
-            logger: this.logger.child("stream-card"),
+        const previewChars = this.config.cards?.streamPreviewChars ?? 400;
+        const maxChars = this.config.cards?.streamMaxChars ?? 3_500;
+        const caveman = this.config.cards?.streamCaveman !== false;
+        const flowId = `flow_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        const card = new FlowCard({
+            logger: this.logger.child("flow-card"),
             intervalMs,
-            viewFor: (text, state) => ({
-                title: state === "streaming" ? "正在生成回复" : "回复",
-                headerMeta: { right: state === "streaming" ? "生成中" : "完成" },
+            previewChars,
+            maxChars,
+            caveman,
+            viewFor: ({ text, state, expanded, permissions }) => ({
+                title: state === "waiting"
+                    ? "等待授权"
+                    : state === "done"
+                        ? "回复"
+                        : "正在处理",
+                headerTemplate: state === "waiting" ? "orange" : undefined,
+                headerMeta: {
+                    right: state === "waiting"
+                        ? `待授权 ${permissions.length}`
+                        : state === "streaming"
+                            ? "生成中"
+                            : "完成",
+                },
                 sections: [
+                    ...permissions.map((item) => ({
+                        title: `授权请求 · ${item.permission}`,
+                        meta: item.patterns.join("、") || "unknown",
+                        detail: `ID：${item.requestId}`,
+                        actions: [
+                            {
+                                label: "允许本次",
+                                action: "permission_allow",
+                                taskId: item.requestId,
+                                type: "primary",
+                            },
+                            {
+                                label: "本会话始终允许",
+                                action: "permission_always",
+                                taskId: item.requestId,
+                                type: "default",
+                            },
+                            {
+                                label: "拒绝",
+                                action: "permission_deny",
+                                taskId: item.requestId,
+                                type: "danger",
+                            },
+                        ],
+                    })),
                     {
-                        title: state === "streaming" ? "生成中" : "回答",
+                        title: state === "done"
+                            ? "回答"
+                            : expanded
+                                ? "过程（已展开）"
+                                : "过程",
                         ...(state === "streaming" ? { meta: "完成后自动更新" } : {}),
-                        body: text,
+                        body: text ||
+                            (state === "waiting" ? "等待授权后继续…" : "正在处理…"),
+                        ...(state !== "done"
+                            ? {
+                                actions: [
+                                    {
+                                        label: expanded ? "收起过程" : "查看过程",
+                                        action: "flow_toggle_process",
+                                        taskId: flowId,
+                                        type: "default",
+                                    },
+                                ],
+                            }
+                            : {}),
                     },
                 ],
                 footer: `来源：${truncate(message.text.replace(/\s+/g, " "), 80)}`,
@@ -7088,7 +7364,7 @@ export class ProxyRuntime {
                 send: async (view) => {
                     const rendered = this.options.platform.renderNotification(view);
                     await this.sendLimiter.take();
-                    const sent = await this.options.platform.reply({ chatId: message.chat.id, messageId: message.messageId }, { ...rendered, uuid: stableUuid("dm-stream-card", message.chat.id, message.messageId) });
+                    const sent = await this.options.platform.reply({ chatId: message.chat.id, messageId: message.messageId }, { ...rendered, uuid: stableUuid("dm-flow-card", message.chat.id, message.messageId) });
                     return { ok: true, messageId: sent.messageId };
                 },
                 update: async (messageId, view) => {
@@ -7104,6 +7380,9 @@ export class ProxyRuntime {
                     : {}),
             },
         });
+        this.activeOwnerFlowCards.set(message.chat.id, card);
+        this.flowCardsById.set(flowId, card);
+        return card;
     }
     mergeOwnerDocLinks(ownerId, incoming) {
         const cutoff = Date.now() - 30 * 24 * 3600_000;
@@ -7296,6 +7575,7 @@ export class ProxyRuntime {
             if (finalStep)
                 return receipt ?? "已达到表格操作次数上限，未执行最后一次请求。";
             signal.throwIfAborted();
+            let writeCard;
             if (isSheetWrite(call) && urls.includes(normalizeFeishuDocUrl(call.url))) {
                 // Bind the preview and the eventual request to an ID, not a tab index
                 // that could change while the owner is reading the confirmation card.
@@ -7311,8 +7591,24 @@ export class ProxyRuntime {
                 const needsConfirmation = call.action === "write" || call.action === "formula" ||
                     sheets.length !== 1 || urls.length !== 1 || isWorkSummaryRequest(original.text) ||
                     !extractFeishuDocUrls(original.text).includes(normalizeFeishuDocUrl(call.url));
+                let previewLines = [];
+                let previewOldValues;
+                if (needsConfirmation && call.range && call.values && this.options.platform.readOnlineSheet) {
+                    const old = await this.enqueueDmStep(original, signal, () => this.options.platform.readOnlineSheet(call.url, sheet.id, call.range));
+                    previewOldValues = old?.values;
+                    previewLines = buildSheetDiffLines(call.range, call.values, old?.values);
+                }
+                if (needsConfirmation) {
+                    this.lastDocWriteRequests.set(chatId, {
+                        call: structuredClone(call),
+                        sheetTitle: sheet.title,
+                        previewLines,
+                        allowedUrls: urls,
+                        savedAt: Date.now(),
+                    });
+                }
                 const confirmation = needsConfirmation
-                    ? await this.confirmOnlineDocWrite(original, call, signal, sheet.title)
+                    ? await this.confirmOnlineDocWrite(original, call, signal, sheet.title, previewLines)
                     : { confirmed: true };
                 if (confirmation.interrupted) {
                     return "服务已停止，未执行写入。";
@@ -7330,6 +7626,22 @@ export class ProxyRuntime {
                     toolResults.push(formatOnlineDocToolResult(call, rejected));
                     receipt = "已取消写入，未修改在线表格。";
                     continue;
+                }
+                if (confirmation.confirmed &&
+                    call.range &&
+                    previewOldValues &&
+                    this.options.platform.readOnlineSheet) {
+                    const current = await this.enqueueDmStep(original, signal, () => this.options.platform.readOnlineSheet(call.url, sheet.id, call.range));
+                    if (JSON.stringify(current?.values ?? []) !== JSON.stringify(previewOldValues)) {
+                        return "表格内容在确认期间已变化，已中止写入；请重新发起。";
+                    }
+                }
+                if (confirmation.card) {
+                    writeCard = {
+                        ...confirmation.card,
+                        sheetTitle: sheet.title,
+                        call,
+                    };
                 }
             }
             let reserveAttempted = false;
@@ -7353,6 +7665,11 @@ export class ProxyRuntime {
                 return { ok: false, action: call.action, error: toErrorMessage(error) };
             });
             await this.auditOnlineDocToolCall(original, call, result);
+            if (writeCard) {
+                await this.updateDocWriteCard(writeCard, result.ok
+                    ? this.buildDocWriteResultView(writeCard.call, writeCard.sheetTitle, result)
+                    : this.buildDocWriteFailureView(writeCard.call, writeCard.sheetTitle, result.error ?? "未知错误"));
+            }
             if (reserveAttempted && !reserved) {
                 return `${unknownReceipt} ${result.error ?? ""}`.trim();
             }
@@ -7361,6 +7678,7 @@ export class ProxyRuntime {
                     return `${unknownReceipt} ${result.error ?? ""}`;
                 this.outbound.add(`${writeKey}:done`, chatId);
                 await this.outbound.flush();
+                this.lastDocWriteRequests.delete(chatId);
                 receipt = `已写入在线表格：${result.updatedRange ?? result.range ?? result.sheetId ?? call.action}`;
             }
             toolResults.push(formatOnlineDocToolResult(call, result));
@@ -7378,6 +7696,7 @@ export class ProxyRuntime {
                 url: call.url,
                 ...(result.sheetId ? { sheetId: result.sheetId } : {}),
                 ...(result.updatedRange ? { updatedRange: result.updatedRange } : {}),
+                ...(result.backupPath ? { backupPath: result.backupPath } : {}),
                 ...(call.sheet ? { sheet: call.sheet } : {}),
                 ...(call.range ? { range: call.range } : {}),
                 ok: result.ok,
@@ -7390,7 +7709,67 @@ export class ProxyRuntime {
             });
         });
     }
-    async confirmOnlineDocWrite(original, call, signal, sheetTitle) {
+    async updateDocWriteCard(card, view) {
+        if (!card.messageId)
+            return;
+        this.notificationService.setNotificationView(card.messageId, view);
+        const render = this.options.platform.renderNotification?.bind(this.options.platform);
+        if (!render || !this.options.platform.updateMessage)
+            return;
+        try {
+            await this.options.platform.updateMessage(card.messageId, render(view));
+        }
+        catch (error) {
+            this.logger.warn("failed to update sheet write card", {
+                messageId: card.messageId,
+                error: toErrorMessage(error),
+            });
+        }
+    }
+    buildDocWriteResultView(call, sheetTitle, result) {
+        const target = result.updatedRange ?? result.range ?? result.sheetId ?? call.action;
+        return {
+            title: "在线表格写入成功",
+            headerTemplate: "green",
+            headerMeta: { right: call.action },
+            sections: [
+                {
+                    title: sheetTitle,
+                    ...(call.range ? { meta: call.range } : {}),
+                    detail: [
+                        describeOnlineDocWriteCall(call, sheetTitle).join("\n"),
+                        `结果：已写入 ${target}`,
+                    ].join("\n"),
+                },
+            ],
+            footer: "已写入并记录审计。",
+            actions: [
+                { label: "关闭", action: "card_dismiss", taskId: "__notice__", type: "default" },
+            ],
+        };
+    }
+    buildDocWriteFailureView(call, sheetTitle, error) {
+        return {
+            title: "在线表格写入失败",
+            headerTemplate: "red",
+            headerMeta: { right: call.action },
+            sections: [
+                {
+                    title: sheetTitle,
+                    ...(call.range ? { meta: call.range } : {}),
+                    detail: [
+                        describeOnlineDocWriteCall(call, sheetTitle).join("\n"),
+                        `错误：${truncate(error, 500)}`,
+                    ].join("\n"),
+                },
+            ],
+            footer: "未确认写入结果，请先核对表格内容。",
+            actions: [
+                { label: "关闭", action: "card_dismiss", taskId: "__notice__", type: "default" },
+            ],
+        };
+    }
+    async confirmOnlineDocWrite(original, call, signal, sheetTitle, previewLines = []) {
         const render = this.options.platform.renderNotification?.bind(this.options.platform);
         if (!render) {
             return { confirmed: false, reason: "当前平台不支持确认卡片，已拒绝写操作" };
@@ -7403,13 +7782,49 @@ export class ProxyRuntime {
                 {
                     title: call.action === "append" || call.action === "append_row" ? "即将追加新行" : "即将修改已有行/列",
                     ...(call.range ? { meta: call.range } : {}),
-                    detail: describeOnlineDocWriteCall(call, sheetTitle).join("\n"),
+                    detail: [
+                        describeOnlineDocWriteCall(call, sheetTitle).join("\n"),
+                        ...(previewLines.length > 0
+                            ? ["变更差异：", ...previewLines.map((line) => `- ${line}`)]
+                            : []),
+                    ].join("\n"),
                 },
             ],
-            footer: "请在 60 秒内确认；取消或超时不会修改表格。",
+            footer: "请在 5 分钟内确认；取消或超时不会修改表格。",
             actions: [
                 { label: "确认写入", action: "doc_write_confirm", taskId: id, type: "primary" },
                 { label: "取消", action: "doc_write_cancel", taskId: id, type: "danger" },
+            ],
+        };
+        const writingView = {
+            title: "正在写入在线表格",
+            headerMeta: { right: call.action },
+            sections: [
+                {
+                    title: call.action === "append" || call.action === "append_row" ? "正在追加新行" : "正在修改已有行/列",
+                    ...(call.range ? { meta: call.range } : {}),
+                    detail: describeOnlineDocWriteCall(call, sheetTitle).join("\n"),
+                },
+            ],
+            footer: "已确认，正在写入；完成后会在本卡片更新结果。",
+        };
+        const expiredView = {
+            title: "在线表格写入确认已超时",
+            headerTemplate: "grey",
+            headerMeta: { right: call.action },
+            sections: [
+                {
+                    title: sheetTitle,
+                    ...(call.range ? { meta: call.range } : {}),
+                    detail: [
+                        describeOnlineDocWriteCall(call, sheetTitle).join("\n"),
+                        "超过等待时间仍未确认，未修改表格。",
+                    ].join("\n"),
+                },
+            ],
+            footer: "可回复“重发确认卡”重新发起确认，或重新发送修改要求。",
+            actions: [
+                { label: "关闭", action: "card_dismiss", taskId: "__notice__", type: "default" },
             ],
         };
         const rendered = render(view);
@@ -7429,7 +7844,7 @@ export class ProxyRuntime {
         }
         if (sent.messageId)
             this.notificationService.setNotificationView(sent.messageId, view);
-        const timeoutMs = 60_000;
+        const timeoutMs = this.docWriteConfirmTimeoutMs;
         return await new Promise((resolve) => {
             const recallCard = () => {
                 if (!sent.messageId)
@@ -7448,15 +7863,29 @@ export class ProxyRuntime {
                 this.docWriteConfirmations.delete(id);
                 clearTimeout(entry.timer);
                 signal.removeEventListener("abort", onAbort);
-                resolve({ confirmed, ...(reason ? { reason } : {}), ...(interrupted ? { interrupted: true } : {}) });
+                resolve({
+                    confirmed,
+                    ...(reason ? { reason } : {}),
+                    ...(interrupted ? { interrupted: true } : {}),
+                    ...(confirmed && sent.messageId
+                        ? { card: { chatId: original.chat.id, messageId: sent.messageId } }
+                        : {}),
+                });
             };
             const onAbort = () => {
-                finish(false, !this.started ? "服务停止，未确认写入" : "owner 未确认写入（已取消或超时）", !this.started);
-                recallCard();
+                const stopping = !this.started;
+                finish(false, stopping ? "服务停止，未确认写入" : "owner 未确认写入（已取消或超时）", stopping);
+                if (stopping)
+                    recallCard();
+                else if (sent.messageId) {
+                    void this.updateDocWriteCard({ chatId: original.chat.id, messageId: sent.messageId }, expiredView);
+                }
             };
             const timer = setTimeout(() => {
-                finish(false, "owner 未确认写入（已取消或超时）");
-                recallCard();
+                finish(false, "owner 未确认写入（已超时）");
+                if (sent.messageId) {
+                    void this.updateDocWriteCard({ chatId: original.chat.id, messageId: sent.messageId }, expiredView);
+                }
             }, timeoutMs);
             timer.unref?.();
             this.docWriteConfirmations.set(id, {
@@ -7468,6 +7897,7 @@ export class ProxyRuntime {
                 timer,
                 chatId: original.chat.id,
                 messageId: sent.messageId,
+                writingView,
             });
             if (signal.aborted || !this.started)
                 onAbort();
@@ -7475,7 +7905,91 @@ export class ProxyRuntime {
                 signal.addEventListener("abort", onAbort, { once: true });
         });
     }
-    handleDocWriteConfirmAction(action) {
+    isDocWriteResendIntent(text) {
+        const value = text.trim();
+        if (!value || value.length > 50)
+            return false;
+        return (/(重发|重新发|再发|重新发送|再发一次).{0,6}(确认卡|确认卡片)/.test(value) ||
+            /^(重发|重新发|再发|重新发送)(确认卡片?)?[。.!！]?$/.test(value));
+    }
+    async handleDocWriteResend(message, signal) {
+        const chatId = message.chat.id;
+        const last = this.lastDocWriteRequests.get(chatId);
+        if (!last || Date.now() - last.savedAt > 30 * 60_000) {
+            await this.safeReply(message, "没有可重发的表格写入确认；请重新说明要修改的内容。");
+            return;
+        }
+        const writeKey = `sheet:${message.platform}:${message.messageId}`;
+        const unknownReceipt = "表格写入结果未确认，已停止自动重试。请先核对表格，避免重复写入。";
+        if (this.outbound.has(`${writeKey}:done`, chatId)) {
+            await this.safeReply(message, "该消息已写入在线表格，未重复写入。");
+            return;
+        }
+        if (this.outbound.has(writeKey, chatId)) {
+            await this.safeReply(message, unknownReceipt);
+            return;
+        }
+        const confirmation = await this.confirmOnlineDocWrite(message, last.call, signal, last.sheetTitle, last.previewLines);
+        if (confirmation.interrupted) {
+            await this.safeReply(message, "服务已停止，未执行写入。");
+            return;
+        }
+        if (!confirmation.confirmed) {
+            this.outbound.add(`${writeKey}:cancelled`, chatId);
+            await this.outbound.flush();
+            const rejected = {
+                ok: false,
+                action: last.call.action,
+                url: last.call.url,
+                error: confirmation.reason ?? "owner 未确认写入（已取消或超时）",
+            };
+            await this.auditOnlineDocToolCall(message, last.call, rejected);
+            await this.safeReply(message, "已取消写入，未修改在线表格。");
+            return;
+        }
+        const writeCard = confirmation.card
+            ? { ...confirmation.card, sheetTitle: last.sheetTitle, call: last.call }
+            : undefined;
+        let reserved = false;
+        const result = await executeOnlineDocToolCall(this.options.platform, last.call, {
+            allowedUrls: last.allowedUrls,
+            allowWrite: true,
+            beforeWrite: async () => {
+                signal.throwIfAborted();
+                if (this.outbound.has(writeKey, chatId))
+                    throw new Error(unknownReceipt);
+                this.outbound.add(writeKey, chatId);
+                await this.outbound.flush();
+                signal.throwIfAborted();
+                reserved = true;
+            },
+        }).catch((error) => {
+            if (!reserved || signal.aborted)
+                throw error;
+            return { ok: false, action: last.call.action, error: toErrorMessage(error) };
+        });
+        await this.auditOnlineDocToolCall(message, last.call, result);
+        if (writeCard) {
+            await this.updateDocWriteCard(writeCard, result.ok
+                ? this.buildDocWriteResultView(writeCard.call, writeCard.sheetTitle, result)
+                : this.buildDocWriteFailureView(writeCard.call, writeCard.sheetTitle, result.error ?? "未知错误"));
+        }
+        if (reserved) {
+            if (!result.ok) {
+                await this.safeReply(message, `${unknownReceipt} ${result.error ?? ""}`.trim());
+                return;
+            }
+            this.outbound.add(`${writeKey}:done`, chatId);
+            await this.outbound.flush();
+            this.lastDocWriteRequests.delete(chatId);
+            await this.safeReply(message, `已写入在线表格：${result.updatedRange ?? result.range ?? result.sheetId ?? last.call.action}`);
+            return;
+        }
+        await this.safeReply(message, result.ok
+            ? `已写入在线表格：${result.updatedRange ?? result.range ?? result.sheetId ?? last.call.action}`
+            : `写入失败：${result.error ?? "未知错误"}`);
+    }
+    async handleDocWriteConfirmAction(action) {
         if (action.actor.id !== this.ownerOpenId()) {
             return { ok: false, toast: "无权操作" };
         }
@@ -7484,15 +7998,19 @@ export class ProxyRuntime {
             return { ok: false, toast: "确认已失效", deleteMessage: true };
         }
         const confirmed = action.action === "doc_write_confirm";
-        pending.resolve(confirmed);
-        if (action.messageId) {
+        if (confirmed) {
+            const card = { chatId: pending.chatId ?? "", messageId: action.messageId ?? pending.messageId };
+            await this.updateDocWriteCard(card, pending.writingView);
+        }
+        else if (action.messageId) {
             this.notificationService.removeNotificationView(action.messageId);
         }
+        pending.resolve(confirmed);
         return {
             ok: true,
             toast: confirmed ? "已确认写入" : "已取消写入",
             suppressToast: true,
-            deleteMessage: true,
+            ...(confirmed ? {} : { deleteMessage: true }),
         };
     }
     askOpenCode(message, style, signal, depth = "answer", stream, options = {}) {

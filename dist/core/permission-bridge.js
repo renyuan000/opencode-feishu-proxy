@@ -63,7 +63,11 @@ export class PermissionBridge {
         if (!client.permission?.reply)
             return "unsupported";
         try {
-            const result = await client.permission.reply({ requestID: request.requestID, reply });
+            const result = await client.permission.reply({
+                requestID: request.requestID,
+                reply,
+                ...(request.directory ? { directory: request.directory } : {}),
+            });
             if (result?.error) {
                 this.options.logger.warn("permission reply failed", {
                     requestID: request.requestID,
@@ -83,6 +87,7 @@ export class PermissionBridge {
         }
         this.pending.delete(request.requestID);
         this.clearTimer(request.requestID);
+        void this.notifyPendingChanged(request.sessionID);
         this.options.logger.info("permission resolved", {
             requestID: request.requestID,
             sessionId: request.sessionID,
@@ -95,7 +100,7 @@ export class PermissionBridge {
         if (this.started)
             return;
         const client = this.options.bridge.getClient();
-        if (!client.event?.subscribe) {
+        if (!client.global?.event && !client.event?.subscribe) {
             this.options.logger.warn("opencode event subscribe unavailable; permission bridge disabled");
             return;
         }
@@ -116,51 +121,71 @@ export class PermissionBridge {
         const active = new Set();
         let legacyOk = false;
         let v2Ok = false;
+        const directories = [
+            ...new Set((this.options.knownDirectories?.() ?? [])
+                .map((value) => value.trim())
+                .filter(Boolean)),
+        ];
+        const scopes = directories.length > 0 ? directories : [undefined];
+        const queriedLegacy = new Set();
+        const queriedV2 = new Set();
         try {
-            const legacy = await client.permission?.list().catch(() => undefined);
-            if (signal?.aborted)
-                return;
-            if (legacy && !legacy.error) {
-                legacyOk = true;
-                for (const item of collect(legacy)) {
-                    if (signal?.aborted)
-                        return;
-                    const id = String(item?.id ?? item?.requestID ?? "");
-                    if (id)
-                        active.add(id);
-                    await this.handleRequest({
-                        type: "permission.asked",
-                        data: {
-                            id: item.id ?? item.requestID,
-                            permission: item.permission ?? item.action,
-                            patterns: item.patterns ?? item.resources,
-                            sessionID: item.sessionID ?? item.sessionId,
-                            metadata: item.metadata,
-                        },
-                    });
+            for (const directory of scopes) {
+                const legacy = await client.permission
+                    ?.list(directory ? { directory } : undefined)
+                    .catch(() => undefined);
+                if (signal?.aborted)
+                    return;
+                if (legacy && !legacy.error) {
+                    legacyOk = true;
+                    if (directory)
+                        queriedLegacy.add(directory);
+                    for (const item of collect(legacy)) {
+                        if (signal?.aborted)
+                            return;
+                        const id = String(item?.id ?? item?.requestID ?? "");
+                        if (id)
+                            active.add(id);
+                        await this.handleRequest({
+                            type: "permission.asked",
+                            ...(directory ? { directory } : {}),
+                            data: {
+                                id: item.id ?? item.requestID,
+                                permission: item.permission ?? item.action,
+                                patterns: item.patterns ?? item.resources,
+                                sessionID: item.sessionID ?? item.sessionId,
+                                metadata: item.metadata,
+                            },
+                        });
+                    }
                 }
-            }
-            const v2 = await client.v2?.permission?.request?.list?.().catch(() => undefined);
-            if (signal?.aborted)
-                return;
-            if (v2 && !v2.error) {
-                v2Ok = true;
-                for (const item of collect(v2)) {
-                    if (signal?.aborted)
-                        return;
-                    const id = String(item?.id ?? item?.requestID ?? "");
-                    if (id)
-                        active.add(id);
-                    await this.handleRequest({
-                        type: "permission.v2.asked",
-                        data: {
-                            id: item.id ?? item.requestID,
-                            action: item.action ?? item.permission,
-                            resources: item.resources ?? item.patterns,
-                            sessionID: item.sessionID ?? item.sessionId,
-                            metadata: item.metadata,
-                        },
-                    });
+                const v2 = await client.v2?.permission?.request
+                    ?.list?.(directory ? { location: { directory } } : undefined)
+                    .catch(() => undefined);
+                if (signal?.aborted)
+                    return;
+                if (v2 && !v2.error) {
+                    v2Ok = true;
+                    if (directory)
+                        queriedV2.add(directory);
+                    for (const item of collect(v2)) {
+                        if (signal?.aborted)
+                            return;
+                        const id = String(item?.id ?? item?.requestID ?? "");
+                        if (id)
+                            active.add(id);
+                        await this.handleRequest({
+                            type: "permission.v2.asked",
+                            ...(directory ? { directory } : {}),
+                            data: {
+                                id: item.id ?? item.requestID,
+                                action: item.action ?? item.permission,
+                                resources: item.resources ?? item.patterns,
+                                sessionID: item.sessionID ?? item.sessionId,
+                                metadata: item.metadata,
+                            },
+                        });
+                    }
                 }
             }
         }
@@ -180,10 +205,17 @@ export class PermissionBridge {
                 continue;
             if (request.source !== "v2" && !legacyOk)
                 continue;
+            if (request.directory) {
+                if (request.source === "v2" && !queriedV2.has(request.directory))
+                    continue;
+                if (request.source !== "v2" && !queriedLegacy.has(request.directory))
+                    continue;
+            }
             if (now - (request.createdAt ?? now) < 15_000)
                 continue;
             this.pending.delete(id);
             this.clearTimer(id);
+            void this.notifyPendingChanged(request.sessionID);
             this.options.logger.info("permission request resolved externally", { requestID: id });
         }
     }
@@ -212,11 +244,24 @@ export class PermissionBridge {
         const data = event.data ?? event.properties ?? {};
         const requestId = String(data.requestID ?? data.requestId ?? data.permissionID ?? data.id ?? "");
         if (requestId) {
+            const request = this.pending.get(requestId);
             this.pending.delete(requestId);
             this.clearTimer(requestId);
+            void this.notifyPendingChanged(request?.sessionID);
             this.options.logger.info("permission resolved externally", { requestID: requestId });
         }
         return true;
+    }
+    async notifyPendingChanged(sessionId) {
+        try {
+            await this.options.onPendingChanged?.(sessionId);
+        }
+        catch (error) {
+            this.options.logger.warn("permission pending change callback failed", {
+                sessionId,
+                error: error instanceof Error ? error.message : String(error),
+            });
+        }
     }
     async handleRequest(event) {
         if (event?.type !== "permission.asked" && event?.type !== "permission.v2.asked")
@@ -227,11 +272,16 @@ export class PermissionBridge {
             : Array.isArray(data.resources)
                 ? data.resources.map(String)
                 : [];
+        const sessionID = String(data.sessionID ?? data.sessionId ?? "");
+        const directory = (typeof event?.directory === "string" && event.directory) ||
+            (typeof data.directory === "string" && data.directory) ||
+            (sessionID ? this.options.directoryFor?.(sessionID) : undefined);
         const request = {
             requestID: String(data.id ?? data.requestID ?? ""),
             permission: String(data.permission ?? data.action ?? "unknown"),
             patterns,
-            sessionID: String(data.sessionID ?? data.sessionId ?? ""),
+            sessionID,
+            ...(directory ? { directory } : {}),
             source: event?.type === "permission.v2.asked" ? "v2" : "legacy",
             ...(data.metadata && typeof data.metadata === "object"
                 ? { metadata: data.metadata }
@@ -251,6 +301,7 @@ export class PermissionBridge {
         request.createdAt = Date.now();
         this.pending.set(request.requestID, request);
         this.scheduleTimeout(request);
+        void this.notifyPendingChanged(request.sessionID);
         this.options.logger.info("permission requested", {
             requestID: request.requestID,
             sessionId: request.sessionID,
@@ -277,6 +328,17 @@ export class PermissionBridge {
             "可直接回复：允许 / 拒绝",
             `或：/允许 ${request.requestID} / 拒绝 ${request.requestID}`,
         ].join("\n"));
+    }
+    pendingViews(sessionId) {
+        return [...this.pending.values()]
+            .filter((request) => !sessionId || request.sessionID === sessionId)
+            .map((request) => ({
+            requestId: request.requestID,
+            ...(request.sessionID ? { sessionId: request.sessionID } : {}),
+            permission: request.permission,
+            patterns: request.patterns,
+            ...(request.metadata ? { metadata: request.metadata } : {}),
+        }));
     }
     requestView(requestId) {
         const request = this.pending.get(requestId);

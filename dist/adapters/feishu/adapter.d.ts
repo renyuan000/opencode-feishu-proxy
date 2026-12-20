@@ -41,6 +41,7 @@ export interface FeishuAdapterOptions {
     appSecret: string;
     logger?: Logger;
     client?: LarkClientLike;
+    backupDir?: string;
 }
 export interface LarkClientLike {
     request(params: Record<string, unknown>): Promise<any>;
