@@ -56,7 +56,7 @@
 
 - 新增 `src/core/known-projects.ts`：
   - `known-projects.json` 持久化已知项目（路径、来源、时间）。
-  - 仅从 owner 私聊消息中提取绝对路径/`~/` 路径；确认是真实目录且非敏感目录后记录。
+  - 仅从 owner 私聊消息中提取绝对路径/`~/` 路径；确认是真实目录且非敏感凭据目录后记录；不整体排除 `/home`、`/root`、`/var` 等目录。
   - 配置中的项目、工作空间、仓库路径启动时同步进已知项目。
 - 权限默认值调整：
   - `READ_ONLY_PERMISSION`：`edit/bash/联网` 拒绝，`external_directory` 默认拒绝，仅配置/已知项目追加 allow。
@@ -66,7 +66,7 @@
 
 - 敏感路径规则（`src/core/safety.ts`）：
   - 覆盖 `.env*`、`auth.json`、`.credentials*`、`.netrc`、`.git-credentials`、`.ssh/**`、OpenCode/atme 配置与状态目录等。
-  - owner 私聊与执行会话对敏感路径为 `ask`（需明确授权），只读会话为 `deny`。
+  - 只读会话对敏感路径为 `deny`，群内执行会话为 `ask`；owner 私聊按 owner 明确要求可直接使用（如 SSH 登录），不额外弹敏感路径授权。
   - 相关 `bash` 模式同样进入 ask/deny；保留原有危险命令 ask 与主源码目录 `rm -rf` deny。
 - 已知项目目录提取跳过敏感目录；敏感路径不会被记录为可访问项目。
 

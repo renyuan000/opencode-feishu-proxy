@@ -18,7 +18,10 @@ test("sensitive paths cover credentials, auth and opencode config", () => {
   assert.equal(isSensitivePath(join(homedir(), ".config", "opencode", "auth.json")), true);
   assert.equal(isSensitivePath(join(homedir(), ".local", "state", "opencode-atme-proxy")), true);
   assert.equal(isSensitivePath(join(homedir(), ".aws", "config")), true);
-  assert.equal(isSensitivePath("/etc/passwd"), true);
+  assert.equal(isSensitivePath(join(homedir(), ".ssh", "id_rsa")), true);
   assert.equal(isSensitivePath("/home/renyuan/opencode-atme-proxy.git"), false);
+  assert.equal(isSensitivePath("/root/some-project"), false);
+  assert.equal(isSensitivePath("/var/lib/some-config"), false);
+  assert.equal(isSensitivePath("/etc/some-config"), false);
   assert.equal(isSensitivePath("/mnt/d/Work/source/foo"), false);
 });

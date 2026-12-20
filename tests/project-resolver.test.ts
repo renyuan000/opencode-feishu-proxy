@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { homedir } from "node:os";
 import { ProjectResolver, isActiveProject, recencyScore } from "../src/core/project-resolver.js";
 import type { OpencodeClient } from "@opencode-ai/sdk/v2/client";
 
@@ -14,7 +15,7 @@ const now = Date.now();
 
 test("ignores global/root projects", () => {
   assert.equal(isActiveProject({ id: "g", worktree: "/", vcs: true, updatedAt: now }), false);
-  assert.equal(isActiveProject({ id: "h", worktree: "/root", vcs: true, updatedAt: now }), false);
+  assert.equal(isActiveProject({ id: "h", worktree: homedir(), vcs: true, updatedAt: now }), false);
   assert.equal(isActiveProject({ id: "p", worktree: "/repo/a", vcs: true, updatedAt: now }), true);
 });
 

@@ -194,8 +194,9 @@ test("permissions allow configured projects, keep unknown dirs restricted and gu
     assert.equal(has(owner, "external_directory", "/tmp/x/**", "allow"), true);
     assert.equal(has(owner, "bash", "*rm -rf /tmp/x*", "deny"), true);
     assert.equal(has(owner, "bash", "*git reset --hard*", "ask"), true);
-    assert.equal(has(owner, "read", "**/.env", "ask"), true);
-    assert.equal(has(owner, "read", "**/.ssh/**", "ask"), true);
+    assert.equal(has(owner, "read", "**/.env", "ask"), false);
+    assert.equal(has(owner, "read", "**/.ssh/**", "ask"), false);
+    assert.equal(has(owner, "bash", "*.ssh*", "ask"), false);
     assert.equal(has(readOnly, "edit", "*", "deny"), true);
     assert.equal(has(readOnly, "bash", "*", "deny"), true);
     assert.equal(has(readOnly, "external_directory", "*", "deny"), true);

@@ -165,13 +165,7 @@ export class ProjectResolver {
 }
 
 export function isActiveProject(project: ProjectCandidate): boolean {
-  return (
-    project.vcs &&
-    project.worktree !== "/" &&
-    project.worktree !== "/root" &&
-    project.worktree !== "/home" &&
-    project.worktree !== homedir()
-  );
+  return project.vcs && project.worktree !== "/" && project.worktree !== homedir();
 }
 
 export function isInside(parent: string, child: string): boolean {
