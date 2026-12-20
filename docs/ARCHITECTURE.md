@@ -61,7 +61,7 @@
 
 **Webhook 是什么**：平台把事件通过 HTTP POST 推到你提供的公网回调地址。飞书支持“WebSocket 长连接”或“Webhook 回调”两种接入方式。**本项目只用 WebSocket，没有 webhook**，因此不需要公网地址或回调服务。
 
-**SSE 怎么用**：`client.event.subscribe()` 建立 HTTP 流，服务端持续推送事件（如 `message.part.delta`、`permission.asked`、`question.asked`）；`for await (event of stream)` 消费。SSE 是单向下行，作答仍走独立 HTTP 请求（`permission.reply`、`question.reply`、`session.prompt`）。当前有 3 个订阅者（权限、问题、文本流），断线 3 秒重连，事件字段兼容 `data`/`properties`，并且只处理已知 session 的事件。
+**SSE 怎么用**：`client.global.event()`（回退 `client.event.subscribe()`）建立 HTTP 流，服务端持续推送**所有实例/目录**的事件（如 `message.part.delta`、`permission.asked`、`question.asked`），全局事件包装在 `payload` 中并带 `directory`；`for await (event of stream)` 消费时会解包并保留 `directory`。SSE 是单向下行，作答仍走独立 HTTP 请求（`permission.reply`、`question.reply`、`session.prompt`，均带对应 `directory`）。当前有 3 个订阅者（权限、问题、文本流），断线 3 秒重连，事件字段兼容 `data`/`properties`，并且只处理已知 session 的事件；权限/问题对账也会按已知 session 的目录逐一查询。
 
 ### 关键数据流
 
@@ -266,9 +266,9 @@ groups/<群名__短ID>/
 - 卡片/通知：审批、代答、自动代答、候选、提醒、筛选、关注、摘要、权限、模型异常均已卡片化；同一任务候选/进度/状态/审批卡共用同一卡片并持久化，支持原地更新、失败降级、自动删卡；自动回复先发进度卡后同卡更新，可撤回/接受
 - 群内自动参与：批量筛选复用 + 普通群问题浅答 + 相互关联上下文合并（@我/@机器人 前后同发送人连续消息合并进同一任务，轮询主分类跳过已关联消息）
 - 交付：执行成功+评审通过后进入交付待确认，由 owner 二次确认推送分支/合并主干/打 tag/暂不处理
-- 恢复：启动补拉、失败筛选批次合并、未完成任务续作、旧卡操作兜底；已有成功执行记录的 `verifying` 任务自动恢复评审/交付，未完成执行的不会自动重放；轮询未完成分页状态持久化在 `cursors.json`；分析按 session 活动状态超时（busy/retry 续期），超时收留晚到结果或干净 abort；prompt 超时自动 abort 并重置持久 worker 会话映射；启动对账失效 session 映射
-- 交互桥接：权限请求与问题请求（单选/多选/多题/自定义输入）推送 owner 卡片，支持按钮/私聊文本回复；15 分钟未处理自动拒绝并通知；仅 owner 私聊允许 `question`，其余链路显式 deny
-- Watchdog：每 60 秒检查 OpenCode 健康、pending 权限/问题、持久 session 状态；服务异常/恢复主动通知；无在途 prompt 但 `busy/retry` 超过 60 秒或单次 prompt 超过 45 分钟硬上限的持久会话自动 abort+归档+重置并通知
+- 恢复：启动补拉、失败筛选批次合并、未完成任务续作、旧卡操作兜底；已有成功执行记录的 `verifying` 任务自动恢复评审/交付，未完成执行的不会自动重放；轮询未完成分页状态持久化在 `cursors.json`；分析按 session 活动状态超时（busy/retry 续期），超时收留晚到结果或干净 abort；prompt 超时只 abort 并保留持久 worker 会话映射，后续复用同一 session；启动对账失效 session 映射
+- 交互桥接：权限请求优先内联到 owner 私聊流程卡（允许本次/本会话始终允许/拒绝），无流程卡时推送独立权限卡；问题请求（单选/多选/多题/自定义输入）推送 owner 卡片；均支持按钮/私聊文本回复，15 分钟未处理自动拒绝并通知；仅 owner 私聊允许 `question`，其余链路显式 deny
+- Watchdog：每 60 秒检查 OpenCode 健康、pending 权限/问题、持久 session 状态；服务异常/恢复主动通知；无在途 prompt 但 `busy/retry` 超过 60 秒或单次 prompt 超过 45 分钟硬上限的持久会话自动 abort 并通知，保留会话映射继续复用
 - 观测：被动模型健康统计 `model-health.json`；筛选模型链超时/熔断/降级；心跳、doctor/status --json、logs -f；`proxy.log` 20MB×5 轮转；`token-budget.json` 按日统计各链路 token
 - 轮询与摘要：分页截断跨 tick 续查不丢消息；群摘要关注项全部持久化，卡片展示前 20 条并提示剩余，未送达摘要与不确定项落盘重试；交互事件按 session 归属过滤，避免干扰其它 OpenCode 客户端
 - 卡片回调：飞书 card action 1.5 秒内返回；慢操作先回「处理中」，后台完成后原地更新/撤回卡片；群聊跨聊天引用正文默认隐藏，仅 owner 私聊可见

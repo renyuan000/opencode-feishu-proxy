@@ -93,8 +93,11 @@ ATME_OPENCODE_URL=http://127.0.0.1:19876
 | `filter.primaryCooldownMs`             | primary 冷却时间，默认 300000ms             |
 | `cards.deleteAfterAction`              | 操作成功后自动删卡类型，默认 `["candidate","attention","filter","reminder"]` |
 | `cards.noticeTtlMs`                    | 回复管理卡内成功提示停留时间（毫秒），默认 `3000` |
-| `cards.streaming`                      | 私聊回复流式进度卡开关，默认 `true` |
-| `cards.streamIntervalMs`               | 私聊回复流式卡片最小更新间隔（毫秒，1000–60000），默认 `5000` |
+| `cards.streaming`                      | 私聊流程卡（流式 + 权限内联）开关，默认 `true` |
+| `cards.streamIntervalMs`               | 私聊流程卡最小更新间隔（毫秒，1000–60000），默认 `5000` |
+| `cards.streamPreviewChars`             | 流式过程预览字数（80–2000），默认 `400` |
+| `cards.streamMaxChars`                 | 流程卡展开过程/最终回答上限字数（500–10000），默认 `3500` |
+| `cards.streamCaveman`                  | 过程区默认极简预览（仅末尾约 120 字、去代码块/Markdown），默认 `true` |
 | `reply.fastReply`                      | 极简高置信直接代答策略；见下文说明 |
 | `messageRetention`                     | 原始消息保留策略；当前部署默认 `enabled=false` |
 | `opencode.filterModel`                 | @我/@机器人筛选模型；不配则复用已有 OpenCode session 的模型 |
@@ -157,10 +160,10 @@ ATME_OPENCODE_URL=http://127.0.0.1:19876
 - 轮询/实时群消息分析时，与已有 `@我`/`@机器人` 任务属于同一对话段落（同一发送人、时间相近、中间无他人插入）的无 @ 消息不会再单独进入主分类或创建重复候选任务，只作为该任务的补充/参考上下文。
 - 在线文档超长时按问题关键词相关性选择章节（保留目录，优先含关键词的 chunk），不再只截取前部；owner 私聊中直接读取在线文档，不再弹“无法判断是否与本群职责相关”的确认通知。
 - 超大文档（超过本次分析文档字符预算）会按分块做 map-reduce 摘要（复用筛选模型链、每批最多 8000 字符、最多 6 批），结果缓存到文档目录 `.summary.json`（`chars` 不匹配时视为失效）；文档重新保存会清除旧摘要。
-- **私聊流式回复卡**：owner 私聊由 OpenCode 生成回答时，超过 `cards.streamIntervalMs`（默认 5 秒，最小 1 秒）后把当前已生成文本呈现为一张回复卡并按同一间隔原地更新；完成后同卡更新为最终回答；若在首个间隔内就生成完成则不创建卡片、沿用原文本回复。回答超过卡片上限（3500 字）时卡片只显示末尾预览，并自动补发分片文本，避免截断丢内容。流式期间拒绝迟到增量，最终更新失败重试一次后撤回卡片并降级文本回复；群聊不做逐 token 流式。
+- **私聊流程卡（流式 + 权限合并）**：owner 私聊由 OpenCode 生成回答时，使用一张流程卡原地更新。过程区默认开启极简模式（`cards.streamCaveman` 默认 `true`）：只显示末尾约 120 字、去掉代码块和 Markdown 的紧凑预览（不展示 OpenCode reasoning/思考内容），提供「查看过程」按钮原地展开到 `cards.streamMaxChars`（默认 3500 字）；完成后同卡更新为最终回答，若在首个间隔内就生成完成则不创建卡片、沿用原文本回复。回答超过卡片上限时卡片只显示末尾预览，并自动补发分片文本，避免截断丢内容。权限请求优先内联到当前流程卡的授权区，不再每次新发权限卡；每个请求提供「允许本次 / 本会话始终允许 / 拒绝」。流式期间拒绝迟到增量，最终更新失败重试一次后撤回卡片并降级文本回复；群聊不做逐 token 流式。
 - **交付幂等**：每个目标仓库的 push/merge/tag/PR 进度写入执行记录，多仓库部分失败后重试只处理未完成仓库；`gh pr create` 前检查登录态，遇到已存在 PR 时复用链接。
 - **在线文档读取**：识别 `/docx/`、`/wiki/`、`/sheets/`、`/docs/`。表格默认只注入工作表元数据。owner 私聊可用 `feishu_sheet` 的 `inspect`、`structure`、`read`。`read` 按 A1 范围读取（最多 5000 个单元格）；`structure` 在前 10 行识别表头，从表尾向前最多查询 12 段，遇到未读区间且无法确定最后数据行时省略 `lastDataRow`。
-- **写入确认**：仅 owner 私聊可写。优先使用当前消息链接；没有时从 `owner-doc-links.json`（30 天内最多 5 个）和最近 500 条上下文（30 天内）取 owner 给出的最多 3 个链接；启动时会从私聊上下文回填遗漏的文档链接并按 30 天保留。`write`、`formula` 必须确认；`append`、`append_row` 遇到历史链接、多链接、多工作表或工作日志/汇报类请求也要确认。其余单链接单表追加可直接执行。确认卡显示工作表名称、ID 和内容预览；60 秒未确认即取消，等待不占用私聊调度队列。更新已有工作日志时模型应先读当天行，只改需要变化的列，不整行覆盖。
+- **写入确认**：仅 owner 私聊可写。优先使用当前消息链接；没有时从 `owner-doc-links.json`（30 天内最多 5 个）和最近 500 条上下文（30 天内）取 owner 给出的最多 3 个链接；启动时会从私聊上下文回填遗漏的文档链接并按 30 天保留。`write`、`formula` 必须确认；`append`、`append_row` 遇到历史链接、多链接、多工作表或工作日志/汇报类请求也要确认。其余单链接单表追加可直接执行。确认卡显示工作表名称、ID 和内容预览；5 分钟未确认自动超时，等待不占用私聊调度队列。点击「确认写入」后不撤回卡片，而是原地更新为「正在写入在线表格」，写入完成后再原地更新为「在线表格写入成功」或「在线表格写入失败」并带「关闭」按钮；取消仍撤回卡片；超时不撤回卡片，而是原地更新为「在线表格写入确认已超时」并保留关闭按钮，之后回复「重发确认卡」会按上次内容重新发起确认。更新已有工作日志时模型应先读当天行，只改需要变化的列，不整行覆盖。写入/追加前会读取目标区域旧值并保存 JSON 备份到 `<stateDir>/sheet-backups/`（含整行快照、原始值、新值和合并单元格元数据，读取失败即中止）；追加按表头列宽计算最后数据行并考虑合并区域，不再使用飞书 `values_append` 自动定位，目标行非空或碰到合并单元格会拒绝；write 拒绝 values 维度与 range 不一致或部分覆盖合并单元格；确认卡显示旧值→新值差异，确认后若目标区域已被并发修改则中止；写入后回读校验，不一致则按备份回滚。
 - **写入与重试**：`append_row` 按表头映射，匹配不唯一或重复则拒绝；范围前缀必须与工作表 ID 一致。同一条消息最多执行一次写入，多行请合并提交。调用前在 `outbound.json` 记录占位，成功或取消后记录结果（沿用 7 天、每聊天 5 万条去重上限）。模型总结失败时返回写入回执；写入结果不明时不自动重放，请先人工核对。
 - **飞书开放平台权限（编辑在线表格必需）**：在「权限管理」开通并发布版本：`sheets:spreadsheet`（读+写，替代 `sheets:spreadsheet:readonly`）、新版文档读取用 `docx:document:readonly`、wiki 读取用 `wiki:wiki:readonly`。当前版本未实现修改 docx 段落，无需 `docx:document` 写权限（以后需要再开）。同时把机器人 `任元的研发助手 bot` 加为文档/表格协作者并给「可编辑」。只开只读 scope 时表格写入 API 会返回无权限；改完 scope 需重新发布应用并由管理员审批。若权限列表找不到可编辑表格项：确认在「应用身份权限」而不是「用户身份权限」页签下搜索 `sheets:spreadsheet`（不带 readonly，显示为“查看、评论、编辑和管理电子表格”）；开通后到「版本管理与发布」创建版本并发布，管理员审批后生效。
 - **最小权限建议**：本项目不调用云空间文件管理接口，不要开通 `drive:drive`（“查看、评论、编辑和管理云空间中所有文件”，含删除文件能力）；`drive:drive:readonly` 也非必需（确认关闭后读写正常即可关）。当前只实现读取新版文档，未实现修改 docx，因此保持 `docx:document:readonly` 即可，**无需** `docx:document` 写权限（以后要改 docx 段落再开）。wiki 只读用 `wiki:wiki:readonly`，不要开 `wiki:wiki`。表格写入飞书只提供 `sheets:spreadsheet` 一个较宽 scope（没有只写不删的细分权限），仅在确需写表时申请，并把机器人只加为必要文档的「可编辑」协作者（不要加「可管理」），并避免放进无关文档/整个文件夹；本插件写表格只调用 `values` 覆盖和 `values_append` 追加，不提供删除工作表/文件操作，且每次调用写 `online_doc_tool` 审计。`im:chat` 写权限、通讯录写权限、审批/日历等未用权限一律关闭。
@@ -172,19 +175,19 @@ ATME_OPENCODE_URL=http://127.0.0.1:19876
 - `reply.fastReply`：默认在当前配置缺失时按 `enabled=true, maxChars=160, minConfidence=0.85` 兜底；只有 actionability=question、置信度达标、文本短且不含承诺/排期词时自动回复，否则走审批。若要显式配置对象，请写明 `enabled: true`。
 - 分析中在进度卡点「取消任务」会立刻中止关联 OpenCode 会话、取消 run、把卡片原地更新为「任务已取消」，正在进行的分析返回后不再发进度/结果卡；「删除」同样先取消再走确认删除。
 - `concurrency.analysisTimeoutMs`（默认 180000）是分析“无进展”超时：期间会查询 OpenCode session 状态，`busy`/`retry` 会刷新活动时间；只有长期没有进展才中止。`concurrency.analysisMaxTimeoutMs`（默认 30 分钟）是硬上限。超时后先收留晚到结果，仍无结果才 aborted+清空 session。
-- **权限请求与超时**：OpenCode 权限请求事件（兼容 SSE `data`/`properties`、v1 `permission/patterns` 与 v2 `action/resources`；只处理 session store 中已知会话，忽略其它服务会话）会推送 owner 卡片并记录 `permission requested/resolved` 日志；`PermissionBridge` 默认 15 分钟未响应会自动拒绝并私聊通知，避免永久阻塞会话。Worker/临时会话 prompt 超时或被取消时，会调用服务端 abort 并重置该持久会话映射（归档旧会话，下一条消息创建新会话），不再复用卡死会话导致连续超时。
+- **权限请求与超时**：OpenCode 权限请求事件（兼容 SSE `data`/`properties`、v1 `permission/patterns` 与 v2 `action/resources`；只处理 session store 中已知会话，忽略其它服务会话）优先内联到 owner 私聊流程卡，没有流程卡时推送独立权限卡并记录 `permission requested/resolved` 日志；`PermissionBridge` 默认 15 分钟未响应会自动拒绝并私聊通知，避免永久阻塞会话。权限策略：配置项目、工作空间和 owner 在消息里明确提到过的目录（`known-projects.json`）会追加 `external_directory` allow；未知目录在 owner 私聊/执行会话为 ask、在只读会话为 deny。敏感路径（`.env*`、`auth.json`、`.credentials*`、`.netrc`、`.git-credentials`、`.ssh/**`、OpenCode/atme 配置与状态目录等）在 owner 私聊/执行会话为 ask、只读会话为 deny。只读会话仍拒绝 edit/bash/联网；执行会话显式允许 edit/bash 并保留只读参考项目保护。危险命令（rm -rf 根目录、mkfs、dd、shutdown、force push、reset --hard、drop database 等）保留 ask。Worker 会话 prompt 超时或被取消时只调用服务端 abort 并保留原 session 映射，下一条消息复用同一会话（模型/agent/权限在复用时就地切换），不再归档重建 session。
 - **Question 桥接**：订阅 OpenCode `question.asked/question.replied/question.rejected`（兼容 `question.v2.*`），把选择题渲染成 owner 卡片：单选点选项即提交，多选/多题点「提交」，也可私聊回复数字（`1`、`1,3`）、选项文字或短自定义文本；只接管 session store 中已知会话的事件，忽略其它通道的会话；多个待回答问题存在时普通私聊不拦截；`question.replied/rejected` 或重复事件会原地更新/去重，重复提交有 in-flight 保护；自动拒绝失败会保留 pending 并重试；卡片提供「拒绝/关闭」。启动时与 watchdog 周期调用 `question.list` 补齐离线/漏掉的问题，15 分钟未回答自动拒绝并私聊通知。只在 owner 私聊允许 `question`；群回复、浅答、视觉、分析、执行、评审与筛选 session 显式 deny `question`，不会在群里反问。
 - **OpenCode 周期 watchdog**：每 60 秒执行一次主动检查：
   - `healthCheck` 连续 60 秒失败时私聊通知 owner（15 分钟冷却），恢复后再通知一次；
   - 周期对账 pending 权限/问题（补齐漏掉的 SSE 事件、清理外部已处理项）；
-  - 检查持久 session 状态：`busy/retry` 且没有进行中的 runtime prompt 超过 60 秒（或单次 prompt 超过硬上限：45 分钟与 `executionTimeoutMinutes+1 分钟` 取大）时自动 abort、归档旧会话、删除映射并通知 owner（同一会话 10 分钟冷却），下一条消息自动使用新会话；存在待处理权限/问题请求的会话会被跳过，交给交互超时处理；
+  - 检查持久 session 状态：`busy/retry` 且没有进行中的 runtime prompt 超过 60 秒（或单次 prompt 超过硬上限：45 分钟与 `executionTimeoutMinutes+1 分钟` 取大）时自动 abort 当前请求并通知 owner（同一会话 10 分钟冷却），保留原会话映射继续复用；存在待处理权限/问题请求的会话会被跳过，交给交互超时处理；
   - 审计写入 `opencode_session_recovered`。
 - **执行预算**：`budget.maxExecutionsPerDay` 真正生效，按自然日计数持久化在 `stateDir/execution-budget.json`；超限时任务标记失败并说明，不会创建工作区或执行；`budget.maxTokensPerRun` 用于批量筛选单轮 token 上限。
 - **Token 预算**：`budget.maxTokensPerDay`（不填/0 不限）按自然日记录 filter/reply/analysis/review/execution/bot_analysis/dm_summary 的 token 到 `stateDir/token-budget.json`，超限后拒绝新的 OpenCode prompt/筛选调用并私聊 owner 告警一次（次日自动归零）。
 - **Worktree 清理**：`policy.worktreeTtlDays`（默认 30）配合每分钟 sweep，清理终态/归档且超过 TTL 的 worktree；仅当 worktree 无未提交改动且分支已合入主分支才移除，dirty/未合并/待交付（hold/push）一律保留。
 - **执行中断恢复**：`recovery.resumeTasks=true` 时，超过 `staleRunningMinutes` 的 `executing/verifying` 任务若已有 `status=succeeded` 的执行记录，会自动恢复只读评审与交付卡（不重跑代码修改）；没有成功执行记录的仍回到待审批等待重新批准。
 - **Task 状态与消息存储**：pending 卡与审批记录写入每群 `cache/state.db`（`pending_cards` / `approvals`），旧 `pending.json` / `approvals/*.json` 首次读取时导入，JSON 继续作为镜像写出；机器人修正回复写入 `messages.replaces_message_id`。
-- **Session 对账**：启动时用 `session.get` 对账持久 session 映射，OpenCode 已不存在的映射自动删除；child session 清理不再受 `subagents.enabled` 限制（按 `archiveAfterDays`/`deleteAfterDays` 归档/删除）；长期空闲的 filter/coordinator/group/worker session 超过 `archiveAfterDays` 自动归档并移除映射（busy/retry 或近期活跃的保留）；历史一次性 `filter:<timestamp>` session 每 6 小时清理一次（跳过登记/活跃/busy/近期/已归档，按 `deleteAfterDays` 删除或归档）。
+- **Session 对账**：启动时用 `session.get` 对账持久 session 映射，OpenCode 已不存在的映射自动删除；child session 清理不再受 `subagents.enabled` 限制（按 `archiveAfterDays`/`deleteAfterDays` 归档/删除）；长期空闲的 filter/coordinator/group/worker session 超过 `archiveAfterDays` 自动归档并移除映射（busy/retry 或近期活跃的保留）；历史一次性 `filter:<timestamp>` session 每 6 小时清理一次（跳过登记/活跃/busy/近期/已归档，按 `deleteAfterDays` 删除或归档）。筛选模型链的持久 session 按会话作用域复用同一个 session，切换模型时调用 session 模型切换，不再按模型新建；session 忙时先 abort 并等待空闲后复用，不再删除重建。
 - **日志轮转**：内置按大小轮转（默认 20MB × 5 份）。
 - 模型质量告警：同一模型 10 分钟内失败达到阈值（默认 2 次），且距上次告警超过 15 分钟时，会私聊发送「模型质量告警」卡片，列出当前尝试模型、失败次数、筛选链/分析/扫描/回复模型配置和切换建议；卡片按钮点击后才会修改 `config.json` 对应模型字段（全部/分析+回复/仅筛选），保留其它字段与文件权限，无实际变化时不写盘也不重启；有变化时原地更新同一张卡片并自动重启 `atme-proxy`（仅 systemd 或设置 `ATME_SELF_RESTART=1` 时自动重启，插件/前台模式提示手动重启）；重启完成后原卡片自动更新为“模型切换已生效”并提供「关闭」按钮，更新失败重试最多 3 次并保留 pending（状态持久化在 `model-switch-pending.json`/`model-alert-card.json`）；`/模型` 可随时查看各模型成功率、超时次数与推荐切换。
 - 卡片回调快速响应：`card.action.trigger` 最多等待 1.5 秒，超时先返回「处理中」toast，后台完成后通过 `updateMessage` 原地更新卡片或 `recallMessage` 删除卡片；避免飞书回调超时/重复点击。

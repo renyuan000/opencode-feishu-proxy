@@ -336,7 +336,7 @@ Conclusions:
 - 同一任务一张卡：候选/进度/状态/审批卡共用并跨重启持久化；删除确认原卡视图持久化；告警冷却持久化（`dab12f7`/`3d28bed`/`cd28969`）。
 - 卡片生命周期加固：回复管理取消不再复活历史草稿；失效审批卡鉴权后关闭；自动回复卡持久化/串行更新/超时关闭；模型告警/切换同一张卡原地更新并在重启后回写结果；卡片 PATCH 错误分类与重试（`0a0e263`）。
 - Question 桥接（owner-only）与权限 SSE `properties` 兼容修复（`0a0e263`/`72e5935`）。
-- OpenCode watchdog：健康异常/恢复通知、pending 权限/问题周期对账、孤立 busy session 自动 abort/归档/重置（`f6b898d`）。
+- OpenCode watchdog：健康异常/恢复通知、pending 权限/问题周期对账、孤立 busy session 自动 abort 并复用原会话（`f6b898d`，后续改为不归档/不重建）。
 - 每日执行预算、session 启动对账、安全 worktree TTL 清理、日志轮转（`0a0e263`）。
 - 2026-12-19：私聊流式回复卡（默认 5s 节流，超长补发文本分片）、推送并创建 PR、OCR 扫描件兜底与 map-reduce 摘要、无目录大文档选块、session 空闲 TTL 与历史 filter session 清理、多仓库交付幂等与 `gh` 预检、快速回调后台失败通知、SSE 回放测试与 `probe:events`、插件 smoke、Mock 飞书集成测试、本地执行 E2E 门禁、分页状态持久化、pending/审批迁入 `state.db`、`replaces_message_id`、`verifying` 中断安全恢复、筛选/摘要 JSON 修复重试。
 

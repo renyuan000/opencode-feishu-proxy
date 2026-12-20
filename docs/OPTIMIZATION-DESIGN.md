@@ -1534,7 +1534,7 @@ task_notifications(task_id, card_message_id, kind, source_chat_id, source_messag
 - 运行中的 run 有 lease，分析/执行/评审每 15 秒心跳，5 分钟无心跳标记 `stalled` 并私聊提醒
 - 分析 prompt 使用 `analysisTimeoutMs`，执行 prompt 使用 `executionTimeoutMinutes`，超时 abort
 - session 创建/复用后回填真实 sessionId
-- owner DM 普通回复 session 使用 `OWNER_DM_PERMISSION`：允许 bash/webfetch/websearch，external_directory 为 ask，禁止 edit；追加内置 `dangerousBashRules` 高危命令 ask（根目录 rm -rf、mkfs、dd、关机、force push、reset --hard、drop database 等）
+- owner DM 普通回复 session 使用 `OWNER_DM_PERMISSION`：允许 bash/webfetch/websearch/edit/external_directory（owner 请求即授权，读写任意项目不弹外部目录权限）；只读会话拒绝 edit/bash/联网但允许 external_directory 读取任意项目；执行会话显式允许 edit/bash/external_directory，并对只读参考项目追加写入保护；三者都追加内置 `dangerousBashRules` 高危命令 ask（根目录 rm -rf、mkfs、dd、关机、force push、reset --hard、drop database 等）
 - OpenCode `permission.asked` 通过 `PermissionBridge` 发到 owner 私聊，卡片/文本提示可直接回复允许/拒绝；也支持 `/允许 <id>` / `/拒绝 <id>`，自然语言包括 行/OK/好/好的/不好/NO/反对 等
 - 主要源码目录 `rm -rf /mnt/d/Work/source*`、`/home/renyuan/*.git*` 使用固定 deny，不进入审批
 - 权限指纹包含 owner DM 权限，权限变化后旧 DM session 不会复用
