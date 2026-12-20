@@ -19,6 +19,7 @@ export type FlowCardState = "streaming" | "waiting" | "done";
 
 export interface FlowCardViewInput {
   text: string;
+  finalText?: string;
   state: FlowCardState;
   expanded: boolean;
   permissions: FlowPermissionItem[];
@@ -82,6 +83,7 @@ export class FlowCard {
   private failed = false;
   private expanded = false;
   private lastError: string | undefined;
+  private finalizedText?: string;
 
   constructor(private readonly options: FlowCardOptions) {
     this.intervalMs = Math.max(200, options.intervalMs ?? DEFAULT_INTERVAL_MS);
@@ -157,17 +159,18 @@ export class FlowCard {
     return this.permissions.length > 0 ? "waiting" : "streaming";
   }
 
-  private view(text: string): NotificationView {
+  private view(text: string, finalText?: string): NotificationView {
     return this.options.viewFor({
       text: this.viewText(text),
+      ...(finalText !== undefined ? { finalText } : {}),
       state: this.state(),
       expanded: this.expanded,
       permissions: this.permissions.map((item) => ({ ...item, patterns: [...item.patterns] })),
     });
   }
 
-  private keyFor(text: string, final = false): string {
-    return `${final ? "done" : this.state()}\u0002${this.expanded ? "1" : "0"}\u0002${this.viewText(text)}\u0002${this.permissionsKey(this.permissions)}`;
+  private keyFor(text: string, finalText?: string): string {
+    return `${this.state()}\u0002${this.expanded ? "1" : "0"}\u0002${this.viewText(text)}\u0002${finalText ?? ""}\u0002${this.permissionsKey(this.permissions)}`;
   }
 
   private enqueueFlush(): void {
@@ -227,6 +230,29 @@ export class FlowCard {
 
   async toggleExpanded(): Promise<boolean> {
     this.expanded = !this.expanded;
+    if (this.finished) {
+      if (this.cardId && this.finalizedText !== undefined) {
+        await this.options.transport
+          .update(
+            this.cardId,
+            this.options.viewFor({
+              text: this.latest
+                ? this.expanded
+                  ? clipPreview(this.latest, this.maxChars)
+                  : clipPreview(this.latest, this.previewChars)
+                : "",
+              finalText: clipPreview(this.finalizedText, this.maxChars),
+              state: "done",
+              expanded: this.expanded,
+              permissions: [],
+            }),
+          )
+          .catch((error) => {
+            this.lastError = toErrorMessage(error);
+          });
+      }
+      return this.expanded;
+    }
     await this.flushNow();
     return this.expanded;
   }
@@ -245,19 +271,27 @@ export class FlowCard {
       return { result: "none", truncated: false };
     }
     const text = finalText.trim() || this.latest;
+    this.finalizedText = text;
     const truncated = text.length > this.maxChars;
+    const processText = this.latest
+      ? this.expanded
+        ? clipPreview(this.latest, this.maxChars)
+        : clipPreview(this.latest, this.previewChars)
+      : "";
     let delivered: "card" | "failed" = "failed";
     for (let attempt = 1; attempt <= 2; attempt += 1) {
       try {
         await this.options.transport.update(
           this.cardId,
           this.options.viewFor({
-            text: clipPreview(text, this.maxChars),
+            text: processText,
+            finalText: clipPreview(text, this.maxChars),
             state: "done",
             expanded: this.expanded,
             permissions: [],
           }),
         );
+        this.renderedKey = this.keyFor(this.latest, clipPreview(text, this.maxChars));
         delivered = "card";
         break;
       } catch (error) {

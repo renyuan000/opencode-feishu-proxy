@@ -30,7 +30,7 @@ test("flow card clips streaming preview and expands full process in place", asyn
     intervalMs: 200,
     previewChars: 80,
     maxChars: 500,
-    viewFor: ({ text, state, expanded, permissions }) => ({
+    viewFor: ({ text, finalText, state, expanded, permissions }) => ({
       title: state === "done" ? "回复" : state === "waiting" ? "等待授权" : "正在处理",
       sections: [
         ...permissions.map((item) => ({
@@ -38,6 +38,7 @@ test("flow card clips streaming preview and expands full process in place", asyn
           detail: item.requestId,
           actions: [{ label: "允许", action: "permission_allow", taskId: item.requestId }],
         })),
+        ...(state === "done" ? [{ title: "回答", body: finalText ?? text }] : []),
         { title: expanded ? "过程（已展开）" : "过程", body: text },
       ],
       actions: [{ label: expanded ? "收起过程" : "查看过程", action: "flow_toggle_process", taskId: "flow_1" }],
@@ -107,4 +108,42 @@ test("caveman mode shows a compact tail preview while streaming", async () => {
   assert.ok(!body.includes("secret"));
   card.push("```ts\nconst secret = 1;\n```\n" + "甲".repeat(500) + "最新进度2");
   await card.flushNow();
+});
+
+test("done flow card keeps process content and toggle action", async () => {
+  const updates: NotificationView[] = [];
+  let release: (() => void) | undefined;
+  const ready = new Promise<void>((resolve) => { release = resolve; });
+  const card = new FlowCard({
+    logger: logger(),
+    intervalMs: 200,
+    previewChars: 80,
+    maxChars: 2000,
+    caveman: true,
+    viewFor: ({ text, finalText, state, expanded }) => ({
+      title: state === "done" ? "回复" : "正在处理",
+      sections: [
+        ...(state === "done" ? [{ title: "回答", body: finalText ?? "" }] : []),
+        {
+          title: expanded ? "过程（已展开）" : "过程",
+          body: text,
+          actions: [{ label: expanded ? "收起过程" : "查看过程", action: "flow_toggle_process", taskId: "f1" }],
+        },
+      ],
+    }),
+    transport: {
+      send: async () => { release?.(); return { ok: true, messageId: "c1" }; },
+      update: async (_id, view) => { updates.push(view); },
+    },
+  });
+  card.push("全过程内容".repeat(20));
+  await ready;
+  await card.flushNow();
+  const done = await card.finalize("最终回答");
+  assert.equal(done.result, "card");
+  const last = updates.at(-1)!;
+  assert.match(JSON.stringify(last), /最终回答/);
+  assert.match(JSON.stringify(last), /查看过程/);
+  await card.toggleExpanded();
+  assert.match(JSON.stringify(updates.at(-1)), /收起过程/);
 });

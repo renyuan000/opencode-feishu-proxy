@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  buildAppendPreviewLines,
   executeOnlineDocToolCall,
   extractFeishuDocUrls,
   parseOnlineDocToolCall,
@@ -281,4 +282,42 @@ test("append_row refuses ambiguous columns instead of writing the first match", 
   }, { allowedUrls: [URL], allowWrite: true });
   assert.equal(result.ok, false);
   assert.equal(writes, 0);
+});
+
+
+test("buildAppendPreviewLines shows target row and header mapping for append_row", async () => {
+  const platform = {
+    async inspectOnlineDocument(url: string) {
+      return {
+        url,
+        kind: "sheets" as const,
+        token: "T",
+        title: "工作日志",
+        sheets: [{ id: "s2", title: "工作日志", rowCount: 50, columnCount: 4 }],
+      };
+    },
+    async readOnlineSheet(_url: string, _sheet: string | undefined, range: string | undefined) {
+      return {
+        url: _url,
+        sheetId: "s2",
+        sheetTitle: "工作日志",
+        range,
+        values: range?.startsWith("A1:")
+          ? [["日期", "工作内容", "工时", "备注"], ["2026/12/18", "完成 A", "8", ""]]
+          : Array.from(
+              { length: Math.max(1, (range?.match(/A(\d+):[A-Z]+(\d+)/) ? Number(range.match(/A(\d+):[A-Z]+(\d+)/)![2]) - Number(range.match(/A(\d+):[A-Z]+(\d+)/)![1]) + 1 : 1)) },
+              () => ["", "", "", ""],
+            ),
+      };
+    },
+  } as unknown as PlatformAdapter;
+  const lines = await buildAppendPreviewLines(platform, URL, {
+    tool: "feishu_sheet",
+    action: "append_row",
+    url: URL,
+    records: [{ 工作内容: "完成 B", 日期: "2026/12/20" }],
+  });
+  assert.match(lines.join("\n"), /工作日志!A3:D3/);
+  assert.match(lines.join("\n"), /工作内容=完成 B/);
+  assert.match(lines.join("\n"), /日期=2026\/12\/20/);
 });

@@ -71,7 +71,7 @@ import { ApprovalService } from "./approval-service.js";
 import { ExecutionService } from "./execution-service.js";
 import { OwnerCommandService } from "./owner-command-service.js";
 import { TaskAdminService } from "./task-admin.js";
-import { parsePermissionReply, PermissionBridge } from "./permission-bridge.js";
+import { parseExplicitPermissionReply, parsePermissionReply, PermissionBridge, requiresExplicitPermissionApproval } from "./permission-bridge.js";
 import { QuestionBridge } from "./question-bridge.js";
 import { OpenCodeStreamHub } from "./stream-hub.js";
 import { FlowCard, type FlowPermissionItem } from "./flow-card.js";
@@ -87,6 +87,7 @@ import {
   normalizeFeishuDocUrl,
   parseOnlineDocToolCall,
   buildSheetDiffLines,
+  buildAppendPreviewLines,
   type OnlineDocToolCall,
   type OnlineDocToolResult,
 } from "./online-doc-tool.js";
@@ -481,13 +482,13 @@ export class ProxyRuntime {
   >();
   private readonly lastDocWriteRequests = new Map<
     string,
-    {
+    Array<{
       call: OnlineDocToolCall;
       sheetTitle: string;
       previewLines: string[];
       allowedUrls: string[];
       savedAt: number;
-    }
+    }>
   >();
   private docWriteConfirmTimeoutMs = 5 * 60_000;
   private mentionDecisionsLoaded = false;
@@ -3123,6 +3124,7 @@ export class ProxyRuntime {
     for (const path of this.initialProjectPaths) {
       this.knownProjects.add({ path, source: "config" });
     }
+    await this.backfillKnownProjects();
     this.applyKnownProjectPermissions(this.knownProjects.paths());
     await this.knownProjects.flush();
     await this.chatContext.load();
@@ -4535,10 +4537,21 @@ export class ProxyRuntime {
     if (message.chat.kind !== "direct" || message.sender.id !== this.ownerOpenId()) return undefined;
     if (message.text.trim().startsWith("/")) return undefined;
     if (!this.permissionBridge.pendingCount()) return undefined;
-    const decision = parsePermissionReply(message.text);
-    if (!decision) return undefined;
     if (this.permissionBridge.pendingCount() > 1) {
+      const decision = parseExplicitPermissionReply(message.text);
+      if (!decision) return undefined;
       return "当前有多个权限请求，请回复 /允许 <requestId> 或 /拒绝 <requestId>。";
+    }
+    const pending = this.permissionBridge.pendingRequests()[0];
+    const strict = pending ? requiresExplicitPermissionApproval(pending) : false;
+    const decision = strict
+      ? parseExplicitPermissionReply(message.text)
+      : parsePermissionReply(message.text);
+    if (!decision) {
+      if (strict && parsePermissionReply(message.text) === "allow") {
+        return "该权限请求风险较高，请点击卡片按钮或明确回复“允许/批准”后再执行。";
+      }
+      return undefined;
     }
     return this.permissionBridge.reply("", decision === "deny" ? "reject" : "once");
   }
@@ -4968,20 +4981,12 @@ export class ProxyRuntime {
       clearTimeout(timer);
     }
     if (instruction.error) {
-      this.logger.warn("owner supplement blocked by model error", {
+      this.logger.warn("owner supplement classification failed; falling back to normal routing", {
         taskId: task.id,
         messageId: message.messageId,
         error: instruction.error,
       });
-      await this.sendToOwner(
-        `${instruction.error}
-任务：${task.title}
-任务ID：${task.id}
-请稍后重试或检查模型余额。`,
-        message.messageId,
-      );
-      await this.markProcessed(message);
-      return true;
+      return false;
     }
     if (instruction.action === "hold") {
       const result = await this.ownerTaskAdmin.cancelTasks(task.id);
@@ -5275,7 +5280,7 @@ export class ProxyRuntime {
     if (message.chat.kind !== "direct") return reply;
     if (reply.includes("/诊断")) return reply;
     if (
-      !/(无权限|没有权限|无访问权限|不在.{0,12}可读范围|允许目录|permission\s+denied|access\s+denied|not\s+authorized|outside.{0,20}allowed|cannot\s+read|could\s+not\s+read|无法读取|不能读取|无法访问)/i.test(
+      !/(无权限|没有权限|无访问权限|不在.{0,12}可读范围|允许目录|permission\s+denied|access\s+denied|not\s+authorized|outside.{0,20}allowed)/i.test(
         reply,
       )
     ) {
@@ -5295,17 +5300,12 @@ export class ProxyRuntime {
   }
 
   private async dmGroupContextBlock(ownerId: string, message: IncomingMessage): Promise<string> {
+    void ownerId;
     const explicit = this.findGroupMentionedIn(message.text);
-    const anchor = this.ownerDmAnchor.get(ownerId);
-    const target = this.ownerTargets.get(ownerId);
     const candidates = this.contextService.sourceCandidates(message.text).groups;
     const ids = new Set<string>();
     if (explicit) ids.add(explicit.chatId);
     for (const candidate of candidates.slice(0, 2)) ids.add(candidate.chatId);
-    if (ids.size === 0) {
-      const fallback = anchor?.groupChatId ?? target?.chatId;
-      if (fallback) ids.add(fallback);
-    }
     ids.delete("dm");
     const sections: string[] = [];
     for (const chatId of [...ids].slice(0, 3)) {
@@ -5442,51 +5442,9 @@ export class ProxyRuntime {
       this.activeMessageIds.delete(dedupKey);
       return;
     }
-    if (await this.handleTaskSupplement(message)) {
-      this.activeMessageIds.delete(dedupKey);
-      return;
-    }
-    const command = ownerCommand;
-    if (command) {
-      try {
-        const reply = await this.handleOwnerCommand(message, command);
-        if (reply) await this.sendOwnerCommandReply(message, reply);
-      } catch (error) {
-        this.logger.error("owner command failed", {
-          command: command.command,
-          error: toErrorMessage(error),
-        });
-        await this.sendOwnerCommandReply(message, `命令失败：${toErrorMessage(error)}`);
-      } finally {
-        this.activeMessageIds.delete(dedupKey);
-      }
-      await this.markProcessed(message);
-      return;
-    }
     const permissionReply = await this.handlePermissionReply(message);
     if (permissionReply) {
       await this.safeReply(message, permissionReply);
-      await this.markProcessed(message);
-      this.activeMessageIds.delete(dedupKey);
-      return;
-    }
-    const cancelReply = await this.ownerTaskAdmin.handleTaskCancelIntent(message);
-    if (cancelReply) {
-      await this.safeReply(message, cancelReply);
-      await this.markProcessed(message);
-      this.activeMessageIds.delete(dedupKey);
-      return;
-    }
-    const purgeReply = await this.ownerTaskAdmin.handleTaskPurgeIntent(message);
-    if (purgeReply) {
-      await this.safeReply(message, purgeReply);
-      await this.markProcessed(message);
-      this.activeMessageIds.delete(dedupKey);
-      return;
-    }
-    const taskAdminReply = await this.handleTaskAdminIntent(message.text);
-    if (taskAdminReply) {
-      await this.safeReply(message, taskAdminReply);
       await this.markProcessed(message);
       this.activeMessageIds.delete(dedupKey);
       return;
@@ -5509,6 +5467,48 @@ export class ProxyRuntime {
         this.messageControllers.delete(dedupKey);
         this.activeMessageIds.delete(dedupKey);
       }
+      return;
+    }
+    const command = ownerCommand;
+    if (command) {
+      try {
+        const reply = await this.handleOwnerCommand(message, command);
+        if (reply) await this.sendOwnerCommandReply(message, reply);
+      } catch (error) {
+        this.logger.error("owner command failed", {
+          command: command.command,
+          error: toErrorMessage(error),
+        });
+        await this.sendOwnerCommandReply(message, `命令失败：${toErrorMessage(error)}`);
+      } finally {
+        this.activeMessageIds.delete(dedupKey);
+      }
+      await this.markProcessed(message);
+      return;
+    }
+    if (await this.handleTaskSupplement(message)) {
+      this.activeMessageIds.delete(dedupKey);
+      return;
+    }
+    const cancelReply = await this.ownerTaskAdmin.handleTaskCancelIntent(message);
+    if (cancelReply) {
+      await this.safeReply(message, cancelReply);
+      await this.markProcessed(message);
+      this.activeMessageIds.delete(dedupKey);
+      return;
+    }
+    const purgeReply = await this.ownerTaskAdmin.handleTaskPurgeIntent(message);
+    if (purgeReply) {
+      await this.safeReply(message, purgeReply);
+      await this.markProcessed(message);
+      this.activeMessageIds.delete(dedupKey);
+      return;
+    }
+    const taskAdminReply = await this.handleTaskAdminIntent(message.text);
+    if (taskAdminReply) {
+      await this.safeReply(message, taskAdminReply);
+      await this.markProcessed(message);
+      this.activeMessageIds.delete(dedupKey);
       return;
     }
     const anchor = ownerId ? this.ownerDmAnchor.get(ownerId) : undefined;
@@ -7648,6 +7648,9 @@ export class ProxyRuntime {
     for (const project of await this.listOpenCodeProjects()) {
       add(project.worktree, project.name);
     }
+    for (const project of this.knownProjects.list()) {
+      add(project.path, project.name);
+    }
     const workspaceProjects = [...projects.values()];
     const worktree =
       this.config.project.worktree ??
@@ -7994,6 +7997,32 @@ export class ProxyRuntime {
     }
   }
 
+  private async backfillKnownProjects(): Promise<void> {
+    const ownerId = this.ownerOpenId();
+    if (!ownerId) return;
+    const added: string[] = [];
+    for (const info of this.groupState.all()) {
+      if (info.name !== "私聊") continue;
+      const messages = this.chatContext.recent(`feishu:${info.chatId}`, 500);
+      for (const item of messages) {
+        if (item.senderId !== ownerId) continue;
+        for (const candidate of extractAbsolutePaths(item.text)) {
+          if (isSensitivePath(candidate)) continue;
+          const directory = await this.existingDirectoryForCandidate(candidate);
+          if (!directory) continue;
+          if (this.knownProjects.has(directory)) continue;
+          const record = this.knownProjects.add({ path: directory, source: "owner" });
+          if (record) added.push(record.path);
+        }
+      }
+    }
+    if (added.length > 0) {
+      this.logger.info("known projects backfilled from owner DM history", {
+        count: added.length,
+      });
+    }
+  }
+
   private async rememberProjectsFromMessage(text: string): Promise<void> {
     const candidates = extractAbsolutePaths(text).filter((path) => !isSensitivePath(path));
     if (candidates.length === 0) return;
@@ -8079,12 +8108,19 @@ export class ProxyRuntime {
       cards.delete(card);
       if (cards.size === 0) this.activeOwnerFlowCards.delete(chatId);
     }
-    for (const [id, item] of this.flowCardsById) {
-      if (item === card) this.flowCardsById.delete(id);
-    }
     for (const [sessionId, item] of this.flowCardsBySession) {
       if (item === card) this.flowCardsBySession.delete(sessionId);
     }
+    const ids = [...this.flowCardsById.entries()]
+      .filter(([, item]) => item === card)
+      .map(([id]) => id);
+    if (ids.length === 0) return;
+    const cleanup = setTimeout(() => {
+      for (const id of ids) {
+        if (this.flowCardsById.get(id) === card) this.flowCardsById.delete(id);
+      }
+    }, 30 * 60_000);
+    cleanup.unref?.();
   }
 
   private createOwnerDmFlowCard(message: IncomingMessage): FlowCard | undefined {
@@ -8103,7 +8139,7 @@ export class ProxyRuntime {
       previewChars,
       maxChars,
       caveman,
-      viewFor: ({ text, state, expanded, permissions }) => ({
+      viewFor: ({ text, state, expanded, permissions, finalText }) => ({
         title:
           state === "waiting"
             ? "等待授权"
@@ -8145,19 +8181,55 @@ export class ProxyRuntime {
               },
             ],
           })),
-          {
-            title:
-              state === "done"
-                ? "回答"
-                : expanded
-                  ? "过程（已展开）"
-                  : "过程",
-            ...(state === "streaming" ? { meta: "完成后自动更新" } : {}),
-            body:
-              text ||
-              (state === "waiting" ? "等待授权后继续…" : "正在处理…"),
-            ...(state !== "done"
-              ? {
+          ...(state === "done"
+            ? [
+                {
+                  title: "回答",
+                  body: finalText || text || "（无内容）",
+                },
+                ...(text
+                  ? [
+                      {
+                        title: expanded ? "过程（已展开）" : "过程",
+                        body: text,
+                        actions: [
+                          {
+                            label: expanded ? "收起过程" : "查看过程",
+                            action: "flow_toggle_process",
+                            taskId: flowId,
+                            type: "default" as const,
+                          },
+                          {
+                            label: "关闭",
+                            action: "card_dismiss",
+                            taskId: flowId,
+                            type: "default" as const,
+                          },
+                        ],
+                      },
+                    ]
+                  : [
+                      {
+                        title: "过程",
+                        body: "本次没有可展示的生成过程。",
+                        actions: [
+                          {
+                            label: "关闭",
+                            action: "card_dismiss",
+                            taskId: flowId,
+                            type: "default" as const,
+                          },
+                        ],
+                      },
+                    ]),
+              ]
+            : [
+                {
+                  title: expanded ? "过程（已展开）" : "过程",
+                  ...(state === "streaming" ? { meta: "完成后自动更新" } : {}),
+                  body:
+                    text ||
+                    (state === "waiting" ? "等待授权后继续…" : "正在处理…"),
                   actions: [
                     {
                       label: expanded ? "收起过程" : "查看过程",
@@ -8166,18 +8238,8 @@ export class ProxyRuntime {
                       type: "default" as const,
                     },
                   ],
-                }
-              : {
-                  actions: [
-                    {
-                      label: "关闭",
-                      action: "card_dismiss",
-                      taskId: flowId,
-                      type: "default" as const,
-                    },
-                  ],
-                }),
-          },
+                },
+              ]),
         ],
         footer: `来源：${truncate(message.text.replace(/\s+/g, " "), 80)}`,
       }),
@@ -8438,15 +8500,22 @@ export class ProxyRuntime {
           );
           previewOldValues = old?.values;
           previewLines = buildSheetDiffLines(call.range, call.values, old?.values);
+        } else if (needsConfirmation && (call.action === "append" || call.action === "append_row")) {
+          previewLines = await this.enqueueDmStep(original, signal, () =>
+            buildAppendPreviewLines(this.options.platform, call.url, call),
+          ).catch(() => [] as string[]);
         }
         if (needsConfirmation) {
-          this.lastDocWriteRequests.set(chatId, {
+          const pending = this.lastDocWriteRequests.get(chatId) ?? [];
+          pending.push({
             call: structuredClone(call),
             sheetTitle: sheet.title,
             previewLines,
             allowedUrls: urls,
             savedAt: Date.now(),
           });
+          while (pending.length > 5) pending.shift();
+          this.lastDocWriteRequests.set(chatId, pending);
         }
         const confirmation = needsConfirmation
           ? await this.confirmOnlineDocWrite(original, call, signal, sheet.title, previewLines)
@@ -8526,7 +8595,7 @@ export class ProxyRuntime {
         if (!result.ok) return `${unknownReceipt} ${result.error ?? ""}`;
         this.outbound.add(`${writeKey}:done`, chatId);
         await this.outbound.flush();
-        this.lastDocWriteRequests.delete(chatId);
+        this.removeLastDocWriteRequest(chatId, call);
         receipt = `已写入在线表格：${result.updatedRange ?? result.range ?? result.sheetId ?? call.action}`;
       }
       toolResults.push(formatOnlineDocToolResult(call, result));
@@ -8787,6 +8856,21 @@ export class ProxyRuntime {
     });
   }
 
+  private removeLastDocWriteRequest(chatId: string, call: OnlineDocToolCall): void {
+    const pending = this.lastDocWriteRequests.get(chatId);
+    if (!pending || pending.length === 0) return;
+    const index = pending.findIndex(
+      (item) =>
+        item.call.action === call.action &&
+        item.call.url === call.url &&
+        item.call.range === call.range,
+    );
+    if (index >= 0) pending.splice(index, 1);
+    else pending.pop();
+    if (pending.length === 0) this.lastDocWriteRequests.delete(chatId);
+    else this.lastDocWriteRequests.set(chatId, pending);
+  }
+
   private isDocWriteResendIntent(text: string): boolean {
     const value = text.trim();
     if (!value || value.length > 50) return false;
@@ -8801,8 +8885,11 @@ export class ProxyRuntime {
     signal: AbortSignal,
   ): Promise<void> {
     const chatId = message.chat.id;
-    const last = this.lastDocWriteRequests.get(chatId);
-    if (!last || Date.now() - last.savedAt > 30 * 60_000) {
+    const pending = (this.lastDocWriteRequests.get(chatId) ?? []).filter(
+      (item) => Date.now() - item.savedAt <= 30 * 60_000,
+    );
+    const last = pending.at(-1);
+    if (!last) {
       await this.safeReply(message, "没有可重发的表格写入确认；请重新说明要修改的内容。");
       return;
     }
@@ -8879,7 +8966,7 @@ export class ProxyRuntime {
       }
       this.outbound.add(`${writeKey}:done`, chatId);
       await this.outbound.flush();
-      this.lastDocWriteRequests.delete(chatId);
+      this.removeLastDocWriteRequest(chatId, last.call);
       await this.safeReply(
         message,
         `已写入在线表格：${result.updatedRange ?? result.range ?? result.sheetId ?? last.call.action}`,

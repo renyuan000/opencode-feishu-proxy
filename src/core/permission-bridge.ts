@@ -41,6 +41,70 @@ export function parsePermissionReply(text: string): "allow" | "deny" | undefined
   return undefined;
 }
 
+export function parseExplicitPermissionReply(text: string): "allow" | "deny" | undefined {
+  const value = text
+    .replace(/[。！？!,.，\s]/g, "")
+    .trim()
+    .toLowerCase();
+  if (/^(拒绝|不同意|不允许|不行|不好|反对|取消|不要|别|no|n|stop)$/.test(value)) {
+    return "deny";
+  }
+  if (/^(允许|批准|同意|approve|allow)$/.test(value)) {
+    return "allow";
+  }
+  return undefined;
+}
+
+const DANGEROUS_PATTERNS = [
+  /rm\s+-[a-z]*r[a-z]*f/i,
+  /\bmkfs/i,
+  /\bdd\s+if=/i,
+  /\bshutdown\b/i,
+  /\breboot\b/i,
+  /\bpoweroff\b/i,
+  /\bgit\s+push\s+(?:--force|-f)\b/i,
+  /\bgit\s+reset\s+--hard\b/i,
+  /\bdrop\s+(?:database|schema)\b/i,
+  /\btruncate\s+table\b/i,
+];
+
+const SENSITIVE_TOKENS = [
+  "\.ssh",
+  "\.env",
+  "auth\.json",
+  "\.credentials",
+  "\.netrc",
+  "\.git-credentials",
+  "\.aws",
+  "\.kube",
+  "\.npmrc",
+  "\.pypirc",
+  "/\.docker/config\.json",
+  "/\.config/gh",
+  "/\.config/gcloud",
+  "/\.config/opencode",
+  "/\.local/share/opencode",
+  "/\.local/state/opencode-atme-proxy",
+  "\.pem",
+  "id_rsa",
+  "id_ed25519",
+];
+
+export function requiresExplicitPermissionApproval(view: {
+  permission: string;
+  patterns: string[];
+}): boolean {
+  const text = view.patterns.join(" ");
+  if (view.permission === "bash" && DANGEROUS_PATTERNS.some((pattern) => pattern.test(text))) {
+    return true;
+  }
+  return SENSITIVE_TOKENS.some((token) => new RegExp(token, "i").test(text));
+}
+
+export function pendingRequestText(request: PermissionRequest): string {
+  return JSON.stringify({ permission: request.permission, patterns: request.patterns });
+}
+
 export class PermissionBridge {
   private pending = new Map<string, PermissionRequest>();
   private readonly timers = new Map<string, NodeJS.Timeout>();
@@ -370,6 +434,14 @@ export class PermissionBridge {
         `或：/允许 ${request.requestID} / 拒绝 ${request.requestID}`,
       ].join("\n"),
     );
+  }
+
+  pendingRequests(): Array<{ requestId: string; permission: string; patterns: string[] }> {
+    return [...this.pending.values()].map((request) => ({
+      requestId: request.requestID,
+      permission: request.permission,
+      patterns: request.patterns,
+    }));
   }
 
   pendingViews(sessionId?: string): PermissionView[] {

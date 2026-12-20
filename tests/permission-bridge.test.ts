@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { PermissionBridge } from "../src/core/permission-bridge.js";
+import { parseExplicitPermissionReply, parsePermissionReply, PermissionBridge, requiresExplicitPermissionApproval } from "../src/core/permission-bridge.js";
 import type { OpenCodeBridge } from "../src/core/opencode.js";
 import type { PermissionView } from "../src/core/types.js";
 
@@ -363,4 +363,30 @@ test("permission reconcile queries each known session directory", async () => {
   assert.equal(cards.length, 1);
   assert.equal(cards[0]?.requestId, "perm_b");
   permissionBridge.stop();
+});
+
+
+test("dangerous or sensitive permission requests require explicit approval wording", () => {
+  assert.equal(parsePermissionReply("好的"), "allow");
+  assert.equal(parseExplicitPermissionReply("好的"), undefined);
+  assert.equal(parseExplicitPermissionReply("可以"), undefined);
+  assert.equal(parseExplicitPermissionReply("允许"), "allow");
+  assert.equal(parseExplicitPermissionReply("批准"), "allow");
+  assert.equal(parseExplicitPermissionReply("拒绝"), "deny");
+  assert.equal(
+    requiresExplicitPermissionApproval({ permission: "bash", patterns: ["rm -rf /tmp/x"] }),
+    true,
+  );
+  assert.equal(
+    requiresExplicitPermissionApproval({ permission: "bash", patterns: ["cat ~/.ssh/id_rsa"] }),
+    true,
+  );
+  assert.equal(
+    requiresExplicitPermissionApproval({ permission: "read", patterns: ["/root/.config/opencode/auth.json"] }),
+    true,
+  );
+  assert.equal(
+    requiresExplicitPermissionApproval({ permission: "bash", patterns: ["ls -la /home/renyuan"] }),
+    false,
+  );
 });
