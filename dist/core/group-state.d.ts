@@ -83,6 +83,7 @@ export declare class ScopedMemory {
     private store;
     upsert(input: MemoryInput): MemoryRecord;
     query(input: MemoryQuery): MemoryRecord[];
+    deleteByKey(platform: string, chatId: string | undefined, kind: MemoryKind, key: string): boolean;
     get(id: string): MemoryRecord | undefined;
     delete(id: string): boolean;
     flush(): Promise<void>;

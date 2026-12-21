@@ -21,6 +21,7 @@ export interface OnlineDocToolResult {
     updatedRange?: string;
     updatedCells?: number;
     backupPath?: string;
+    verification?: "verified" | "unknown" | "conflict";
     sheets?: NonNullable<OnlineDocumentInfo["sheets"]>;
     values?: unknown[][];
     headers?: string[];

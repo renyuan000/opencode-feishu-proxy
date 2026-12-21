@@ -320,7 +320,21 @@ export class ScopedMemory {
     query(input) {
         if (input.chatId)
             return this.store(input.chatId).query(input);
-        return [...this.stores.values()].flatMap((store) => store.query(input));
+        const merged = new Map();
+        for (const store of this.stores.values()) {
+            for (const item of store.queryScored(input)) {
+                const existing = merged.get(item.record.id);
+                if (!existing || item.score > existing.score)
+                    merged.set(item.record.id, item);
+            }
+        }
+        return [...merged.values()]
+            .sort((a, b) => b.score - a.score || b.record.updatedAt - a.record.updatedAt)
+            .slice(0, input.limit)
+            .map((item) => item.record);
+    }
+    deleteByKey(platform, chatId, kind, key) {
+        return this.store(chatId).deleteByKey(platform, chatId, kind, key);
     }
     get(id) {
         for (const store of this.stores.values()) {

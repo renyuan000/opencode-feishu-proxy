@@ -30,6 +30,10 @@ export class MemoryStore {
                     continue;
                 if (!entry.pinned && entry.expiresAt !== undefined && entry.expiresAt <= now)
                     continue;
+                if (entry.pinned && (entry.tags ?? []).includes("open_question")) {
+                    entry.pinned = false;
+                    this.dirty = true;
+                }
                 this.entries.set(id, entry);
             }
             if (this.shardDir) {
@@ -88,7 +92,12 @@ export class MemoryStore {
             (existing?.sourceMessageIds.length ?? 0) === 0) {
             throw new Error(`memory ${input.kind}:${input.key} requires sourceMessageIds`);
         }
-        const pinned = input.pinned === undefined ? this.pinnedKinds.has(input.kind) : input.pinned;
+        const neverPin = (input.tags ?? []).includes("open_question");
+        const pinned = neverPin
+            ? false
+            : input.pinned === undefined
+                ? this.pinnedKinds.has(input.kind)
+                : input.pinned;
         const expiresAt = pinned
             ? undefined
             : input.ttlMs !== undefined
@@ -108,7 +117,11 @@ export class MemoryStore {
             ]).slice(-20),
             tags: unique([...(existing?.tags ?? []), ...(input.tags ?? [])]).slice(-20),
             confidence: input.confidence ?? existing?.confidence ?? 0.8,
-            pinned: input.pinned === false ? false : pinned || Boolean(existing?.pinned),
+            pinned: neverPin
+                ? false
+                : input.pinned === false
+                    ? false
+                    : pinned || Boolean(existing?.pinned),
             createdAt: existing?.createdAt ?? now,
             updatedAt: now,
             ...(expiresAt !== undefined ? { expiresAt } : {}),
@@ -145,7 +158,16 @@ export class MemoryStore {
         }
         return removed;
     }
+    deleteByKey(platform, chatId, kind, key) {
+        const id = sha256(`${platform}:${chatId ?? ""}:${kind}:${key}`).slice(0, 20);
+        return this.delete(id);
+    }
     query(input) {
+        return this.queryScored(input)
+            .slice(0, input.limit)
+            .map((item) => item.record);
+    }
+    queryScored(input) {
         const now = this.now();
         const terms = tokenize(input.text ?? "");
         const scored = [];
@@ -166,17 +188,25 @@ export class MemoryStore {
             score += recencyScore(record.updatedAt, now, 30);
             if (terms.length > 0) {
                 const haystack = `${record.key}\n${record.value}\n${record.tags.join(" ")}`.toLowerCase();
+                let matched = false;
                 for (const term of terms) {
-                    if (haystack.includes(term))
+                    if (haystack.includes(term)) {
                         score += 10;
+                        matched = true;
+                    }
                 }
-                if (score < 10 && !record.pinned && record.kind !== "decision")
+                if (record.tags.includes("open_question") && !matched)
                     continue;
+                if (score < 10 &&
+                    !record.pinned &&
+                    (record.kind !== "decision" || record.tags.includes("open_question"))) {
+                    continue;
+                }
             }
             scored.push({ record, score });
         }
         scored.sort((a, b) => b.score - a.score || b.record.updatedAt - a.record.updatedAt);
-        return scored.slice(0, input.limit).map((item) => item.record);
+        return scored;
     }
     prune() {
         const now = this.now();

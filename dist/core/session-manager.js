@@ -46,13 +46,9 @@ export class SessionManager {
             return "unknown";
         }
     }
-    epochFor(chatId) {
-        const value = this.options.epochFor?.(chatId) ?? 1;
-        return Number.isFinite(value) ? Math.max(1, Math.floor(value)) : 1;
-    }
     sessionKey(prefix, platform, chatId, conversationId) {
         const conversation = conversationId ?? `${platform}:${chatId}`;
-        return `${prefix}:${conversation}:e${this.epochFor(chatId)}`;
+        return `${prefix}:${conversation}`;
     }
     permissionKey(permission) {
         const sorted = [...permission].sort((a, b) => `${a.permission}\u0000${a.pattern}\u0000${a.action}`.localeCompare(`${b.permission}\u0000${b.pattern}\u0000${b.action}`));

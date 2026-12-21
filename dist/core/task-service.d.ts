@@ -98,6 +98,7 @@ export declare class TaskService {
     private formatReport;
     private notifyTaskAction;
     private rememberTaskOutcome;
+    private clearTaskOpenQuestions;
     private buildAnalysis;
     private buildAnalysisInWorktree;
     private verifyAnalysis;

@@ -62,7 +62,12 @@ export declare class MemoryStore {
     upsert(input: MemoryInput): MemoryRecord;
     get(id: string): MemoryRecord | undefined;
     delete(id: string): boolean;
+    deleteByKey(platform: string, chatId: string | undefined, kind: MemoryKind, key: string): boolean;
     query(input: MemoryQuery): MemoryRecord[];
+    queryScored(input: Omit<MemoryQuery, "limit">): Array<{
+        record: MemoryRecord;
+        score: number;
+    }>;
     prune(): void;
     size(): number;
     flush(): Promise<void>;

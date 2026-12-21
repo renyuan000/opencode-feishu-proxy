@@ -65,11 +65,11 @@ export declare class NotificationService {
     safeReply(message: IncomingMessage, text: string, mentions?: Array<{
         id: string;
         name?: string;
-    }>, replyToMessageId?: string): Promise<boolean>;
+    }>, replyToMessageId?: string, signal?: AbortSignal): Promise<boolean>;
     safeReplyResult(message: IncomingMessage, text: string, mentions?: Array<{
         id: string;
         name?: string;
-    }>, replyToMessageId?: string): Promise<{
+    }>, replyToMessageId?: string, signal?: AbortSignal): Promise<{
         ok: boolean;
         messageId?: string;
     }>;

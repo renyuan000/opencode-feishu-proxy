@@ -1,7 +1,9 @@
 import { createLogger } from "./logger.js";
 import { readJsonFile, writeJsonAtomic, toErrorMessage } from "./util.js";
 function normalizeSessionKey(key) {
-    return key.replace(/:p[0-9a-f]+(?=(?::|$))/gi, "");
+    return key
+        .replace(/:p[0-9a-f]+(?=(?::|$))/gi, "")
+        .replace(/:e\d+(?=(?::web(?::fetch)?|:active)?$)/gi, "");
 }
 export class SessionStore {
     file;

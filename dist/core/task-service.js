@@ -269,6 +269,7 @@ export class TaskService {
         task.analysisLastError = undefined;
         const current = (await this.options.tasks.get(task.id)) ?? task;
         if (current.state === "done" || current.state === "rejected" || current.state === "canceled") {
+            this.clearTaskOpenQuestions(current);
             current.lastAnalyzedAt = Date.now();
             current.updatedAt = Date.now();
             await this.options.tasks.save(current);
@@ -280,6 +281,7 @@ export class TaskService {
             analysis.report?.trim() ||
             this.isReportTask(task)) {
             task.state = "done";
+            this.clearTaskOpenQuestions(task);
             task.lastAnalyzedAt = Date.now();
             task.updatedAt = Date.now();
             await this.options.tasks.save(task);
@@ -872,9 +874,19 @@ ${truncate(this.formatReport(analysis), 3800)}`);
                 sourceMessageIds: task.messageIds,
                 tags: ["open_question"],
                 confidence: 0.8,
+                pinned: false,
             });
         }
+        else {
+            this.clearTaskOpenQuestions(task);
+        }
+        if (task.state === "done" || task.state === "rejected" || task.state === "canceled") {
+            this.clearTaskOpenQuestions(task);
+        }
         void this.options.memory.flush();
+    }
+    clearTaskOpenQuestions(task) {
+        this.options.memory.deleteByKey?.(task.platform, task.chatId, "decision", `task:${task.id}:open`);
     }
     async buildAnalysis(task, signal, onSession) {
         const media = (await this.options.loadMedia?.(task)) ?? {

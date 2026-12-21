@@ -27,16 +27,19 @@ export interface OnlineSheetReadResult {
     range: string;
     values: unknown[][];
 }
+export type OnlineSheetVerification = "verified" | "unknown" | "conflict";
 export interface OnlineSheetWriteResult {
     url: string;
     sheetId: string;
     range: string;
     updatedCells?: number;
     backupPath?: string;
+    verification?: OnlineSheetVerification;
 }
 export interface OnlineSheetAppendResult {
     url: string;
     sheetId: string;
     updatedRange?: string;
     backupPath?: string;
+    verification?: OnlineSheetVerification;
 }

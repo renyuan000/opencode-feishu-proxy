@@ -256,12 +256,16 @@ export class NotificationService {
             text,
         });
     }
-    async safeReply(message, text, mentions, replyToMessageId) {
-        return (await this.safeReplyResult(message, text, mentions, replyToMessageId)).ok;
+    async safeReply(message, text, mentions, replyToMessageId, signal) {
+        return (await this.safeReplyResult(message, text, mentions, replyToMessageId, signal)).ok;
     }
-    async safeReplyResult(message, text, mentions, replyToMessageId) {
+    async safeReplyResult(message, text, mentions, replyToMessageId, signal) {
         if (!text.trim()) {
             this.options.logger.warn("skip empty reply", { messageId: message.messageId });
+            return { ok: false };
+        }
+        if (signal?.aborted) {
+            this.options.logger.info("skip cancelled reply", { messageId: message.messageId });
             return { ok: false };
         }
         const mentionKey = mentions?.map((item) => item.id).join(",") ?? "";
@@ -274,7 +278,13 @@ export class NotificationService {
         }
         try {
             const previous = this.options.sentReplies.latestBySource?.(message.messageId);
-            await this.options.sendLimiter.take();
+            await this.options.sendLimiter.take(1, signal);
+            if (signal?.aborted) {
+                this.options.logger.info("skip reply cancelled while waiting to send", {
+                    messageId: message.messageId,
+                });
+                return { ok: false };
+            }
             const result = await this.options.platform.reply({ chatId: message.chat.id, messageId: replyToMessageId ?? message.messageId }, { kind: "text", text, ...(mentions?.length ? { mentions } : {}), uuid: stableUuid(key) });
             this.options.archiveOutbound?.(message, {
                 text,
@@ -318,6 +328,12 @@ export class NotificationService {
             return { ok: true, messageId: result.messageId };
         }
         catch (error) {
+            if (signal?.aborted) {
+                this.options.logger.info("reply cancelled before send", {
+                    messageId: message.messageId,
+                });
+                return { ok: false };
+            }
             const detail = error?.response?.data;
             this.options.logger.error("failed to reply", {
                 messageId: message.messageId,

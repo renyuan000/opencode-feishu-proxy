@@ -49,6 +49,7 @@ export declare class QuestionBridge {
     reconcilePending(): Promise<void>;
     private handleEvent;
     private handleAsked;
+    private sendStateCard;
     private handleReplied;
     private handleRejected;
     private refresh;

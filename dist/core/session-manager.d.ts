@@ -56,7 +56,6 @@ export interface SessionManagerOptions {
     config: AppConfig;
     logger: Logger;
     readOnlyPermission: SessionPermission[];
-    epochFor?: (chatId: string) => number;
     linkTaskSession?(input: {
         chatId: string;
         taskId: string;
@@ -99,7 +98,6 @@ export declare class SessionManager {
         taskId?: string;
     }): Promise<string>;
     private probeSession;
-    private epochFor;
     private sessionKey;
     private permissionKey;
     private modelKey;

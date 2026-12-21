@@ -123,6 +123,7 @@ export declare class ProxyRuntime {
     private readonly jobsByGroup;
     private readonly blockedDirectAlerts;
     private readonly messageControllers;
+    private readonly recalledMessageIds;
     private readonly activeOwnerFlowCards;
     private readonly flowCardsBySession;
     private readonly flowCardsById;
@@ -165,6 +166,7 @@ export declare class ProxyRuntime {
     private updateAnalysisProgress;
     private clearExecutionProgressCard;
     private updateExecutionProgress;
+    private autoReplySourceSuperseded;
     private beginAutoReplyNotice;
     private enqueueAutoReplyNotice;
     private isAutoReplyNoticeCard;
@@ -336,6 +338,8 @@ export declare class ProxyRuntime {
     private buildDocWriteResultView;
     private buildDocWriteFailureView;
     private confirmOnlineDocWrite;
+    private prepareDocWritePreview;
+    private docWriteTargetChanged;
     private removeLastDocWriteRequest;
     private isDocWriteResendIntent;
     private handleDocWriteResend;

@@ -506,15 +506,24 @@ export class QuestionBridge {
             sessionId: state.sessionId,
             questions: questions.length,
         });
-        const sent = await this.options.send(this.buildView(state)).catch((error) => {
-            this.options.logger.warn("failed to send question card", {
-                requestId,
-                error: toErrorMessage(error),
+        await this.sendStateCard(state, this.buildView(state));
+    }
+    async sendStateCard(state, view) {
+        const promise = (async () => {
+            const sent = await this.options.send(view).catch((error) => {
+                this.options.logger.warn("failed to send question card", {
+                    requestId: state.requestId,
+                    error: toErrorMessage(error),
+                });
+                return { ok: false };
             });
-            return { ok: false };
-        });
-        if (sent.ok && sent.messageId)
-            state.messageId = sent.messageId;
+            if (sent.ok && sent.messageId)
+                state.messageId = sent.messageId;
+        })();
+        state.sendPromise = promise;
+        await promise;
+        if (state.sendPromise === promise)
+            state.sendPromise = undefined;
     }
     async handleReplied(requestId, rawAnswers) {
         const state = this.states.get(requestId);
@@ -539,6 +548,8 @@ export class QuestionBridge {
         await this.refresh(state);
     }
     async refresh(state) {
+        if (state.sendPromise)
+            await state.sendPromise;
         const view = this.buildView(state);
         if (state.messageId && this.options.updateCard) {
             try {
@@ -553,9 +564,7 @@ export class QuestionBridge {
                 });
             }
         }
-        const sent = await this.options.send(view).catch(() => ({ ok: false }));
-        if (sent.ok && sent.messageId)
-            state.messageId = sent.messageId;
+        await this.sendStateCard(state, view);
     }
     buildView(state) {
         const resolved = state.resolved;
