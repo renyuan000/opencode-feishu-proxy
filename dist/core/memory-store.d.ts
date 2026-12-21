@@ -65,6 +65,7 @@ export declare class MemoryStore {
     upsert(input: MemoryInput): MemoryRecord;
     get(id: string): MemoryRecord | undefined;
     delete(id: string): boolean;
+    setPinned(id: string, pinned: boolean): MemoryRecord | undefined;
     suspendTask(taskId: string, suspended: boolean): void;
     retireTask(taskId: string): void;
     invalidateSource(messageId: string): void;

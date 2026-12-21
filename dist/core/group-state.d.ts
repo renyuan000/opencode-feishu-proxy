@@ -87,6 +87,7 @@ export declare class ScopedMemory {
     reviewable(platform: string): MemoryRecord[];
     syncTask(chatId: string, taskId: string, task?: TaskRecord): Promise<void>;
     invalidateSource(chatId: string, messageId: string): Promise<void>;
+    setPinned(chatId: string | undefined, id: string, pinned: boolean): MemoryRecord | undefined;
     deleteByKey(platform: string, chatId: string | undefined, kind: MemoryKind, key: string): boolean;
     get(id: string): MemoryRecord | undefined;
     delete(id: string): boolean;

@@ -168,6 +168,32 @@ export class MemoryStore {
         }
         return removed;
     }
+    setPinned(id, pinned) {
+        const existing = this.entries.get(id);
+        if (!existing || existing.tags.includes("open_question"))
+            return undefined;
+        const now = this.now();
+        const needsConfirmation = existing.kind === "decision" || existing.kind === "deadline";
+        const record = {
+            ...existing,
+            pinned,
+            ...(pinned && needsConfirmation ? { pinConfirmed: true } : {}),
+            updatedAt: now,
+            ...(pinned ? { expiresAt: undefined } : { expiresAt: existing.expiresAt ?? now + this.options.ttlMs }),
+        };
+        if (record.expiresAt === undefined)
+            delete record.expiresAt;
+        if (!pinned)
+            delete record.pinConfirmed;
+        this.entries.set(id, record);
+        this.dirty = true;
+        const chatKey = record.chatId ?? "_global";
+        this.dirtyShards.add(chatKey);
+        const changes = this.history.get(chatKey) ?? [];
+        changes.push({ ts: now, action: "update", before: existing, after: record });
+        this.history.set(chatKey, changes);
+        return record;
+    }
     // This index is reconstructed from the authoritative task states on startup.
     suspendTask(taskId, suspended) {
         for (const key of [`task:${taskId}`, `task:${taskId}:open`]) {
