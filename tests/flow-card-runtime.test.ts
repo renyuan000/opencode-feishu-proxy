@@ -250,3 +250,32 @@ test("short owner DM replies release unsent flow card mappings", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("finished flow cards are bounded without evicting active requests", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "flow-bounded-"));
+  const runtime = new ProxyRuntime({ platform: new Adapter(), bridge: new Bridge(), loaded: config(dir) });
+  try {
+    await runtime.start();
+    const rt = runtime as any;
+    const makeCard = (messageId: string) => rt.createOwnerDmFlowCard({chat: {id: "p2p"}, text: "short", messageId});
+    const active = makeCard("active");
+    for (let i = 0; i < 310; i++) {
+      const card = makeCard(`m${i}`);
+      card.push("test");
+      await card.flushNow();
+      await card.finalize("done");
+      rt.forgetOwnerFlowCard(card, "p2p");
+    }
+    assert.ok(rt.flowCardsById.size <= 301);
+    assert.ok([...rt.flowCardsById.values()].includes(active));
+    active.push("last");
+    await active.flushNow();
+    await active.finalize("late result");
+    rt.forgetOwnerFlowCard(active, "p2p");
+    assert.equal(rt.flowCardsById.size, 300);
+    assert.ok([...rt.flowCardsById.values()].includes(active));
+  } finally {
+    await runtime.stop();
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});

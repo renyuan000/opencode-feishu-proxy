@@ -8171,6 +8171,22 @@ export class ProxyRuntime {
 
   private forgetOwnerFlowCard(card: FlowCard, chatId: string): void {
     this.removeOwnerFlowCardBindings(card, chatId);
+    // Keep recent completed cards expandable, never evict an in-flight request.
+    const maxCompleted = 300;
+    // Order by completion rather than creation: a long-running card may have
+    // been created before every other entry in the cache.
+    for (const [id, item] of this.flowCardsById) {
+      if (item !== card) continue;
+      this.flowCardsById.delete(id);
+      this.flowCardsById.set(id, item);
+      break;
+    }
+    if (this.flowCardsById.size <= maxCompleted) return;
+    const active = new Set([...this.activeOwnerFlowCards.values()].flatMap((items) => [...items]));
+    for (const [id, item] of this.flowCardsById) {
+      if (this.flowCardsById.size <= maxCompleted + active.size) break;
+      if (!active.has(item)) this.flowCardsById.delete(id);
+    }
   }
 
   private discardOwnerFlowCard(card: FlowCard, chatId: string): void {
