@@ -460,6 +460,7 @@ export class ProxyRuntime {
   private readonly jobsByGroup = new Map<string, JobStore>();
   private readonly blockedDirectAlerts = new Map<string, number>();
   private readonly messageControllers = new Map<string, AbortController>();
+  private readonly recalledMessageIds = new Set<string>();
   private readonly activeOwnerFlowCards = new Map<string, Set<FlowCard>>();
   private readonly flowCardsBySession = new Map<string, FlowCard>();
   private readonly flowCardsById = new Map<string, FlowCard>();
@@ -2311,6 +2312,26 @@ export class ProxyRuntime {
     }
   }
 
+  private autoReplySourceSuperseded(message: IncomingMessage): boolean {
+    const key = `${message.platform}:${message.messageId}`;
+    if (this.recalledMessageIds.has(key)) return true;
+    const archive = this.messageArchives.forChat(message.chat.id);
+    const source = archive.find(message.chat.id, [message.messageId])[0];
+    if (source?.recalledAt || source?.deletedAt) return true;
+    const ownerId = this.ownerOpenId();
+    if (!ownerId) return false;
+    return archive.recent(message.chat.id, 30).some(
+      (item) =>
+        item.direction === "inbound" &&
+        item.senderId === ownerId &&
+        item.messageId !== message.messageId &&
+        item.at > message.createdAt &&
+        !item.recalledAt &&
+        !item.deletedAt &&
+        item.text.trim().length > 0,
+    );
+  }
+
   private async beginAutoReplyNotice(input: {
     key: string;
     message: IncomingMessage;
@@ -2529,6 +2550,7 @@ export class ProxyRuntime {
     classification: Classification,
     parentSignal?: AbortSignal,
   ): Promise<boolean> {
+    if (parentSignal?.aborted || this.autoReplySourceSuperseded(message)) return false;
     const check = isGroupQuestionAutoReplyEligible({
       message,
       classification,
@@ -2576,6 +2598,13 @@ export class ProxyRuntime {
         false,
         { shallow: true },
       );
+      if (controller.signal.aborted) {
+        this.autoReplyNotifier.cancel(noticeKey, "已取消");
+        this.logger.info("group auto reply skipped after cancellation", {
+          messageId: message.messageId,
+        });
+        return false;
+      }
       const reply = this.sanitize(raw);
       if (!reply || isUncertainAutoReply(reply)) {
         this.autoReplyNotifier.cancel(noticeKey, "无可发送内容");
@@ -2591,15 +2620,31 @@ export class ProxyRuntime {
         });
         return false;
       }
+      if (this.autoReplySourceSuperseded(message)) {
+        this.autoReplyNotifier.cancel(noticeKey, "原消息已撤回或已由本人回复");
+        this.logger.info("group auto reply skipped: source recalled or owner replied", {
+          messageId: message.messageId,
+        });
+        return false;
+      }
       const body = formatAutoReplyBody({
         text: reply,
         kind: "auto",
         confidence: classification.confidence,
         showConfidence: autoReplyNotifyPolicy(this.config).showConfidence,
       });
-      const sent = await this.safeReplyResult(message, body);
+      const sent = await this.safeReplyResult(
+        message,
+        body,
+        undefined,
+        undefined,
+        controller.signal,
+      );
       if (!sent.ok) {
-        this.autoReplyNotifier.cancel(noticeKey, "发送失败");
+        this.autoReplyNotifier.cancel(
+          noticeKey,
+          controller.signal.aborted ? "已取消" : "发送失败",
+        );
         return false;
       }
       this.autoReplyCooldown.set(cooldownKey, Date.now());
@@ -2949,6 +2994,11 @@ export class ProxyRuntime {
     }
     await this.archiveTaskForDeletedCard(event.messageId);
     const key = `${event.platform}:${event.messageId}`;
+    this.recalledMessageIds.add(key);
+    if (this.recalledMessageIds.size > 2000) {
+      const oldest = this.recalledMessageIds.values().next().value;
+      if (oldest) this.recalledMessageIds.delete(oldest);
+    }
     const controller = this.messageControllers.get(key);
     if (controller) {
       controller.abort(new Error("message recalled"));
@@ -9158,8 +9208,9 @@ export class ProxyRuntime {
     text: string,
     mentions?: Array<{ id: string; name?: string }>,
     replyToMessageId?: string,
+    signal?: AbortSignal,
   ): Promise<boolean> {
-    return this.notificationService.safeReply(message, text, mentions, replyToMessageId);
+    return this.notificationService.safeReply(message, text, mentions, replyToMessageId, signal);
   }
 
   private safeReplyResult(
@@ -9167,8 +9218,15 @@ export class ProxyRuntime {
     text: string,
     mentions?: Array<{ id: string; name?: string }>,
     replyToMessageId?: string,
+    signal?: AbortSignal,
   ): ReturnType<NotificationService["safeReplyResult"]> {
-    return this.notificationService.safeReplyResult(message, text, mentions, replyToMessageId);
+    return this.notificationService.safeReplyResult(
+      message,
+      text,
+      mentions,
+      replyToMessageId,
+      signal,
+    );
   }
 
   private sendToApprover(text: string): Promise<boolean> {

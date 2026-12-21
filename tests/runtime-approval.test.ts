@@ -983,3 +983,50 @@ test("unauthorized actor cannot close a stale approval card", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("cancelled group auto reply does not send after the draft returns", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-auto-cancel-"));
+  try {
+    const adapter = new Fake();
+    const runtime = new ProxyRuntime({ platform: adapter, bridge: new Bridge(), loaded: cfg(dir) });
+    await runtime.start();
+    const anyRuntime = runtime as any;
+    const controller = new AbortController();
+    let draftCalls = 0;
+    anyRuntime.replyService.draft = async () => {
+      draftCalls += 1;
+      controller.abort();
+      return "这是字段说明。";
+    };
+    const message: IncomingMessage = {
+      platform: "feishu",
+      messageId: "auto_cancel",
+      chat: { id: "chat", kind: "group", name: "产品群" },
+      sender: { platform: "feishu", id: "u1", displayName: "李四" },
+      senderType: "user",
+      text: "这个字段是什么意思？",
+      mentions: [],
+      createdAt: Date.now(),
+      rawType: "text",
+    };
+    const sent = await anyRuntime.autoReplyToGroupQuestion(
+      message,
+      {
+        messageId: "auto_cancel",
+        relevant: true,
+        actionability: "question",
+        reason: "simple question",
+        confidence: 0.95,
+        keywordHit: true,
+        ownership: "ours",
+      },
+      controller.signal,
+    );
+    assert.equal(sent, false);
+    assert.equal(draftCalls, 1);
+    assert.equal(adapter.replies.length, 0);
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
