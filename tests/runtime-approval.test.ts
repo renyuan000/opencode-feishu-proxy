@@ -532,7 +532,7 @@ test("owner dm injects durable context and reuses conversation-bound worker", as
     const sessions = JSON.parse(await readFile(join(groupDir, "sessions.json"), "utf8"));
     assert.ok(
       Object.keys(sessions.sessions).some((key) =>
-        key.startsWith("worker:reply:feishu:cli:dm:dm:e2"),
+        key.startsWith("worker:reply:feishu:cli:dm:dm"),
       ),
     );
     await runtime.stop();

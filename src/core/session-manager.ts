@@ -59,7 +59,6 @@ export interface SessionManagerOptions {
   config: AppConfig;
   logger: Logger;
   readOnlyPermission: SessionPermission[];
-  epochFor?: (chatId: string) => number;
   linkTaskSession?(input: {
     chatId: string;
     taskId: string;
@@ -139,11 +138,6 @@ export class SessionManager {
     }
   }
 
-  private epochFor(chatId: string): number {
-    const value = this.options.epochFor?.(chatId) ?? 1;
-    return Number.isFinite(value) ? Math.max(1, Math.floor(value)) : 1;
-  }
-
   private sessionKey(
     prefix: string,
     platform: string,
@@ -151,7 +145,7 @@ export class SessionManager {
     conversationId?: string,
   ): string {
     const conversation = conversationId ?? `${platform}:${chatId}`;
-    return `${prefix}:${conversation}:e${this.epochFor(chatId)}`;
+    return `${prefix}:${conversation}`;
   }
 
   private permissionKey(permission: SessionPermission[]): string {

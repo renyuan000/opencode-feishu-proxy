@@ -58,7 +58,6 @@ export class OwnerGroupAdminService {
           `术语：${Object.entries(profile.terms)
             .map(([term, meaning]) => `${term}=${meaning}`)
             .join("；") || "待补充"}`,
-          `会话代际：e${profile.sessionEpoch}`,
           `来源：${profile.source}｜置信度：${profile.confidence}｜更新：${new Date(profile.updatedAt).toLocaleString()}`,
         ].join("\n"),
       )
@@ -123,8 +122,7 @@ export class OwnerGroupAdminService {
     }
     await this.options.ensureWorkspace(group.chatId, group.name, group.project, group.workspace);
     await this.options.groupKnowledgeService.refreshAll();
-    await this.options.groupKnowledge.bumpSessionEpoch(group.chatId);
-    return `已设置「${group.name ?? group.chatId}」职责：${description}`;
+    return `已设置「${group.name ?? group.chatId}」职责：${description}\n下次回复会自动刷新会话上下文。`;
   }
 
   async queryGroupMessages(arg: string): Promise<string> {
@@ -162,11 +160,9 @@ export class OwnerGroupAdminService {
           };
     await this.persistGroupOwnerFocus(group);
     await this.options.groupKnowledgeService.refreshAll();
-    const epoch = await this.options.groupKnowledge.bumpSessionEpoch(group.chatId);
-    const profile = this.options.groupKnowledge.get(group.chatId);
     return `已设置「${group.name ?? group.chatId}」${kind === "direction" ? "研发方向" : "研发关键词"}：${
       kind === "direction" ? group.ownerFocus.summary : group.ownerFocus.keywords.join("、")
-    }\n会话代际：e${epoch}`;
+    }\n下次回复会自动刷新会话上下文。`;
   }
 
   private async persistGroupOwnerFocus(

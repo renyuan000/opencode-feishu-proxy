@@ -28,11 +28,11 @@ test("worker permission sync failure recreates the session", async () => {
   try {
     const sessions = new SessionStore(join(dir, "sessions.json"));
     await sessions.load();
-    sessions.set("coordinator:feishu:chat:e1", "coordinator", "/repo", {
+    sessions.set("coordinator:feishu:chat", "coordinator", "/repo", {
       kind: "coordinator",
       chatId: "chat",
     });
-    sessions.set("worker:reply:feishu:chat:e1", "existing-worker", "/repo", {
+    sessions.set("worker:reply:feishu:chat", "existing-worker", "/repo", {
       kind: "worker",
       chatId: "chat",
     });
@@ -75,7 +75,7 @@ test("worker permission sync failure recreates the session", async () => {
     assert.deepEqual(created[0]?.permission, [
       { permission: "edit", pattern: "*", action: "allow" },
     ]);
-    assert.equal(sessions.get("worker:reply:feishu:chat:e1")?.sessionId, "new-worker");
+    assert.equal(sessions.get("worker:reply:feishu:chat")?.sessionId, "new-worker");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -86,11 +86,11 @@ test("worker model switch failure reuses the existing session", async () => {
   try {
     const sessions = new SessionStore(join(dir, "sessions.json"));
     await sessions.load();
-    sessions.set("coordinator:feishu:chat:e1", "coordinator", "/repo", {
+    sessions.set("coordinator:feishu:chat", "coordinator", "/repo", {
       kind: "coordinator",
       chatId: "chat",
     });
-    sessions.set("worker:reply:feishu:chat:e1", "existing-worker", "/repo", {
+    sessions.set("worker:reply:feishu:chat", "existing-worker", "/repo", {
       kind: "worker",
       chatId: "chat",
     });
@@ -130,7 +130,7 @@ test("worker model switch failure reuses the existing session", async () => {
 
     assert.equal(sessionId, "existing-worker");
     assert.equal(created, 0);
-    assert.equal(sessions.get("worker:reply:feishu:chat:e1")?.sessionId, "existing-worker");
+    assert.equal(sessions.get("worker:reply:feishu:chat")?.sessionId, "existing-worker");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -141,11 +141,11 @@ test("worker agent switch failure recreates the session", async () => {
   try {
     const sessions = new SessionStore(join(dir, "sessions.json"));
     await sessions.load();
-    sessions.set("coordinator:feishu:chat:e1", "coordinator", "/repo", {
+    sessions.set("coordinator:feishu:chat", "coordinator", "/repo", {
       kind: "coordinator",
       chatId: "chat",
     });
-    sessions.set("worker:analysis:feishu:chat:e1", "existing-worker", "/repo", {
+    sessions.set("worker:analysis:feishu:chat", "existing-worker", "/repo", {
       kind: "worker",
       chatId: "chat",
     });
@@ -185,7 +185,7 @@ test("worker agent switch failure recreates the session", async () => {
 
     assert.equal(sessionId, "new-worker");
     assert.equal(created, 1);
-    assert.equal(sessions.get("worker:analysis:feishu:chat:e1")?.sessionId, "new-worker");
+    assert.equal(sessions.get("worker:analysis:feishu:chat")?.sessionId, "new-worker");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -196,7 +196,7 @@ test("group permission sync failure recreates the session", async () => {
   try {
     const sessions = new SessionStore(join(dir, "sessions.json"));
     await sessions.load();
-    sessions.set("group:feishu:chat:e1", "existing-group", "/repo", {
+    sessions.set("group:feishu:chat", "existing-group", "/repo", {
       kind: "group",
       chatId: "chat",
     });
@@ -234,7 +234,7 @@ test("group permission sync failure recreates the session", async () => {
     assert.equal(sessionId, "new-group");
     assert.equal(created, 1);
     assert.equal(archived, 0);
-    assert.equal(sessions.get("group:feishu:chat:e1")?.sessionId, "new-group");
+    assert.equal(sessions.get("group:feishu:chat")?.sessionId, "new-group");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -245,7 +245,7 @@ test("coordinator permission sync failure recreates the session", async () => {
   try {
     const sessions = new SessionStore(join(dir, "sessions.json"));
     await sessions.load();
-    sessions.set("coordinator:feishu:chat:e1", "existing-coordinator", "/repo", {
+    sessions.set("coordinator:feishu:chat", "existing-coordinator", "/repo", {
       kind: "coordinator",
       chatId: "chat",
     });
@@ -278,7 +278,7 @@ test("coordinator permission sync failure recreates the session", async () => {
 
     assert.equal(sessionId, "new-coordinator");
     assert.equal(created, 1);
-    assert.equal(sessions.get("coordinator:feishu:chat:e1")?.sessionId, "new-coordinator");
+    assert.equal(sessions.get("coordinator:feishu:chat")?.sessionId, "new-coordinator");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -290,12 +290,12 @@ test("matching permission keys skip repeated sync", async () => {
     const sessions = new SessionStore(join(dir, "sessions.json"));
     await sessions.load();
     const permission = [{ permission: "edit", pattern: "*", action: "allow" as const }];
-    sessions.set("coordinator:feishu:chat:e1", "coordinator", "/repo", {
+    sessions.set("coordinator:feishu:chat", "coordinator", "/repo", {
       kind: "coordinator",
       chatId: "chat",
       permissionKey: JSON.stringify([]),
     });
-    sessions.set("worker:reply:feishu:chat:e1", "existing-worker", "/repo", {
+    sessions.set("worker:reply:feishu:chat", "existing-worker", "/repo", {
       kind: "worker",
       chatId: "chat",
       permissionKey: JSON.stringify(permission),
@@ -348,11 +348,11 @@ test("failed replacement keeps the previous mapping", async () => {
   try {
     const sessions = new SessionStore(join(dir, "sessions.json"));
     await sessions.load();
-    sessions.set("coordinator:feishu:chat:e1", "coordinator", "/repo", {
+    sessions.set("coordinator:feishu:chat", "coordinator", "/repo", {
       kind: "coordinator",
       chatId: "chat",
     });
-    sessions.set("worker:reply:feishu:chat:e1", "existing-worker", "/repo", {
+    sessions.set("worker:reply:feishu:chat", "existing-worker", "/repo", {
       kind: "worker",
       chatId: "chat",
     });
@@ -390,7 +390,7 @@ test("failed replacement keeps the previous mapping", async () => {
       }),
       /create failed/,
     );
-    assert.equal(sessions.get("worker:reply:feishu:chat:e1")?.sessionId, "existing-worker");
+    assert.equal(sessions.get("worker:reply:feishu:chat")?.sessionId, "existing-worker");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -440,11 +440,11 @@ test("replaced worker moves task links to the new session", async () => {
   try {
     const sessions = new SessionStore(join(dir, "sessions.json"));
     await sessions.load();
-    sessions.set("coordinator:feishu:chat:e1", "coordinator", "/repo", {
+    sessions.set("coordinator:feishu:chat", "coordinator", "/repo", {
       kind: "coordinator",
       chatId: "chat",
     });
-    sessions.set("worker:reply:feishu:chat:e1", "existing-worker", "/repo", {
+    sessions.set("worker:reply:feishu:chat", "existing-worker", "/repo", {
       kind: "worker",
       chatId: "chat",
       taskId: "task_1",
@@ -496,7 +496,7 @@ test("new session id does not inherit old sync metadata", async () => {
   try {
     const sessions = new SessionStore(join(dir, "sessions.json"));
     await sessions.load();
-    sessions.set("worker:reply:feishu:chat:e1", "old", "/repo", {
+    sessions.set("worker:reply:feishu:chat", "old", "/repo", {
       kind: "worker",
       chatId: "chat",
       permissionKey: "old-permission",
@@ -504,12 +504,12 @@ test("new session id does not inherit old sync metadata", async () => {
       modelKey: "old-model",
       contextKey: "old-context",
     });
-    sessions.set("worker:reply:feishu:chat:e1", "new", "/repo", {
+    sessions.set("worker:reply:feishu:chat", "new", "/repo", {
       kind: "worker",
       chatId: "chat",
     });
 
-    const record = sessions.get("worker:reply:feishu:chat:e1");
+    const record = sessions.get("worker:reply:feishu:chat");
     assert.equal(record?.sessionId, "new");
     assert.equal(record?.permissionKey, undefined);
     assert.equal(record?.agentKey, undefined);

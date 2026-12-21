@@ -6,12 +6,11 @@ import test from "node:test";
 import { SessionManager } from "../src/core/session-manager.js";
 import { SessionStore } from "../src/core/session-store.js";
 
-test("session keys move to a new epoch without reusing old workers", async () => {
+test("session keys stay fixed and reuse workers instead of creating new epochs", async () => {
   const dir = await mkdtemp(join(tmpdir(), "atme-epoch-"));
   try {
     const sessions = new SessionStore(join(dir, "sessions.json"));
     await sessions.load();
-    let epoch = 1;
     const created: Array<{ id: string; title: string; parentID?: string }> = [];
     const logger = {
       info() {},
@@ -38,24 +37,23 @@ test("session keys move to a new epoch without reusing old workers", async () =>
       } as never,
       logger: logger as never,
       readOnlyPermission: [],
-      epochFor: () => epoch,
     });
 
-    await manager.createWorkerSession({
+    const first = await manager.createWorkerSession({
       platform: "feishu",
       chatId: "chat",
       directory: "/repo",
       title: "worker",
       role: "reply",
     });
-    epoch = 2;
-    await manager.createWorkerSession({
+    const second = await manager.createWorkerSession({
       platform: "feishu",
       chatId: "chat",
       directory: "/repo",
       title: "worker",
       role: "reply",
     });
+    assert.equal(second, first);
 
     await manager.createWorkerSession({
       platform: "feishu",
@@ -66,14 +64,12 @@ test("session keys move to a new epoch without reusing old workers", async () =>
       conversationId: "feishu:cli_a:group:chat",
     });
 
-    assert.equal(created.length, 6);
-    assert.ok(sessions.list().some(([key]) => key.startsWith("coordinator:feishu:chat:e1")));
-    assert.ok(sessions.list().some(([key]) => key.startsWith("coordinator:feishu:chat:e2")));
-    assert.ok(sessions.list().some(([key]) => key.startsWith("worker:reply:feishu:chat:e1")));
-    assert.ok(sessions.list().some(([key]) => key.startsWith("worker:reply:feishu:chat:e2")));
+    assert.equal(created.length, 4);
+    assert.ok(sessions.list().some(([key]) => key === "coordinator:feishu:chat"));
+    assert.ok(sessions.list().some(([key]) => key === "worker:reply:feishu:chat"));
     const conversationWorker = sessions
       .list()
-      .find(([key]) => key.startsWith("worker:reply:feishu:cli_a:group:chat:e2"));
+      .find(([key]) => key === "worker:reply:feishu:cli_a:group:chat");
     assert.ok(conversationWorker);
     assert.equal(conversationWorker[1].conversationId, "feishu:cli_a:group:chat");
   } finally {
@@ -99,12 +95,55 @@ test("session store migrates permission-fingerprinted keys", async () => {
     }));
     const store = new SessionStore(file);
     await store.load();
-    assert.equal(store.get("group:feishu:chat:e2")?.sessionId, "old-group");
-    assert.equal(store.get("group:feishu:chat:e2:web")?.sessionId, undefined);
+    assert.equal(store.get("group:feishu:chat")?.sessionId, "old-group");
+    assert.equal(store.get("group:feishu:chat:web")?.sessionId, undefined);
     await store.flush();
     const reloaded = new SessionStore(file);
     await reloaded.load();
-    assert.equal(reloaded.get("group:feishu:chat:e2")?.sessionId, "old-group");
+    assert.equal(reloaded.get("group:feishu:chat")?.sessionId, "old-group");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("session store keeps the newest record when migrating multiple epochs", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-session-epoch-migrate-"));
+  try {
+    const file = join(dir, "sessions.json");
+    await writeFile(file, JSON.stringify({
+      version: 1,
+      sessions: {
+        "worker:reply:feishu:chat:e1": {
+          sessionId: "old-worker",
+          directory: "/repo",
+          updatedAt: 10,
+          createdAt: 10,
+          kind: "worker",
+          chatId: "chat",
+        },
+        "worker:reply:feishu:chat:e2": {
+          sessionId: "new-worker",
+          directory: "/repo",
+          updatedAt: 20,
+          createdAt: 20,
+          kind: "worker",
+          chatId: "chat",
+        },
+        "worker:reply:feishu:chat:e2:web": {
+          sessionId: "web-worker",
+          directory: "/repo",
+          updatedAt: 30,
+          createdAt: 30,
+          kind: "worker",
+          chatId: "chat",
+        },
+      },
+    }));
+    const store = new SessionStore(file);
+    await store.load();
+    assert.equal(store.get("worker:reply:feishu:chat")?.sessionId, "new-worker");
+    assert.equal(store.get("worker:reply:feishu:chat:web")?.sessionId, "web-worker");
+    assert.equal(store.list().length, 2);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -196,7 +235,7 @@ test("transient session probe failure keeps the existing worker session", async 
   try {
     const sessions = new SessionStore(join(dir, "sessions.json"));
     await sessions.load();
-    sessions.set("worker:reply:feishu:chat:e1", "existing-worker", "/repo", {
+    sessions.set("worker:reply:feishu:chat", "existing-worker", "/repo", {
       kind: "worker",
       chatId: "chat",
     });
@@ -241,7 +280,7 @@ test("transient session probe failure keeps the existing worker session", async 
 
     assert.equal(sessionId, "existing-worker");
     assert.equal(created, 0);
-    assert.equal(sessions.get("worker:reply:feishu:chat:e1")?.sessionId, "existing-worker");
+    assert.equal(sessions.get("worker:reply:feishu:chat")?.sessionId, "existing-worker");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -252,7 +291,7 @@ test("not-found probe result keeps the existing worker mapping", async () => {
   try {
     const sessions = new SessionStore(join(dir, "sessions.json"));
     await sessions.load();
-    sessions.set("worker:reply:feishu:chat:e1", "existing-worker", "/repo", {
+    sessions.set("worker:reply:feishu:chat", "existing-worker", "/repo", {
       kind: "worker",
       chatId: "chat",
     });
@@ -295,7 +334,7 @@ test("not-found probe result keeps the existing worker mapping", async () => {
 
     assert.equal(sessionId, "existing-worker");
     assert.equal(created, 0);
-    assert.equal(sessions.get("worker:reply:feishu:chat:e1")?.sessionId, "existing-worker");
+    assert.equal(sessions.get("worker:reply:feishu:chat")?.sessionId, "existing-worker");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -106,7 +106,7 @@ test("runtime wires question events to owner card and submits selected answer", 
       }),
     } as unknown as OpenCodeBridge;
     const runtime = new ProxyRuntime({ platform: adapter, bridge, loaded });
-    (runtime as any).sessions.set("worker:reply:feishu:dm:e1", "ses_1", "/repo/demo", {
+    (runtime as any).sessions.set("worker:reply:feishu:dm", "ses_1", "/repo/demo", {
       kind: "worker",
       chatId: "chat",
     });

@@ -136,7 +136,7 @@ test("worker prompt timeout aborts but keeps the persistent session mapping", as
   try {
     const store = new SessionStore(join(dir, "sessions.json"), logger);
     await store.load();
-    const key = "worker:reply:feishu:chat:e1";
+    const key = "worker:reply:feishu:chat";
     store.set(key, "ses_stuck", "/repo", { kind: "worker", chatId: "chat" });
     await store.flush();
     const calls: string[] = [];

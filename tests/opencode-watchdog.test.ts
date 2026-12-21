@@ -111,11 +111,11 @@ test("watchdog notifies on OpenCode health failure/recovery and auto-recovers or
     assert.ok(sent.some((view) => view.title === "OpenCode 服务已恢复"));
 
     // orphaned busy persistent session is aborted and reset
-    anyRuntime.sessions.set("worker:reply:feishu:dm:e1", "ses_stuck", "/repo", {
+    anyRuntime.sessions.set("worker:reply:feishu:dm", "ses_stuck", "/repo", {
       kind: "worker",
       chatId: "chat",
     });
-    anyRuntime.sessions.set("worker:reply:feishu:dm:e1:active", "ses_active", "/repo", {
+    anyRuntime.sessions.set("worker:reply:feishu:dm:active", "ses_active", "/repo", {
       kind: "worker",
       chatId: "chat",
     });

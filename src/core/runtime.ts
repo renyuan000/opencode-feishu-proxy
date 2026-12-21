@@ -618,10 +618,6 @@ export class ProxyRuntime {
         this.taskLinks.replaceSession(chatId, oldSessionId, newSessionId),
       unlinkTaskSession: ({ chatId, sessionId }) =>
         this.taskLinks.unlinkSession(chatId, sessionId),
-      epochFor: (chatId) =>
-        this.dmContext.get(chatId)?.sessionEpoch ??
-        this.groupKnowledge.get(chatId)?.sessionEpoch ??
-        1,
       beforeCompact: async () => {
         await Promise.all([
           this.chatContext.flush(),

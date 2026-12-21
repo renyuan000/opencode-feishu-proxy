@@ -142,8 +142,7 @@ export class WorkspaceAdminService {
       delete group.workspace;
       await this.persistGroupWorkspace(group);
       await this.options.ensureWorkspace(group.chatId, group.name, group.project);
-      const epoch = await this.options.groupKnowledge.bumpSessionEpoch(group.chatId);
-      return `已清空「${group.name ?? group.chatId}」工作空间配置。${epoch ? `当前会话代际 e${epoch}。` : ""}`;
+      return `已清空「${group.name ?? group.chatId}」工作空间配置。下次回复会自动刷新会话上下文。`;
     }
 
     const existing: GroupWorkspaceLayout = group.workspace ?? { projects: [], docs: [] };
@@ -210,8 +209,7 @@ export class WorkspaceAdminService {
     group.workspace = workspace;
     await this.persistGroupWorkspace(group);
     await this.options.ensureWorkspace(group.chatId, group.name, group.project, group.workspace);
-    const epoch = await this.options.groupKnowledge.bumpSessionEpoch(group.chatId);
-    return `${this.describeWorkspace(group)}${epoch ? `\n会话代际：e${epoch}` : ""}`;
+    return `${this.describeWorkspace(group)}\n下次回复会自动刷新会话上下文。`;
   }
 
   private describeWorkspace(group: AppConfig["platforms"]["feishu"]["groups"][number]): string {

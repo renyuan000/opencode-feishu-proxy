@@ -31,7 +31,9 @@ interface SessionFile {
 }
 
 function normalizeSessionKey(key: string): string {
-  return key.replace(/:p[0-9a-f]+(?=(?::|$))/gi, "");
+  return key
+    .replace(/:p[0-9a-f]+(?=(?::|$))/gi, "")
+    .replace(/:e\d+(?=(?::web(?::fetch)?|:active)?$)/gi, "");
 }
 
 export class SessionStore {
