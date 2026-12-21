@@ -108,15 +108,74 @@ const SENSITIVE_BASH_PATTERNS = [
   "*/root/.local/state/opencode-atme-proxy*",
 ];
 
+export function sensitiveFileRules(action: "ask" | "deny"): PermissionRule[] {
+  return SENSITIVE_PATH_GLOBS.flatMap((pattern) => [
+    { permission: "read", pattern, action },
+    { permission: "edit", pattern, action },
+    { permission: "glob", pattern, action },
+    { permission: "grep", pattern, action },
+    { permission: "list", pattern, action },
+  ]);
+}
+
+const SENSITIVE_BASH_READ_COMMANDS = [
+  "cat",
+  "head",
+  "tail",
+  "less",
+  "more",
+  "grep",
+  "rg",
+  "sed",
+  "awk",
+  "base64",
+  "xxd",
+  "strings",
+  "openssl",
+  "cp",
+  "mv",
+  "tee",
+  "tar",
+  "python",
+  "python3",
+  "node",
+];
+
+const SENSITIVE_BASH_READ_TARGETS = [
+  ".ssh",
+  ".aws",
+  ".kube",
+  ".config/opencode",
+  ".config/gh",
+  ".config/gcloud",
+  ".local/share/opencode",
+  ".local/state/opencode-atme-proxy",
+  "auth.json",
+  ".env",
+  ".credentials",
+  ".netrc",
+  ".git-credentials",
+  ".npmrc",
+  ".pypirc",
+  ".docker/config.json",
+  "id_rsa",
+  "id_ed25519",
+  ".pem",
+];
+
+export function sensitiveBashReadRules(action: "ask" | "deny"): PermissionRule[] {
+  return SENSITIVE_BASH_READ_COMMANDS.flatMap((command) =>
+    SENSITIVE_BASH_READ_TARGETS.map((target) => ({
+      permission: "bash",
+      pattern: `*${command}*${target}*`,
+      action,
+    })),
+  );
+}
+
 export function sensitivePathRules(action: "ask" | "deny"): PermissionRule[] {
   return [
-    ...SENSITIVE_PATH_GLOBS.flatMap((pattern) => [
-      { permission: "read", pattern, action },
-      { permission: "edit", pattern, action },
-      { permission: "glob", pattern, action },
-      { permission: "grep", pattern, action },
-      { permission: "list", pattern, action },
-    ]),
+    ...sensitiveFileRules(action),
     ...SENSITIVE_BASH_PATTERNS.map((pattern) => ({
       permission: "bash",
       pattern,

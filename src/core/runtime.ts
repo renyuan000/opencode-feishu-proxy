@@ -44,7 +44,7 @@ import { TokenBucket } from "./rate-limit.js";
 import { GitExecutor } from "./executor.js";
 import { ProjectResolver, candidateLogFields, isActiveProject } from "./project-resolver.js";
 import { prefilterMessage } from "./prefilter.js";
-import { dangerousBashRules, protectedProjectRules, sensitivePathRules } from "./safety.js";
+import { dangerousBashRules, protectedProjectRules, sensitiveBashReadRules, sensitiveFileRules, sensitivePathRules } from "./safety.js";
 import {
   resolveWorkspaceRoot,
   type WorkspaceRootResolution,
@@ -539,6 +539,8 @@ export class ProxyRuntime {
     this.ownerDmPermission = [
       ...withProjectReadPaths(OWNER_DM_PERMISSION, projectPaths),
       ...protectedProjectRules(projectPaths),
+      ...sensitiveFileRules("ask"),
+      ...sensitiveBashReadRules("ask"),
     ];
     this.webSearchPermission = withProjectReadPaths(WEB_SEARCH_PERMISSION, projectPaths);
     this.webFetchPermission = withProjectReadPaths(WEB_FETCH_PERMISSION, projectPaths);
