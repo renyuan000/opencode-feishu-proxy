@@ -423,6 +423,10 @@ export class ScopedMemory {
     await store.flush();
   }
 
+  setPinned(chatId: string | undefined, id: string, pinned: boolean): MemoryRecord | undefined {
+    return this.store(chatId).setPinned(id, pinned);
+  }
+
   deleteByKey(
     platform: string,
     chatId: string | undefined,
@@ -532,7 +536,7 @@ export class ScopedTasks {
       if (this.syncMemory) {
         for (const task of await store.list()) await this.syncMemory(task.chatId, task.id, task);
         // The DB purge can commit before the per-chat memory snapshot is saved.
-        for (const id of this.dbFor?.(info.chatId).purgedTaskIds() ?? []) {
+        for (const id of this.dbFor?.(info.chatId)?.purgedTaskIds() ?? []) {
           await this.syncMemory(info.chatId, id);
         }
       }

@@ -293,6 +293,50 @@ test("explicitly confirmed decisions survive reload, but changed conclusions nee
   }
 });
 
+test("setPinned updates source-less legacy records without requiring source ids", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-pin-legacy-"));
+  try {
+    await writeFile(
+      join(dir, "memory.json"),
+      JSON.stringify({
+        version: 1,
+        entries: {
+          legacy: {
+            id: "legacy",
+            platform: "feishu",
+            chatId: "chat",
+            kind: "decision",
+            key: "mention:legacy",
+            value: "旧决策",
+            sourceMessageIds: [],
+            tags: [],
+            confidence: 0.8,
+            pinned: false,
+            createdAt: 1,
+            updatedAt: 1,
+            expiresAt: Date.now() + 60_000,
+          },
+        },
+      }),
+    );
+    const store = new MemoryStore({
+      file: join(dir, "memory.json"),
+      maxEntries: 100,
+      ttlMs: 86_400_000,
+      pinnedKinds: [],
+    });
+    await store.load();
+    const pinned = store.setPinned("legacy", true);
+    assert.equal(pinned?.pinned, true);
+    assert.equal(pinned?.expiresAt, undefined);
+    const unpinned = store.setPinned("legacy", false);
+    assert.equal(unpinned?.pinned, false);
+    assert.ok((unpinned?.expiresAt ?? 0) > Date.now());
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("memory invalidation during a flush survives reload from the main file and shards", async () => {
   const dir = await mkdtemp(join(tmpdir(), "memory-flush-"));
   try {

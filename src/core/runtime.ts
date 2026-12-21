@@ -4628,8 +4628,9 @@ export class ProxyRuntime {
       const names = new Map(this.groupState.all().map((group) => [group.chatId, group.name]));
       const match = arg.match(/^第([1-9]\d*)页(?:\s+|$)/);
       const page = Number(match?.[1] ?? 1);
-      const term = arg.slice(match?.[0].length ?? 0);
-      const filtered = records.filter((record) => record.value.includes(term));
+      const term = arg.slice(match?.[0].length ?? 0).trim();
+      const needle = term.toLowerCase();
+      const filtered = records.filter((record) => record.value.toLowerCase().includes(needle));
       const items = filtered.slice((page - 1) * 10, page * 10);
       if (!items.length) return `没有匹配的决策或截止日期。\n${usage}`;
       return [usage, `第${page}页，共${Math.ceil(filtered.length / 10)}页`, ...items.map((record) => {
@@ -4642,7 +4643,8 @@ export class ProxyRuntime {
     const record = records.find((item) => reference(item) === action[2]);
     if (!record) return "记忆已变化或编号已失效，请重新发送 /记忆 查看。";
     const pinned = action[1] === "置顶";
-    this.memory.upsert({ ...record, pinned });
+    const updated = this.memory.setPinned(record.chatId, record.id, pinned);
+    if (!updated) return "该记忆无法置顶或已变化，请重新发送 /记忆 查看。";
     await this.memory.flush();
     await this.audit.append({
       actor: message.sender,

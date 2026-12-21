@@ -319,6 +319,9 @@ test("owner can list, pin and unpin current decisions in DM only", async () => {
     for (let i = 0; i < 11; i++) rt.memory.upsert({...entry, key:`mention:m${i}`});
     await send("/记忆 第2页 灰度方案");
     assert.match(JSON.stringify(adapter.replies.at(-1)), /第2页.*灰度方案/);
+    rt.memory.upsert({...entry, key:"mention:en", value:"Gray Release"});
+    await send("/记忆 gray");
+    assert.match(JSON.stringify(adapter.replies.at(-1)), /Gray Release/);
     const command = { command: "memory", arg: "" };
     assert.match(await rt.handleOwnerCommand({chat:{kind:"group"},sender:{id:"owner"}},command), /私聊/);
     assert.match(await rt.handleOwnerCommand({chat:{kind:"direct"},sender:{id:"other"}},command), /无权/);
