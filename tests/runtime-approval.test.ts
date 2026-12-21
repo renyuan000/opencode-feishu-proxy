@@ -1030,3 +1030,31 @@ test("cancelled group auto reply does not send after the draft returns", async (
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+for (const scenario of ["unrelated", "owner-response", "recall"] as const) {
+  test(`group auto reply checks the actual source after throttling: ${scenario}`, async () => {
+    const dir = await mkdtemp(join(tmpdir(), "atme-auto-final-"));
+    const adapter = new Fake();
+    const runtime = new ProxyRuntime({ platform: adapter, bridge: new Bridge(), loaded: cfg(dir) });
+    try {
+      await runtime.start();
+      const rt = runtime as any;
+      const source = { ...mention("q", "这个字段是什么意思？"), mentions: [] };
+      const archive = rt.messageArchives.forChat("chat");
+      archive.append(source);
+      const ownerReply = { ...source, messageId: "owner-answer", sender: { platform: "feishu", id: "me" },
+        createdAt: source.createdAt + 1, text: "已回复", replyToMessageId: scenario === "unrelated" ? "other" : "q" };
+      if (scenario === "unrelated") archive.append(ownerReply);
+      rt.replyService.draft = async () => "字段名为 status。";
+      rt.sendLimiter.take = async () => {
+        if (scenario === "owner-response") archive.append(ownerReply);
+        if (scenario === "recall") archive.markRecalled("chat", "q");
+      };
+      await rt.autoReplyToGroupQuestion(source, { relevant: true, actionability: "question", confidence: 0.95 });
+      assert.equal(adapter.replies.length, scenario === "unrelated" ? 1 : 0);
+    } finally {
+      await runtime.stop();
+      await rm(dir, {recursive: true, force: true, maxRetries: 3});
+    }
+  });
+}

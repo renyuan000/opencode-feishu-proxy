@@ -342,6 +342,7 @@ export class NotificationService {
     mentions?: Array<{ id: string; name?: string }>,
     replyToMessageId?: string,
     signal?: AbortSignal,
+    canSend?: () => boolean,
   ): Promise<{ ok: boolean; messageId?: string }> {
     if (!text.trim()) {
       this.options.logger.warn("skip empty reply", { messageId: message.messageId });
@@ -368,6 +369,7 @@ export class NotificationService {
         });
         return { ok: false };
       }
+      if (canSend && !canSend()) return { ok: false };
       const result = await this.options.platform.reply(
         { chatId: message.chat.id, messageId: replyToMessageId ?? message.messageId },
         { kind: "text", text, ...(mentions?.length ? { mentions } : {}), uuid: stableUuid(key) },

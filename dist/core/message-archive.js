@@ -180,6 +180,11 @@ export class MessageArchive {
          WHERE chat_id = ? AND message_id = ?`)
             .run(quote.messageId, quote.chatId ?? chatId, quote.platform ?? null, quote.senderId ?? null, quote.senderName ?? null, quote.text, quote.at ?? null, quote.chatId ?? null, Date.now(), chatId, messageId);
     }
+    hasReplyFrom(chatId, sourceId, senderId) {
+        return Boolean(this.db.prepare(`SELECT 1 FROM messages WHERE chat_id = ? AND reply_to_message_id = ?
+       AND sender_id = ? AND direction = 'inbound' AND recalled_at IS NULL
+       AND deleted_at IS NULL LIMIT 1`).get(chatId, sourceId, senderId));
+    }
     recent(chatId, limit = 50, since = 0) {
         const rows = this.db
             .prepare(`SELECT * FROM messages
@@ -486,6 +491,9 @@ export class QuarterMessageArchive {
                 return;
             }
         }
+    }
+    hasReplyFrom(chatId, sourceId, senderId) {
+        return this.allDbs().some((db) => db.hasReplyFrom(chatId, sourceId, senderId));
     }
     recent(chatId, limit = 50, since = 0) {
         const byId = new Map();

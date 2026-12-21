@@ -259,7 +259,7 @@ export class NotificationService {
     async safeReply(message, text, mentions, replyToMessageId, signal) {
         return (await this.safeReplyResult(message, text, mentions, replyToMessageId, signal)).ok;
     }
-    async safeReplyResult(message, text, mentions, replyToMessageId, signal) {
+    async safeReplyResult(message, text, mentions, replyToMessageId, signal, canSend) {
         if (!text.trim()) {
             this.options.logger.warn("skip empty reply", { messageId: message.messageId });
             return { ok: false };
@@ -285,6 +285,8 @@ export class NotificationService {
                 });
                 return { ok: false };
             }
+            if (canSend && !canSend())
+                return { ok: false };
             const result = await this.options.platform.reply({ chatId: message.chat.id, messageId: replyToMessageId ?? message.messageId }, { kind: "text", text, ...(mentions?.length ? { mentions } : {}), uuid: stableUuid(key) });
             this.options.archiveOutbound?.(message, {
                 text,

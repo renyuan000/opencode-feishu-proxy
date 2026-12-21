@@ -90,6 +90,7 @@ export declare class MessageArchive {
     }): void;
     importArchived(message: ArchivedMessage): void;
     attachQuote(chatId: string, messageId: string, quote: QuoteSnapshot): void;
+    hasReplyFrom(chatId: string, sourceId: string, senderId: string): boolean;
     recent(chatId: string, limit?: number, since?: number): ArchivedMessage[];
     find(chatId: string, messageIds: string[]): ArchivedMessage[];
     thread(chatId: string, threadId: string, limit?: number): ArchivedMessage[];
@@ -131,6 +132,7 @@ export declare class QuarterMessageArchive {
     append(message: IncomingMessage, addressedTo?: string[], options?: Parameters<MessageArchive["append"]>[2]): void;
     appendOutbound(input: Parameters<MessageArchive["appendOutbound"]>[0]): void;
     attachQuote(chatId: string, messageId: string, quote: QuoteSnapshot): void;
+    hasReplyFrom(chatId: string, sourceId: string, senderId: string): boolean;
     recent(chatId: string, limit?: number, since?: number): ArchivedMessage[];
     find(chatId: string, messageIds: string[]): ArchivedMessage[];
     thread(chatId: string, threadId: string, limit?: number): ArchivedMessage[];

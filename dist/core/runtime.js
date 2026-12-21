@@ -1913,13 +1913,8 @@ export class ProxyRuntime {
         const ownerId = this.ownerOpenId();
         if (!ownerId)
             return false;
-        return archive.recent(message.chat.id, 30).some((item) => item.direction === "inbound" &&
-            item.senderId === ownerId &&
-            item.messageId !== message.messageId &&
-            item.at > message.createdAt &&
-            !item.recalledAt &&
-            !item.deletedAt &&
-            item.text.trim().length > 0);
+        // A later message in the same group may be about another topic.
+        return archive.hasReplyFrom(message.chat.id, message.messageId, ownerId);
     }
     async beginAutoReplyNotice(input) {
         const configuredName = this.config.platforms.feishu.groups.find((group) => group.chatId === input.message.chat.id)?.name;
@@ -2180,7 +2175,7 @@ export class ProxyRuntime {
                 confidence: classification.confidence,
                 showConfidence: autoReplyNotifyPolicy(this.config).showConfidence,
             });
-            const sent = await this.safeReplyResult(message, body, undefined, undefined, controller.signal);
+            const sent = await this.notificationService.safeReplyResult(message, body, undefined, undefined, controller.signal, () => !this.autoReplySourceSuperseded(message));
             if (!sent.ok) {
                 this.autoReplyNotifier.cancel(noticeKey, controller.signal.aborted ? "已取消" : "发送失败");
                 return false;

@@ -69,7 +69,7 @@ export declare class NotificationService {
     safeReplyResult(message: IncomingMessage, text: string, mentions?: Array<{
         id: string;
         name?: string;
-    }>, replyToMessageId?: string, signal?: AbortSignal): Promise<{
+    }>, replyToMessageId?: string, signal?: AbortSignal, canSend?: () => boolean): Promise<{
         ok: boolean;
         messageId?: string;
     }>;

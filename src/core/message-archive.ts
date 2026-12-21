@@ -383,6 +383,14 @@ export class MessageArchive {
       );
   }
 
+  hasReplyFrom(chatId: string, sourceId: string, senderId: string): boolean {
+    return Boolean(this.db.prepare(
+      `SELECT 1 FROM messages WHERE chat_id = ? AND reply_to_message_id = ?
+       AND sender_id = ? AND direction = 'inbound' AND recalled_at IS NULL
+       AND deleted_at IS NULL LIMIT 1`,
+    ).get(chatId, sourceId, senderId));
+  }
+
   recent(chatId: string, limit = 50, since = 0): ArchivedMessage[] {
     const rows = this.db
       .prepare(
@@ -717,6 +725,10 @@ export class QuarterMessageArchive {
         return;
       }
     }
+  }
+
+  hasReplyFrom(chatId: string, sourceId: string, senderId: string): boolean {
+    return this.allDbs().some((db) => db.hasReplyFrom(chatId, sourceId, senderId));
   }
 
   recent(chatId: string, limit = 50, since = 0): ArchivedMessage[] {

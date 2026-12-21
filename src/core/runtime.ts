@@ -2321,16 +2321,8 @@ export class ProxyRuntime {
     if (source?.recalledAt || source?.deletedAt) return true;
     const ownerId = this.ownerOpenId();
     if (!ownerId) return false;
-    return archive.recent(message.chat.id, 30).some(
-      (item) =>
-        item.direction === "inbound" &&
-        item.senderId === ownerId &&
-        item.messageId !== message.messageId &&
-        item.at > message.createdAt &&
-        !item.recalledAt &&
-        !item.deletedAt &&
-        item.text.trim().length > 0,
-    );
+    // A later message in the same group may be about another topic.
+    return archive.hasReplyFrom(message.chat.id, message.messageId, ownerId);
   }
 
   private async beginAutoReplyNotice(input: {
@@ -2634,12 +2626,13 @@ export class ProxyRuntime {
         confidence: classification.confidence,
         showConfidence: autoReplyNotifyPolicy(this.config).showConfidence,
       });
-      const sent = await this.safeReplyResult(
+      const sent = await this.notificationService.safeReplyResult(
         message,
         body,
         undefined,
         undefined,
         controller.signal,
+        () => !this.autoReplySourceSuperseded(message),
       );
       if (!sent.ok) {
         this.autoReplyNotifier.cancel(
