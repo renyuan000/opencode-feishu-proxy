@@ -3050,7 +3050,6 @@ export class ProxyRuntime {
   private heartbeatTimer?: NodeJS.Timeout;
   private watchdogTimer?: NodeJS.Timeout;
   private lastTaskArchiveSweep = 0;
-  private profileTimer?: NodeJS.Timeout;
   private groupSyncTimer?: NodeJS.Timeout;
 
   private async writeHeartbeat(state: "starting" | "running" | "stopped"): Promise<void> {
@@ -3185,10 +3184,6 @@ export class ProxyRuntime {
       void this.tokenBudget.flush();
     }, 60_000);
     this.sweepTimer.unref?.();
-    this.profileTimer = setInterval(() => {
-      void this.groupKnowledgeService.refreshAll();
-    }, 10 * 60_000);
-    this.profileTimer.unref?.();
     this.groupSyncTimer = setInterval(() => {
       void this.syncGroups();
     }, 30 * 60_000);
@@ -3486,8 +3481,6 @@ export class ProxyRuntime {
     this.watchdogTimer = undefined;
     if (this.sweepTimer) clearInterval(this.sweepTimer);
     this.sweepTimer = undefined;
-    if (this.profileTimer) clearInterval(this.profileTimer);
-    this.profileTimer = undefined;
     if (this.groupSyncTimer) clearInterval(this.groupSyncTimer);
     this.groupSyncTimer = undefined;
     for (const pending of [...this.docWriteConfirmations.values()]) {

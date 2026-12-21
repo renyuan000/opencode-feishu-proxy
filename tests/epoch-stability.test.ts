@@ -30,19 +30,21 @@ test("automatic group profile refresh does not bump sessionEpoch", async () => {
     confidence: 1,
     updatedAt: 1,
   };
+  let setCalls = 0;
   const service = new GroupKnowledgeService({
     config: {
       platforms: { feishu: { groups: [{ chatId: "chat", name: "资产测绘" }] } },
     },
-    tasks: { list: async () => [] },
+    tasks: { list: async () => [{ chatId: "chat", title: "新任务" }] },
     groupKnowledge: {
       get: () => stored,
-      set: async (profile: GroupKnowledge) => { stored = profile; },
+      set: async (profile: GroupKnowledge) => { setCalls += 1; stored = profile; },
     },
     logger,
   } as unknown as GroupKnowledgeServiceOptions);
   await service.refreshAll();
   assert.equal(stored.sessionEpoch, 4);
+  assert.equal(setCalls, 0);
 });
 
 test("dm summary refresh keeps sessionEpoch while updating preferences and decisions", async () => {
