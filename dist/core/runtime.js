@@ -405,7 +405,7 @@ export class ProxyRuntime {
             canSpendTokens: () => this.tokenBudget.canSpend(this.config.budget.maxTokensPerDay),
             onTokenUsage: (input) => this.recordTokenUsage(input.role, input.usage),
         });
-        this.tasks = new ScopedTasks(this.groupState, this.logger.child("tasks"), (chatId) => this.taskLinks.database(chatId));
+        this.tasks = new ScopedTasks(this.groupState, this.logger.child("tasks"), (chatId) => this.taskLinks.database(chatId), (chatId, taskId, platform) => this.memory.retireTask(chatId, taskId, platform));
         this.approvals = new ScopedApprovals(this.groupState, async (taskId) => {
             const task = await this.tasks.get(taskId);
             return task?.chatId;
@@ -2497,6 +2497,7 @@ export class ProxyRuntime {
             await this.rollingService.invalidateSource(event.chatId, event.messageId);
             await this.evidence.redact(event.chatId, event.messageId);
             await this.tasks.redactMessage(event.chatId, event.messageId);
+            this.memory.invalidateSource(event.chatId, event.messageId);
         }
         this.dedup.add(key, event.chatId);
         await this.dedup.flush();
@@ -2639,6 +2640,8 @@ export class ProxyRuntime {
         });
         await this.sessions.flush();
         await this.taskLinks.load();
+        await this.memory.load();
+        await this.memory.migrateShards();
         await this.tasks.load();
         await this.pending.load();
         await this.approvalService.pruneStalePending();
@@ -2659,8 +2662,6 @@ export class ProxyRuntime {
         this.applyKnownProjectPermissions(this.knownProjects.paths());
         await this.knownProjects.flush();
         await this.chatContext.load();
-        await this.memory.load();
-        await this.memory.migrateShards();
         await this.groupContext.load();
         await this.groupKnowledge.load();
         await this.rollingContext.load();

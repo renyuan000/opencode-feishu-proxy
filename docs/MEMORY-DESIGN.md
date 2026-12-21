@@ -1,7 +1,7 @@
 # 记忆与证据设计
 
-> Updated: 2026-12-19
-> Baseline: `f4dd9ff`
+> Updated: 2026-12-21
+> Baseline: `fc80786` + 本轮修复
 > Status: design
 > Note: v1.3 设计定稿；部分已实现，详见文内“当前实现/待实现”标记。
 
@@ -18,6 +18,8 @@
 ---
 
 ## 1. 结论
+
+2026-12-21 实现校准：任务终态、归档及清理会移除相应的任务与待确认问题记忆；启动时复核历史终态。源消息撤回时相关记录退出有效召回。旧自动提取的 `mention:` 决策和截止日期无确认标记时取消置顶，保留普通记忆有效期。上述规则不新增飞书确认 UI，也不删除任务审计。
 
 - **证据按群 + 日期存 720 天**，保留原文和 `message_id`。
 - **记忆只留高价值结论**：决策、截止、任务、事实、偏好、结论。
@@ -224,7 +226,7 @@ A 解决“同一句话被拆成几条发”，B 解决“隔很久补充同一�
 - `sourceMessageIds` 至少 1 条，否则拒收。
 - `kind` 只允许 `task | decision | fact | preference | deadline | outcome`。
 - 同一 `chatId + kind + key` 视为同一条；新值覆盖旧值，旧值写入 `history/`。
-- `task / decision / deadline` 默认 `pinned`；其中 `decision / deadline` 必须经我确认。
+- `task` 可按配置置顶；`decision / deadline` 不再按类型自动置顶。只有显式 `pinned: true` 才确认当前内容，值变化后不继承旧确认。`open_question` 永不置顶。
 - `fact / outcome` 可自动入库，默认不 pin。
 
 规模预期：
@@ -423,7 +425,7 @@ C. 同群未关闭任务（7 天内，最多 5 个）
   2. 一次 LLM 调用：产出候选记忆 JSON
   3. 一次评审调用：逐条核对 sourceMessageIds 与原文
   4. fact / outcome 且评审通过 → 直接入库
-  5. task / decision / deadline → 默认 pin；decision / deadline 需私聊我确认
+  5. task 按配置处理；decision / deadline 需明确确认，模型推断不自动 pin
   6. 评审不通过 → 不写入记忆，原文仍保留
   7. 失败不删原文，次日重试
 ```

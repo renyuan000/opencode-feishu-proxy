@@ -12,6 +12,7 @@ export interface MemoryRecord {
     tags: string[];
     confidence: number;
     pinned: boolean;
+    pinConfirmed?: boolean;
     createdAt: number;
     updatedAt: number;
     expiresAt?: number;
@@ -62,6 +63,8 @@ export declare class MemoryStore {
     upsert(input: MemoryInput): MemoryRecord;
     get(id: string): MemoryRecord | undefined;
     delete(id: string): boolean;
+    retireTask(taskId: string): void;
+    invalidateSource(messageId: string): void;
     deleteByKey(platform: string, chatId: string | undefined, kind: MemoryKind, key: string): boolean;
     query(input: MemoryQuery): MemoryRecord[];
     queryScored(input: Omit<MemoryQuery, "limit">): Array<{

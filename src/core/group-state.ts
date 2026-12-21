@@ -6,6 +6,7 @@ import { ChatContextStore, type ChatContext, type ChatContextStoreOptions, type 
 import { GroupContextStore, type GroupSummary } from "./group-context.js";
 import { MemoryStore, type MemoryInput, type MemoryQuery, type MemoryRecord, type MemoryKind } from "./memory-store.js";
 import { EvidenceStore, type EvidenceRecord } from "./evidence-store.js";
+import type { TaskRecord } from "./types.js";
 import { TaskStore } from "./task-store.js";
 import { PendingStore, type PendingCard, type PendingSqlite } from "./pending-store.js";
 import { SessionStore, type SessionKind, type SessionMeta, type SessionRecord } from "./session-store.js";
@@ -391,6 +392,20 @@ export class ScopedMemory {
       .map((item) => item.record);
   }
 
+  retireTask(chatId: string, taskId: string, platform?: string): void {
+    if (platform) {
+      this.deleteByKey(platform, chatId, "task", `task:${taskId}`);
+      this.deleteByKey(platform, chatId, "decision", `task:${taskId}:open`);
+    } else {
+      // Purge notifications may arrive after the task row has been deleted.
+      this.store(chatId).retireTask(taskId);
+    }
+  }
+
+  invalidateSource(chatId: string, messageId: string): void {
+    this.store(chatId).invalidateSource(messageId);
+  }
+
   deleteByKey(
     platform: string,
     chatId: string | undefined,
@@ -490,10 +505,23 @@ export class ScopedTasks {
     private readonly layout: GroupStateLayout,
     private readonly logger?: Logger,
     private readonly dbFor?: (chatId: string) => import("./task-state-db.js").TaskStateDb,
+    private readonly onRetired?: (chatId: string, taskId: string, platform?: string) => void,
   ) {}
 
   async load(): Promise<void> {
-    for (const info of this.layout.all()) await this.store(info.chatId).load();
+    for (const info of this.layout.all()) {
+      const store = this.store(info.chatId);
+      await store.load();
+      if (this.onRetired) {
+        for (const task of await store.list()) this.checkRetired(task);
+      }
+    }
+  }
+
+  private checkRetired(task: TaskRecord): void {
+    if (task.archivedAt || ["done", "rejected", "canceled", "expired"].includes(task.state)) {
+      this.onRetired?.(task.chatId, task.id, task.platform);
+    }
   }
 
   private store(chatId: string): TaskStore {
@@ -537,6 +565,7 @@ export class ScopedTasks {
 
   async save(task: Parameters<TaskStore["save"]>[0]): Promise<void> {
     await this.store(task.chatId).save(task);
+    this.checkRetired(task);
   }
 
   async redactMessage(chatId: string, messageId: string): Promise<void> {
@@ -545,6 +574,7 @@ export class ScopedTasks {
 
   forgetTask(chatId: string, taskId: string): void {
     this.store(chatId).forgetTask(taskId);
+    this.onRetired?.(chatId, taskId);
   }
 
   async flush(): Promise<void> {

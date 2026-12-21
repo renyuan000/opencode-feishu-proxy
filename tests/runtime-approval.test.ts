@@ -1058,3 +1058,44 @@ for (const scenario of ["unrelated", "owner-response", "recall"] as const) {
     }
   });
 }
+
+test("canceling a task retires its task and open question, not other decisions", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-task-memory-"));
+  const runtime = new ProxyRuntime({platform: new Fake(), bridge: new Bridge(), loaded: cfg(dir)});
+  try {
+    await runtime.start();
+    const rt = runtime as any;
+    const id = "task_abc123";
+    const base = { platform: "feishu", chatId: "chat", sourceMessageIds: ["m1"] };
+    await rt.tasks.save({ ...base, id, state: "needs_info", messageIds: ["m1"], title: "task", updatedAt: Date.now(), dedupKey: id });
+    rt.memory.upsert({ ...base, key: `task:${id}`, value: "pending", kind: "task" });
+    rt.memory.upsert({ ...base, key: `task:${id}:open`, value: "pending", kind: "decision", tags: ["open_question"] });
+    rt.memory.upsert({ ...base, key: "manual", value: "confirmed", kind: "decision", pinned: true });
+    await rt.ownerTaskAdmin.cancelTasks(id);
+    assert.equal((await rt.tasks.get(id)).state, "canceled");
+    assert.deepEqual(rt.memory.query({ ...base, limit: 10 }).map((r: {key:string}) => r.key), ["manual"]);
+  } finally {
+    await runtime.stop();
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test("purged tasks and recalled sources are not recalled as active memories", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-memory-retire-"));
+  const runtime = new ProxyRuntime({ platform: new Fake(), bridge: new Bridge(), loaded: cfg(dir) });
+  try {
+    await runtime.start();
+    const rt = runtime as any;
+    const base = { platform: "feishu", chatId: "chat", sourceMessageIds: ["m1"] };
+    const record = rt.memory.upsert({ ...base, kind: "task", key: "task:task_abc123", value: "pending" });
+    const note = rt.memory.upsert({ ...base, kind: "decision", key: "mention:m1", value: "pending" });
+    rt.tasks.forgetTask("chat", "task_abc123");
+    assert.equal(rt.memory.get(record.id), undefined);
+    assert.ok(rt.memory.get(note.id));
+    await rt.onMessageRecalled({ platform: "feishu", chatId: "chat", messageId: "m1", at: Date.now() });
+    assert.equal(rt.memory.get(note.id), undefined);
+  } finally {
+    await runtime.stop();
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});

@@ -333,6 +333,19 @@ export class ScopedMemory {
             .slice(0, input.limit)
             .map((item) => item.record);
     }
+    retireTask(chatId, taskId, platform) {
+        if (platform) {
+            this.deleteByKey(platform, chatId, "task", `task:${taskId}`);
+            this.deleteByKey(platform, chatId, "decision", `task:${taskId}:open`);
+        }
+        else {
+            // Purge notifications may arrive after the task row has been deleted.
+            this.store(chatId).retireTask(taskId);
+        }
+    }
+    invalidateSource(chatId, messageId) {
+        this.store(chatId).invalidateSource(messageId);
+    }
     deleteByKey(platform, chatId, kind, key) {
         return this.store(chatId).deleteByKey(platform, chatId, kind, key);
     }
@@ -403,15 +416,28 @@ export class ScopedTasks {
     layout;
     logger;
     dbFor;
+    onRetired;
     stores = new Map();
-    constructor(layout, logger, dbFor) {
+    constructor(layout, logger, dbFor, onRetired) {
         this.layout = layout;
         this.logger = logger;
         this.dbFor = dbFor;
+        this.onRetired = onRetired;
     }
     async load() {
-        for (const info of this.layout.all())
-            await this.store(info.chatId).load();
+        for (const info of this.layout.all()) {
+            const store = this.store(info.chatId);
+            await store.load();
+            if (this.onRetired) {
+                for (const task of await store.list())
+                    this.checkRetired(task);
+            }
+        }
+    }
+    checkRetired(task) {
+        if (task.archivedAt || ["done", "rejected", "canceled", "expired"].includes(task.state)) {
+            this.onRetired?.(task.chatId, task.id, task.platform);
+        }
     }
     store(chatId) {
         const existing = this.stores.get(chatId);
@@ -453,12 +479,14 @@ export class ScopedTasks {
     }
     async save(task) {
         await this.store(task.chatId).save(task);
+        this.checkRetired(task);
     }
     async redactMessage(chatId, messageId) {
         await this.store(chatId).redactMessage(messageId);
     }
     forgetTask(chatId, taskId) {
         this.store(chatId).forgetTask(taskId);
+        this.onRetired?.(chatId, taskId);
     }
     async flush() {
         await Promise.all([...this.stores.values()].map((store) => store.flush()));

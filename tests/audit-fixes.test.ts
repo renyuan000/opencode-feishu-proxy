@@ -262,3 +262,33 @@ test("cross-chat memory query ranks globally instead of truncating by load order
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("unconfirmed decisions and deadlines need an explicit pin", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-pins-"));
+  try {
+    const memory = memoryStore(dir);
+    for (const kind of ["decision", "deadline"] as const) {
+      const entry = { platform: "feishu", kind, key: "mention:m", value: "pending" };
+      assert.equal(memory.upsert(entry).pinned, false);
+      assert.equal(memory.upsert({ ...entry, pinned: true }).pinned, true);
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("explicitly confirmed decisions survive reload, but changed conclusions need fresh confirmation", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-confirmed-"));
+  try {
+    const entry = {platform: "feishu", kind: "decision" as const, key: "mention:m1", value: "v1"};
+    const store = memoryStore(dir);
+    store.upsert({...entry, pinned: true});
+    await store.flush();
+    const next = memoryStore(dir);
+    await next.load();
+    assert.equal(next.query({platform: "feishu", limit: 1})[0]?.pinned, true);
+    assert.equal(next.upsert({...entry, value: "v2"}).pinned, false);
+  } finally {
+    await rm(dir, {recursive: true, force: true});
+  }
+});

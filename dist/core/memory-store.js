@@ -30,10 +30,6 @@ export class MemoryStore {
                     continue;
                 if (!entry.pinned && entry.expiresAt !== undefined && entry.expiresAt <= now)
                     continue;
-                if (entry.pinned && (entry.tags ?? []).includes("open_question")) {
-                    entry.pinned = false;
-                    this.dirty = true;
-                }
                 this.entries.set(id, entry);
             }
             if (this.shardDir) {
@@ -75,6 +71,18 @@ export class MemoryStore {
                     }
                 }
             }
+            // Normalize both legacy files and shards, leaving manual decisions intact.
+            for (const entry of this.entries.values()) {
+                const pending = entry.tags?.includes("open_question");
+                const inferred = !entry.pinConfirmed && entry.key.startsWith("mention:") &&
+                    (entry.kind === "decision" || entry.kind === "deadline");
+                if (!(pending || inferred) || (!entry.pinned && entry.expiresAt !== undefined))
+                    continue;
+                entry.pinned = false;
+                entry.expiresAt ??= now + this.options.ttlMs;
+                this.dirty = true;
+                this.dirtyShards.add(entry.chatId ?? "_global");
+            }
             this.prune();
         }
         catch (error) {
@@ -92,12 +100,13 @@ export class MemoryStore {
             (existing?.sourceMessageIds.length ?? 0) === 0) {
             throw new Error(`memory ${input.kind}:${input.key} requires sourceMessageIds`);
         }
-        const neverPin = (input.tags ?? []).includes("open_question");
-        const pinned = neverPin
-            ? false
-            : input.pinned === undefined
-                ? this.pinnedKinds.has(input.kind)
-                : input.pinned;
+        const neverPin = input.tags?.includes("open_question") || existing?.tags?.includes("open_question");
+        const needsConfirmation = input.kind === "decision" || input.kind === "deadline";
+        const value = truncate(input.value, 1000);
+        const defaultPin = needsConfirmation
+            ? Boolean(existing?.pinned && existing.value === value)
+            : this.pinnedKinds.has(input.kind) || Boolean(existing?.pinned);
+        const pinned = !neverPin && (input.pinned ?? defaultPin);
         const expiresAt = pinned
             ? undefined
             : input.ttlMs !== undefined
@@ -110,18 +119,15 @@ export class MemoryStore {
             ...(input.projectId ? { projectId: input.projectId } : {}),
             kind: input.kind,
             key: input.key,
-            value: truncate(input.value, 1000),
+            value,
             sourceMessageIds: unique([
                 ...(existing?.sourceMessageIds ?? []),
                 ...(input.sourceMessageIds ?? []),
             ]).slice(-20),
             tags: unique([...(existing?.tags ?? []), ...(input.tags ?? [])]).slice(-20),
             confidence: input.confidence ?? existing?.confidence ?? 0.8,
-            pinned: neverPin
-                ? false
-                : input.pinned === false
-                    ? false
-                    : pinned || Boolean(existing?.pinned),
+            pinned,
+            ...(pinned && needsConfirmation ? { pinConfirmed: true } : {}),
             createdAt: existing?.createdAt ?? now,
             updatedAt: now,
             ...(expiresAt !== undefined ? { expiresAt } : {}),
@@ -158,6 +164,20 @@ export class MemoryStore {
         }
         return removed;
     }
+    retireTask(taskId) {
+        for (const record of this.entries.values()) {
+            if ((record.kind === "task" && record.key === `task:${taskId}`) ||
+                (record.kind === "decision" && record.key === `task:${taskId}:open`)) {
+                this.delete(record.id);
+            }
+        }
+    }
+    invalidateSource(messageId) {
+        for (const record of this.entries.values()) {
+            if (record.sourceMessageIds.includes(messageId))
+                this.delete(record.id);
+        }
+    }
     deleteByKey(platform, chatId, kind, key) {
         const id = sha256(`${platform}:${chatId ?? ""}:${kind}:${key}`).slice(0, 20);
         return this.delete(id);
@@ -173,6 +193,8 @@ export class MemoryStore {
         const scored = [];
         for (const record of this.entries.values()) {
             if (record.platform !== input.platform)
+                continue;
+            if (!terms.length && record.tags.includes("open_question"))
                 continue;
             if (!record.pinned && record.expiresAt !== undefined && record.expiresAt <= now)
                 continue;
