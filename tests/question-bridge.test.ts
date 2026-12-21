@@ -337,3 +337,55 @@ test("question bridge ignores unknown sessions and does not swallow normal chat"
   assert.deepEqual(replies, [{ requestID: "q_custom", answers: [["备注内容"]] }]);
   questionBridge.stop();
 });
+
+test("question refresh waits for the initial card send instead of sending a second card", async () => {
+  let releaseSend: (() => void) | undefined;
+  const sendGate = new Promise<void>((resolve) => {
+    releaseSend = resolve;
+  });
+  let sends = 0;
+  const updates: Array<{ messageId: string; view: NotificationView }> = [];
+  const replies: Array<{ requestID: string; answers: string[][] }> = [];
+  const bridge = {
+    getClient: () => ({
+      question: {
+        list: async () => ({ data: [] }),
+        reply: async (input: { requestID: string; answers: string[][] }) => {
+          replies.push(input);
+          return { data: true };
+        },
+        reject: async () => ({ data: true }),
+      },
+      event: {
+        subscribe: async () => ({ stream: (async function* () {})() }),
+      },
+    }),
+  } as unknown as OpenCodeBridge;
+  const questionBridge = new QuestionBridge({
+    bridge,
+    send: async () => {
+      sends += 1;
+      if (sends === 1) await sendGate;
+      return { ok: true, messageId: `card_${sends}` };
+    },
+    updateCard: async (messageId, view) => {
+      updates.push({ messageId, view });
+    },
+    logger,
+  });
+  const anyBridge = questionBridge as any;
+  const asked = anyBridge.handleAsked({ id: "q_race", questions: singleQuestion });
+  const selected = questionBridge.selectOption("q_race", "0:1");
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(sends, 1);
+  assert.equal(updates.length, 0);
+  releaseSend?.();
+  const [answerResult] = await Promise.all([selected, asked]);
+  assert.equal(answerResult.ok, true);
+  assert.equal(sends, 1);
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0]?.messageId, "card_1");
+  assert.match(updates[0]?.view.title ?? "", /问题已回答/);
+  assert.deepEqual(replies, [{ requestID: "q_race", answers: [["生产"]] }]);
+  questionBridge.stop();
+});

@@ -18,6 +18,7 @@ interface PendingQuestion {
   selections: string[][];
   answers?: string[][];
   messageId?: string;
+  sendPromise?: Promise<void>;
   createdAt: number;
   resolved?: "answered" | "rejected";
 }
@@ -562,14 +563,23 @@ export class QuestionBridge {
       sessionId: state.sessionId,
       questions: questions.length,
     });
-    const sent = await this.options.send(this.buildView(state)).catch((error) => {
-      this.options.logger.warn("failed to send question card", {
-        requestId,
-        error: toErrorMessage(error),
+    await this.sendStateCard(state, this.buildView(state));
+  }
+
+  private async sendStateCard(state: PendingQuestion, view: NotificationView): Promise<void> {
+    const promise = (async () => {
+      const sent = await this.options.send(view).catch((error) => {
+        this.options.logger.warn("failed to send question card", {
+          requestId: state.requestId,
+          error: toErrorMessage(error),
+        });
+        return { ok: false } as { ok: boolean; messageId?: string };
       });
-      return { ok: false } as { ok: boolean; messageId?: string };
-    });
-    if (sent.ok && sent.messageId) state.messageId = sent.messageId;
+      if (sent.ok && sent.messageId) state.messageId = sent.messageId;
+    })();
+    state.sendPromise = promise;
+    await promise;
+    if (state.sendPromise === promise) state.sendPromise = undefined;
   }
 
   private async handleReplied(requestId: string, rawAnswers: unknown): Promise<void> {
@@ -597,6 +607,7 @@ export class QuestionBridge {
   }
 
   private async refresh(state: PendingQuestion): Promise<void> {
+    if (state.sendPromise) await state.sendPromise;
     const view = this.buildView(state);
     if (state.messageId && this.options.updateCard) {
       try {
@@ -610,8 +621,7 @@ export class QuestionBridge {
         });
       }
     }
-    const sent = await this.options.send(view).catch(() => ({ ok: false }) as { ok: boolean; messageId?: string });
-    if (sent.ok && sent.messageId) state.messageId = sent.messageId;
+    await this.sendStateCard(state, view);
   }
 
   private buildView(state: PendingQuestion): NotificationView {
