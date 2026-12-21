@@ -192,7 +192,6 @@ export declare class ProxyRuntime {
     private heartbeatTimer?;
     private watchdogTimer?;
     private lastTaskArchiveSweep;
-    private profileTimer?;
     private groupSyncTimer?;
     private writeHeartbeat;
     start(): Promise<void>;
@@ -321,7 +320,9 @@ export declare class ProxyRuntime {
     private bindOwnerFlowCardSession;
     private flowCardForSession;
     private refreshFlowCardForSession;
+    private removeOwnerFlowCardBindings;
     private forgetOwnerFlowCard;
+    private discardOwnerFlowCard;
     private createOwnerDmFlowCard;
     private mergeOwnerDocLinks;
     private persistOwnerDocLinks;

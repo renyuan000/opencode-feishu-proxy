@@ -10,7 +10,7 @@ import { PollingService } from "./poller.js";
 import { TokenBucket } from "./rate-limit.js";
 import { GitExecutor } from "./executor.js";
 import { ProjectResolver, candidateLogFields, isActiveProject } from "./project-resolver.js";
-import { dangerousBashRules, protectedProjectRules, sensitivePathRules } from "./safety.js";
+import { dangerousBashRules, protectedProjectRules, sensitiveBashReadRules, sensitiveFileRules, sensitivePathRules } from "./safety.js";
 import { resolveWorkspaceRoot, } from "./workspace-root.js";
 import { OpenCodeLlmClient } from "./opencode-llm.js";
 import { ModelHealthStore } from "./model-health.js";
@@ -355,6 +355,8 @@ export class ProxyRuntime {
         this.ownerDmPermission = [
             ...withProjectReadPaths(OWNER_DM_PERMISSION, projectPaths),
             ...protectedProjectRules(projectPaths),
+            ...sensitiveFileRules("ask"),
+            ...sensitiveBashReadRules("ask"),
         ];
         this.webSearchPermission = withProjectReadPaths(WEB_SEARCH_PERMISSION, projectPaths);
         this.webFetchPermission = withProjectReadPaths(WEB_FETCH_PERMISSION, projectPaths);
@@ -2546,7 +2548,6 @@ export class ProxyRuntime {
     heartbeatTimer;
     watchdogTimer;
     lastTaskArchiveSweep = 0;
-    profileTimer;
     groupSyncTimer;
     async writeHeartbeat(state) {
         await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
@@ -2678,10 +2679,6 @@ export class ProxyRuntime {
             void this.tokenBudget.flush();
         }, 60_000);
         this.sweepTimer.unref?.();
-        this.profileTimer = setInterval(() => {
-            void this.groupKnowledgeService.refreshAll();
-        }, 10 * 60_000);
-        this.profileTimer.unref?.();
         this.groupSyncTimer = setInterval(() => {
             void this.syncGroups();
         }, 30 * 60_000);
@@ -2977,9 +2974,6 @@ export class ProxyRuntime {
         if (this.sweepTimer)
             clearInterval(this.sweepTimer);
         this.sweepTimer = undefined;
-        if (this.profileTimer)
-            clearInterval(this.profileTimer);
-        this.profileTimer = undefined;
         if (this.groupSyncTimer)
             clearInterval(this.groupSyncTimer);
         this.groupSyncTimer = undefined;
@@ -4940,6 +4934,8 @@ export class ProxyRuntime {
                 }
                 catch (error) {
                     await streamCard?.cancel();
+                    if (streamCard)
+                        this.discardOwnerFlowCard(streamCard, message.chat.id);
                     throw error;
                 }
                 if (docUrls.length === 0 && parseOnlineDocToolCall(reply)) {
@@ -4951,6 +4947,9 @@ export class ProxyRuntime {
                     ? await streamCard.finalize(finalReply)
                     : { result: "none", truncated: false };
                 const streamResult = finalized.result;
+                if (streamResult === "failed" && streamCard) {
+                    this.discardOwnerFlowCard(streamCard, message.chat.id);
+                }
                 let ok;
                 if (streamResult === "card" && streamCard?.messageId) {
                     await this.notificationService.recordReplyCard(message, finalReply, streamCard.messageId);
@@ -6020,6 +6019,16 @@ export class ProxyRuntime {
                 result = { ok: false, toast: "无权操作" };
             }
             else {
+                if (action.taskId) {
+                    const flowCard = this.flowCardsById.get(action.taskId);
+                    if (flowCard) {
+                        this.flowCardsById.delete(action.taskId);
+                        for (const [sessionId, item] of this.flowCardsBySession) {
+                            if (item === flowCard)
+                                this.flowCardsBySession.delete(sessionId);
+                        }
+                    }
+                }
                 if (action.messageId) {
                     this.autoReplyNotifier.forgetCardByMessageId(action.messageId);
                     if (action.messageId === this.modelAlertCardMessageId) {
@@ -7326,7 +7335,7 @@ export class ProxyRuntime {
         flowCard.setPermissions(permissions);
         await flowCard.flushNow();
     }
-    forgetOwnerFlowCard(card, chatId) {
+    removeOwnerFlowCardBindings(card, chatId) {
         const cards = this.activeOwnerFlowCards.get(chatId);
         if (cards) {
             cards.delete(card);
@@ -7337,18 +7346,16 @@ export class ProxyRuntime {
             if (item === card)
                 this.flowCardsBySession.delete(sessionId);
         }
-        const ids = [...this.flowCardsById.entries()]
-            .filter(([, item]) => item === card)
-            .map(([id]) => id);
-        if (ids.length === 0)
-            return;
-        const cleanup = setTimeout(() => {
-            for (const id of ids) {
-                if (this.flowCardsById.get(id) === card)
-                    this.flowCardsById.delete(id);
-            }
-        }, 30 * 60_000);
-        cleanup.unref?.();
+    }
+    forgetOwnerFlowCard(card, chatId) {
+        this.removeOwnerFlowCardBindings(card, chatId);
+    }
+    discardOwnerFlowCard(card, chatId) {
+        this.removeOwnerFlowCardBindings(card, chatId);
+        for (const [id, item] of this.flowCardsById) {
+            if (item === card)
+                this.flowCardsById.delete(id);
+        }
     }
     createOwnerDmFlowCard(message) {
         if (this.config.cards?.streaming === false)

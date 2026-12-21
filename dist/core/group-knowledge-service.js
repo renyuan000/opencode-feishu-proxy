@@ -1,17 +1,11 @@
-import { truncate } from "./util.js";
 export class GroupKnowledgeService {
     options;
     constructor(options) {
         this.options = options;
     }
     async refreshAll() {
-        const allTasks = await this.options.tasks.list();
         for (const group of this.options.config.platforms.feishu.groups) {
             const existing = this.options.groupKnowledge.get(group.chatId);
-            const tasks = allTasks
-                .filter((task) => task.chatId === group.chatId)
-                .slice(-10)
-                .map((task) => truncate(task.title, 80));
             const project = group.project;
             const dependsOn = [
                 ...(project?.core ?? []),
@@ -73,7 +67,7 @@ export class GroupKnowledgeService {
                 directionHistory,
                 auxiliaryDirections,
                 features,
-                tasks: [...new Set([...(existing?.tasks ?? []), ...tasks])].slice(-20),
+                tasks: existing?.tasks ?? [],
                 dependsOn: [...new Set(dependencies)],
                 excludes,
                 terms,
@@ -84,9 +78,7 @@ export class GroupKnowledgeService {
                 confidence: explicit ? 1 : features.length > 0 ? 0.6 : 0.3,
                 updatedAt: Date.now(),
             };
-            if (!existing ||
-                semanticChanged ||
-                JSON.stringify(existing.tasks) !== JSON.stringify(profile.tasks)) {
+            if (!existing || semanticChanged) {
                 await this.options.groupKnowledge.set(profile);
                 this.options.logger.info("group profile refreshed", {
                     chatId: group.chatId,
