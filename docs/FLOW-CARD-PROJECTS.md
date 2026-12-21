@@ -39,7 +39,7 @@
 
 - 新增 `src/core/flow-card.ts`：单卡状态、节流、过程预览/展开、权限项、最终回答。
 - `PermissionBridge` 增加 `pendingViews()` 与 `onPendingChanged`，权限变更时通知 runtime 刷新流程卡。
-- `runtime.ts` 维护 `chatId -> FlowCard` 与 `flowId -> FlowCard`；权限按钮/文字回复都走同一处理逻辑并原地刷新流程卡。
+- `runtime.ts` 维护 `chatId -> FlowCard` 与 `flowId -> FlowCard`；权限按钮/文字回复都走同一处理逻辑并原地刷新流程卡。流程卡映射不按时间过期，只有点击「关闭」/取消、运行失败撤回或服务停止才清理。
 - 点击权限按钮时如果按钮在流程卡内，不再返回独立权限卡，避免把流程卡覆盖成权限卡。
 - 新增配置：`cards.streamPreviewChars`（默认 400）、`cards.streamMaxChars`（默认 3500）。
 

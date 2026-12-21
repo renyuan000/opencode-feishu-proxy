@@ -196,6 +196,24 @@ test("permission requests render inside the active owner DM flow card without a 
     assert.equal(final.view.title, "回复");
     assert.match(JSON.stringify(final.view), /最终完整回答/);
     assert.equal(adapter.textReplies.length, 0);
+    const flowId = final.view.sections
+      .flatMap((section) => section.actions ?? [])
+      .find((action) => action.taskId?.startsWith("flow_"))?.taskId;
+    assert.ok(flowId);
+    const anyRuntime = runtime as any;
+    assert.equal(anyRuntime.flowCardsById.has(flowId), true);
+    const dismissed = await anyRuntime.onAction({
+      platform: "feishu",
+      actionId: "close_1",
+      taskId: flowId,
+      action: "card_dismiss",
+      chatId: "p2p",
+      messageId: "flow_card_1",
+      actor: { platform: "feishu", id: "owner" },
+    });
+    assert.equal(dismissed.ok, true);
+    assert.equal(dismissed.deleteMessage, true);
+    assert.equal(anyRuntime.flowCardsById.has(flowId), false);
     await runtime.stop();
   } finally {
     await rm(dir, { recursive: true, force: true });

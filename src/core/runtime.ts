@@ -5566,6 +5566,7 @@ export class ProxyRuntime {
               );
       } catch (error) {
         await streamCard?.cancel();
+        if (streamCard) this.discardOwnerFlowCard(streamCard, message.chat.id);
         throw error;
       }
       if (docUrls.length === 0 && parseOnlineDocToolCall(reply)) {
@@ -5577,6 +5578,9 @@ export class ProxyRuntime {
         ? await streamCard.finalize(finalReply)
         : { result: "none" as const, truncated: false };
       const streamResult = finalized.result;
+      if (streamResult === "failed" && streamCard) {
+        this.discardOwnerFlowCard(streamCard, message.chat.id);
+      }
       let ok: boolean;
       if (streamResult === "card" && streamCard?.messageId) {
         await this.notificationService.recordReplyCard(message, finalReply, streamCard.messageId);
@@ -6721,6 +6725,15 @@ export class ProxyRuntime {
       if (!(await this.approvalService.isAuthorizedActor(action.actor))) {
         result = { ok: false, toast: "无权操作" };
       } else {
+        if (action.taskId) {
+          const flowCard = this.flowCardsById.get(action.taskId);
+          if (flowCard) {
+            this.flowCardsById.delete(action.taskId);
+            for (const [sessionId, item] of this.flowCardsBySession) {
+              if (item === flowCard) this.flowCardsBySession.delete(sessionId);
+            }
+          }
+        }
         if (action.messageId) {
           this.autoReplyNotifier.forgetCardByMessageId(action.messageId);
           if (action.messageId === this.modelAlertCardMessageId) {
@@ -8104,7 +8117,7 @@ export class ProxyRuntime {
     await flowCard.flushNow();
   }
 
-  private forgetOwnerFlowCard(card: FlowCard, chatId: string): void {
+  private removeOwnerFlowCardBindings(card: FlowCard, chatId: string): void {
     const cards = this.activeOwnerFlowCards.get(chatId);
     if (cards) {
       cards.delete(card);
@@ -8113,16 +8126,17 @@ export class ProxyRuntime {
     for (const [sessionId, item] of this.flowCardsBySession) {
       if (item === card) this.flowCardsBySession.delete(sessionId);
     }
-    const ids = [...this.flowCardsById.entries()]
-      .filter(([, item]) => item === card)
-      .map(([id]) => id);
-    if (ids.length === 0) return;
-    const cleanup = setTimeout(() => {
-      for (const id of ids) {
-        if (this.flowCardsById.get(id) === card) this.flowCardsById.delete(id);
-      }
-    }, 30 * 60_000);
-    cleanup.unref?.();
+  }
+
+  private forgetOwnerFlowCard(card: FlowCard, chatId: string): void {
+    this.removeOwnerFlowCardBindings(card, chatId);
+  }
+
+  private discardOwnerFlowCard(card: FlowCard, chatId: string): void {
+    this.removeOwnerFlowCardBindings(card, chatId);
+    for (const [id, item] of this.flowCardsById) {
+      if (item === card) this.flowCardsById.delete(id);
+    }
   }
 
   private createOwnerDmFlowCard(message: IncomingMessage): FlowCard | undefined {
