@@ -701,6 +701,26 @@ test("write preview retains formulas and rechecks the approved snapshot inside t
   assert.deepEqual(preview?.values, [["=1+1"]]);
   formula = "=4/2";
   const result = await reader.writeSheetRange(url, "s1", "A2", [["new"]], preview);
-  assert.equal(result?.verification, "conflict");
+  assert.equal(result?.verification, "not_written");
   assert.equal(puts, 0);
+});
+
+test("a lost PUT response is unknown and must not release the reservation", async () => {
+  let puts = 0;
+  const reader = new FeishuDocumentReader({
+    logger,
+    client: { async request(input: Record<string, unknown>) {
+      if (String(input.url).endsWith("/metainfo")) {
+        return { code: 0, data: { sheets: [{ sheet_id: "s1", row_count: 10, column_count: 2 }] } };
+      }
+      if (input.method === "PUT") {
+        puts++;
+        throw new Error("reply lost");
+      }
+      return { code: 0, data: { valueRange: { values: [["old"]] } } };
+    } },
+  });
+  const result = await reader.writeSheetRange("https://x.feishu.cn/sheets/Doc", "s1", "A2", [["new"]]);
+  assert.equal(puts, 1);
+  assert.equal(result?.verification, "unknown");
 });

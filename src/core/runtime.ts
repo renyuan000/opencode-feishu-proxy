@@ -484,6 +484,7 @@ export class ProxyRuntime {
     }
   >();
   private readonly resendingDocWrites = new Set<string>();
+  private readonly confirmingDocuments = new Set<string>();
   private readonly lastDocWriteRequests = new Map<
     string,
     Array<{
@@ -5485,15 +5486,15 @@ export class ProxyRuntime {
     }
     const ownerCommand = parseOwnerCommand(message.text);
     if (!ownerCommand) this.appendOwnerDmContext(sourceMessage);
-    if (await this.handleDraftCorrection(message)) {
+    if (!this.isDocWriteResendIntent(sourceMessage.text, message.chat.id) && await this.handleDraftCorrection(message)) {
       await this.markProcessed(message);
       return;
     }
-    if (await this.handleFileListRequest(message)) {
+    if (!ownerCommand && await this.handleFileListRequest(message)) {
       await this.markProcessed(message);
       return;
     }
-    if (await this.handleOwnerFileDeletionRequest(message)) {
+    if (!ownerCommand && await this.handleOwnerFileDeletionRequest(message)) {
       return;
     }
     const groupLookupReply = await this.handleGroupLookupIntent(message);
@@ -5524,11 +5525,7 @@ export class ProxyRuntime {
       this.activeMessageIds.delete(dedupKey);
       return;
     }
-    if (
-      message.sender.id === ownerId && this.isDocWriteResendIntent(sourceMessage.text) &&
-      (sourceMessage.text.includes("确认卡") || this.lastDocWriteRequests.has(message.chat.id) ||
-        this.hasPendingDocWrite(message.chat.id))
-    ) {
+    if (message.sender.id === ownerId && this.isDocWriteResendIntent(sourceMessage.text, message.chat.id)) {
       const controller = new AbortController();
       this.messageControllers.set(dedupKey, controller);
       try {
@@ -8596,7 +8593,7 @@ export class ProxyRuntime {
         );
         const sheets = info?.sheets ?? [];
         const sheet = chooseSheet(sheets, call.sheet);
-        if (!sheet) return "未找到目标工作表，未写入。请确认工作表名称和文档权限。";
+        if (!info?.token || !sheet) return "未找到目标工作表，未写入。请确认工作表名称和文档权限。";
         if (call.range?.includes("!") && !call.range.startsWith(`${sheet.id}!`)) {
           return "范围与目标工作表不一致，未写入。请确认工作表和范围。";
         }
@@ -8617,8 +8614,9 @@ export class ProxyRuntime {
           activeWriteKey = `sheet-op:${opId}`;
         }
         const confirmation = needsConfirmation
-          ? await this.confirmOnlineDocWrite(original, call, signal, sheet.title, previewLines)
+          ? await this.confirmOnlineDocWrite(info.token, original, call, signal, sheet.title, previewLines)
           : { confirmed: true };
+        if (confirmation.busy) return "该表格已有待确认操作，请先处理原卡片，再重新发起。";
         if (confirmation.interrupted) {
           return "服务已停止，未执行写入。";
         }
@@ -8648,6 +8646,7 @@ export class ProxyRuntime {
             error: confirmation.reason ?? "owner 未确认写入（已取消或超时）",
           };
           await this.auditOnlineDocToolCall(original, call, rejected);
+          if (confirmation.expired) return "确认已超时，未写入。可在首次超时后 30 分钟内回复“重发确认卡”。";
           toolResults.push(formatOnlineDocToolResult(call, rejected));
           receipt = "已取消写入，未修改在线表格。";
           continue;
@@ -8697,10 +8696,7 @@ export class ProxyRuntime {
             ) {
               throw new Error(unknownReceipt);
             }
-            this.outbound.add(activeWriteKey, chatId);
-            if (activeWriteKey !== writeKey) this.outbound.add(writeKey, chatId);
-            await this.outbound.flush();
-            stepSignal.throwIfAborted();
+            await this.reserveSheetWrite(chatId, [activeWriteKey, writeKey], stepSignal);
             reserved = true;
           },
         }),
@@ -8710,6 +8706,9 @@ export class ProxyRuntime {
         return { ok: false, action: call.action, error: toErrorMessage(error) };
       });
       await this.auditOnlineDocToolCall(original, call, result);
+      if (reserved && result.verification === "not_written") {
+        await this.releaseSheetReservation(chatId, [activeWriteKey, writeKey]);
+      }
       if (writeCard) {
         await this.updateDocWriteCard(
           writeCard,
@@ -8718,11 +8717,9 @@ export class ProxyRuntime {
             : this.buildDocWriteFailureView(writeCard.call, writeCard.sheetTitle, result.error ?? "未知错误"),
         );
       }
-      if (reserveAttempted && !reserved) {
-        return `${unknownReceipt} ${result.error ?? ""}`.trim();
-      }
+      if (reserveAttempted && !reserved) return result.error ?? "未写入表格。";
       if (reserved) {
-        if (!result.ok) return `${unknownReceipt} ${result.error ?? ""}`;
+        if (!result.ok) return this.sheetFailureReceipt(result, unknownReceipt);
         this.outbound.add(`${activeWriteKey}:done`, chatId);
         if (activeWriteKey !== writeKey) this.outbound.add(`${writeKey}:done`, chatId);
         await this.outbound.flush();
@@ -8731,6 +8728,31 @@ export class ProxyRuntime {
       toolResults.push(formatOnlineDocToolResult(call, result));
     }
     return "在线表格操作未完成。";
+  }
+
+  private async reserveSheetWrite(chatId: string, keys: string[], signal: AbortSignal): Promise<void> {
+    for (const key of new Set(keys)) this.outbound.add(key, chatId);
+    try {
+      await this.outbound.flush();
+      signal.throwIfAborted();
+    } catch (error) {
+      // The adapter has not been called. Only remove keys owned by this attempt.
+      await this.releaseSheetReservation(chatId, keys);
+      this.logger.warn("sheet reservation failed before dispatch", { error: toErrorMessage(error) });
+      throw new Error("写入预留失败或已取消，未写入表格。");
+    }
+  }
+
+  private async releaseSheetReservation(chatId: string, keys: string[]): Promise<void> {
+    for (const key of new Set(keys)) this.outbound.delete(key, chatId);
+    await this.outbound.flush().catch((error) => {
+      this.logger.warn("failed to persist sheet reservation cleanup", { error: toErrorMessage(error) });
+    });
+  }
+
+  private sheetFailureReceipt(result: OnlineDocToolResult, fallback: string): string {
+    if (result.verification && result.error) return result.error;
+    return `${fallback} ${result.error ?? ""}`.trim();
   }
 
   private async auditOnlineDocToolCall(
@@ -8748,6 +8770,7 @@ export class ProxyRuntime {
           url: call.url,
           ...(result.sheetId ? { sheetId: result.sheetId } : {}),
           ...(result.updatedRange ? { updatedRange: result.updatedRange } : {}),
+          ...(result.verification ? { verification: result.verification } : {}),
           ...(result.backupPath ? { backupPath: result.backupPath } : {}),
           ...(call.sheet ? { sheet: call.sheet } : {}),
           ...(call.range ? { range: call.range } : {}),
@@ -8828,7 +8851,7 @@ export class ProxyRuntime {
           ].join("\n"),
         },
       ],
-      footer: "未确认写入结果，请先核对表格内容。",
+      footer: "请根据上方原因处理，不会自动重试。",
       actions: [
         { label: "关闭", action: "card_dismiss", taskId: "__notice__", type: "default" },
       ],
@@ -8836,6 +8859,26 @@ export class ProxyRuntime {
   }
 
   private async confirmOnlineDocWrite(
+    documentToken: string,
+    original: IncomingMessage,
+    call: OnlineDocToolCall,
+    signal: AbortSignal,
+    sheetTitle: string,
+    previewLines: string[],
+  ) {
+    // Claim before the first await, including the time spent sending the card.
+    if (this.confirmingDocuments.has(documentToken)) {
+      return { confirmed: false, busy: true } as const;
+    }
+    this.confirmingDocuments.add(documentToken);
+    try {
+      return await this.waitForDocWriteDecision(original, call, signal, sheetTitle, previewLines);
+    } finally {
+      this.confirmingDocuments.delete(documentToken);
+    }
+  }
+
+  private async waitForDocWriteDecision(
     original: IncomingMessage,
     call: OnlineDocToolCall,
     signal: AbortSignal,
@@ -8843,6 +8886,7 @@ export class ProxyRuntime {
     previewLines: string[] = [],
   ): Promise<{
     confirmed: boolean;
+    busy?: false;
     reason?: string;
     interrupted?: boolean;
     expired?: boolean;
@@ -9055,13 +9099,12 @@ export class ProxyRuntime {
       JSON.stringify(current.values) !== JSON.stringify(snapshot.values);
   }
 
-  private isDocWriteResendIntent(text: string): boolean {
+  private isDocWriteResendIntent(text: string, chatId: string): boolean {
     const value = text.trim();
-    if (!value || value.length > 50) return false;
-    return (
-      /(重发|重新发|再发|重新发送|再发一次).{0,6}(确认卡|确认卡片)/.test(value) ||
-      /^(重发|重新发|再发|重新发送)(确认卡片?)?[。.!！]?$/.test(value)
-    );
+    const match = value.match(/^(?:请|麻烦|帮我|请帮我)?\s*(?:重发|重新发|再发|重新发送)(?:一下|一次)?\s*((?:表格写入|写入|表格)?确认卡片?)?[。.!！]?$/);
+    if (!match) return false;
+    return Boolean(match[1]) || this.hasPendingDocWrite(chatId) ||
+      (this.lastDocWriteRequests.get(chatId) ?? []).some((item) => Date.now() - item.savedAt <= 30 * 60_000);
   }
 
   private hasPendingDocWrite(chatId: string): boolean {
@@ -9128,8 +9171,12 @@ export class ProxyRuntime {
       return;
     }
     const confirmation = await this.confirmOnlineDocWrite(
-      message, last.call, signal, sheet.title, preview.previewLines,
+      last.documentToken, message, last.call, signal, sheet.title, preview.previewLines,
     );
+    if (confirmation.busy) {
+      await this.safeReply(message, "该表格已有待确认操作，请先处理原卡片。");
+      return;
+    }
     if (!confirmation.expired) {
       const remaining = (this.lastDocWriteRequests.get(chatId) ?? []).filter((item) => item.opId !== last.opId);
       if (remaining.length) this.lastDocWriteRequests.set(chatId, remaining);
@@ -9146,7 +9193,12 @@ export class ProxyRuntime {
         error: confirmation.reason ?? "owner 未确认写入（已取消或超时）",
       };
       await this.auditOnlineDocToolCall(message, last.call, rejected);
-      await this.safeReply(message, "已取消写入，未修改在线表格。");
+      const reply = confirmation.expired
+        ? Date.now() - last.savedAt <= 30 * 60_000
+          ? "确认已超时，未写入。可在首次超时后 30 分钟内再次重发确认卡。"
+          : "确认已超时，重发期限已过。请重新说明写入要求。"
+        : "已取消写入，未修改在线表格。";
+      await this.safeReply(message, reply);
       return;
     }
     const writeCard = confirmation.card
@@ -9178,9 +9230,7 @@ export class ProxyRuntime {
         if (this.outbound.has(writeKey, chatId) || this.outbound.has(`${writeKey}:cancelled`, chatId)) {
           throw new Error(unknownReceipt);
         }
-        this.outbound.add(writeKey, chatId);
-        await this.outbound.flush();
-        signal.throwIfAborted();
+        await this.reserveSheetWrite(chatId, [writeKey], signal);
         reserved = true;
       },
     }).catch((error): OnlineDocToolResult => {
@@ -9188,6 +9238,9 @@ export class ProxyRuntime {
       return { ok: false, action: last.call.action, error: toErrorMessage(error) };
     });
     await this.auditOnlineDocToolCall(message, last.call, result);
+    if (reserved && result.verification === "not_written") {
+      await this.releaseSheetReservation(chatId, [writeKey]);
+    }
     if (writeCard) {
       await this.updateDocWriteCard(
         writeCard,
@@ -9202,7 +9255,7 @@ export class ProxyRuntime {
     }
     if (reserved) {
       if (!result.ok) {
-        await this.safeReply(message, `${unknownReceipt} ${result.error ?? ""}`.trim());
+        await this.safeReply(message, this.sheetFailureReceipt(result, unknownReceipt));
         return;
       }
       this.outbound.add(`${writeKey}:done`, chatId);

@@ -33,7 +33,8 @@ export interface OnlineSheetReadResult {
   values: unknown[][];
 }
 
-export type OnlineSheetVerification = "verified" | "unknown" | "conflict";
+// not_written is the only failure that guarantees no remote mutation was sent.
+export type OnlineSheetVerification = "not_written" | "verified" | "unknown" | "conflict";
 
 export interface OnlineSheetWriteResult {
   url: string;

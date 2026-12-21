@@ -1,6 +1,6 @@
 import type { PlatformAdapter } from "./ports.js";
 import { parseJsonLoose } from "./relevance.js";
-import type { OnlineDocumentInfo, OnlineSheetReadResult } from "./online-doc.js";
+import type { OnlineDocumentInfo, OnlineSheetReadResult, OnlineSheetVerification } from "./online-doc.js";
 import { truncate } from "./util.js";
 
 export type OnlineDocToolAction =
@@ -33,7 +33,7 @@ export interface OnlineDocToolResult {
   updatedRange?: string;
   updatedCells?: number;
   backupPath?: string;
-  verification?: "verified" | "unknown" | "conflict";
+  verification?: OnlineSheetVerification;
   sheets?: NonNullable<OnlineDocumentInfo["sheets"]>;
   values?: unknown[][];
   headers?: string[];
@@ -452,9 +452,10 @@ export function isSheetWrite(call: OnlineDocToolCall): boolean {
 }
 
 function verificationError(
-  verification: "unknown" | "conflict",
+  verification: Exclude<OnlineSheetVerification, "verified">,
   backupPath?: string,
 ): string {
+  if (verification === "not_written") return "写入前检查未通过，未写入表格。请检查目标、原值和权限后重新发起。";
   const base =
     verification === "unknown"
       ? "无法核实目标区域，写入结果未知；未自动回滚，请先核对表格。"

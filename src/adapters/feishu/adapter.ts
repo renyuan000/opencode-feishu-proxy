@@ -592,18 +592,20 @@ export class FeishuAdapter implements PlatformAdapter {
     return this.documentReader.readSheetRange(url, sheet, range, forWrite);
   }
 
-  writeOnlineSheet(
+  async writeOnlineSheet(
     url: string,
     sheet: string | undefined,
     range: string | undefined,
     values: unknown[][],
     expected?: import("../../core/online-doc.js").OnlineSheetReadResult,
   ) {
-    return this.documentReader.writeSheetRange(url, sheet, range, values, expected);
+    const result = await this.documentReader.writeSheetRange(url, sheet, range, values, expected);
+    return result ?? { url, sheetId: sheet ?? "", range: range ?? "", verification: "not_written" as const };
   }
 
-  appendOnlineSheetRows(url: string, sheet: string | undefined, values: unknown[][]) {
-    return this.documentReader.appendSheetRows(url, sheet, values);
+  async appendOnlineSheetRows(url: string, sheet: string | undefined, values: unknown[][]) {
+    const result = await this.documentReader.appendSheetRows(url, sheet, values);
+    return result ?? { url, sheetId: sheet ?? "", verification: "not_written" as const };
   }
 
   async fetchResource(
