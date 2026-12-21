@@ -617,3 +617,110 @@ test("timed-out doc write keeps an expired card and 重发确认卡 re-sends con
     await rm(dir, { recursive: true, force: true, maxRetries: 3 });
   }
 });
+
+test("formula writes preview the resolved old value and abort when the old value is unreadable", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-online-doc-formula-"));
+  try {
+    const adapter = new Adapter();
+    const bridge = new Bridge();
+    bridge.responses = [
+      JSON.stringify({
+        tool: "feishu_sheet",
+        action: "formula",
+        url: SHEET_URL,
+        sheet: "日志",
+        range: "B2",
+        formula: "=SUM(A1:A2)",
+      }),
+      "已写入公式",
+      JSON.stringify({
+        tool: "feishu_sheet",
+        action: "formula",
+        url: SHEET_URL,
+        sheet: "日志",
+        range: "B2",
+        formula: "=SUM(A1:A2)",
+      }),
+      "已取消",
+    ];
+    const runtime = new ProxyRuntime({ platform: adapter, bridge, loaded: config(dir) });
+    await runtime.start();
+    const job = runtime.ingest(dm(`给 ${SHEET_URL} 的 B2 写公式 =SUM(A1:A2)`));
+    await waitFor(() => adapter.replies.length > 0);
+    const card = adapter.replies[0];
+    assert.equal(card?.kind, "card");
+    assert.match(JSON.stringify(card), /B2: 12\/19 → =SUM\(A1:A2\)/);
+    await (runtime as any).onAction({
+      platform: "feishu",
+      actionId: "formula_ok",
+      taskId: confirmTaskId(card),
+      action: "doc_write_confirm",
+      chatId: "p2p",
+      actor: { platform: "feishu", id: "owner" },
+    });
+    await job;
+    assert.equal(adapter.writes.length, 1);
+    assert.deepEqual(adapter.writes[0]?.values, [["=SUM(A1:A2)"]]);
+
+    const originalRead = adapter.readOnlineSheet.bind(adapter);
+    (adapter as any).readOnlineSheet = async () => undefined;
+    const before = adapter.replies.length;
+    await runtime.ingest(dm(`再给 ${SHEET_URL} 的 B2 写公式 =SUM(A1:A2)`));
+    assert.equal(adapter.writes.length, 1);
+    assert.match(JSON.stringify(adapter.replies.slice(before)), /无法读取目标区域原值/);
+    adapter.readOnlineSheet = originalRead;
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test("resending a timed-out write re-reads changed old values before confirming", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-online-doc-resend-refresh-"));
+  try {
+    const adapter = new Adapter();
+    const bridge = new Bridge();
+    bridge.responses = [
+      JSON.stringify({
+        tool: "feishu_sheet",
+        action: "write",
+        url: SHEET_URL,
+        sheet: "日志",
+        range: "B2",
+        values: [["42"]],
+      }),
+      "确认已超时，未修改表格。",
+    ];
+    const runtime = new ProxyRuntime({ platform: adapter, bridge, loaded: config(dir) });
+    (runtime as any).docWriteConfirmTimeoutMs = 30;
+    await runtime.start();
+    await runtime.ingest(dm(`把 ${SHEET_URL} 这个表的 B2 改成 42`));
+    const originalRead = adapter.readOnlineSheet.bind(adapter);
+    adapter.readOnlineSheet = async (url, sheet, range) => {
+      const result = await originalRead(url, sheet, range);
+      return result ? { ...result, values: [["99"]] } : result;
+    };
+    const before = adapter.replies.length;
+    const resendJob = runtime.ingest(dm("重发确认卡"));
+    await waitFor(() => adapter.replies.length > before);
+    const card = adapter.replies
+      .slice(before)
+      .find((item) => item.kind === "card" && JSON.stringify(item).includes("doc_write_confirm"));
+    assert.ok(card);
+    assert.match(JSON.stringify(card), /B2: 99 → 42/);
+    await (runtime as any).onAction({
+      platform: "feishu",
+      actionId: "confirm_resend_refresh",
+      taskId: confirmTaskId(card),
+      action: "doc_write_confirm",
+      chatId: "p2p",
+      actor: { platform: "feishu", id: "owner" },
+    });
+    await resendJob;
+    assert.equal(adapter.writes.length, 1);
+    assert.deepEqual(adapter.writes[0]?.values, [["42"]]);
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});

@@ -32,12 +32,15 @@ export interface OnlineSheetReadResult {
   values: unknown[][];
 }
 
+export type OnlineSheetVerification = "verified" | "unknown" | "conflict";
+
 export interface OnlineSheetWriteResult {
   url: string;
   sheetId: string;
   range: string;
   updatedCells?: number;
   backupPath?: string;
+  verification?: OnlineSheetVerification;
 }
 
 export interface OnlineSheetAppendResult {
@@ -45,4 +48,5 @@ export interface OnlineSheetAppendResult {
   sheetId: string;
   updatedRange?: string;
   backupPath?: string;
+  verification?: OnlineSheetVerification;
 }

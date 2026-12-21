@@ -483,9 +483,11 @@ export class ProxyRuntime {
   private readonly lastDocWriteRequests = new Map<
     string,
     Array<{
+      opId: string;
       call: OnlineDocToolCall;
       sheetTitle: string;
       previewLines: string[];
+      oldValues?: unknown[][];
       allowedUrls: string[];
       savedAt: number;
     }>
@@ -8481,6 +8483,7 @@ export class ProxyRuntime {
       if (finalStep) return receipt ?? "已达到表格操作次数上限，未执行最后一次请求。";
       signal.throwIfAborted();
       let writeCard: { chatId: string; messageId?: string; sheetTitle: string; call: OnlineDocToolCall } | undefined;
+      let activeWriteKey = writeKey;
       if (isSheetWrite(call) && urls.includes(normalizeFeishuDocUrl(call.url))) {
         // Bind the preview and the eventual request to an ID, not a tab index
         // that could change while the owner is reading the confirmation card.
@@ -8499,23 +8502,20 @@ export class ProxyRuntime {
           !extractFeishuDocUrls(original.text).includes(normalizeFeishuDocUrl(call.url));
         let previewLines: string[] = [];
         let previewOldValues: unknown[][] | undefined;
-        if (needsConfirmation && call.range && call.values && this.options.platform.readOnlineSheet) {
-          const old = await this.enqueueDmStep(original, signal, () =>
-            this.options.platform.readOnlineSheet!(call.url, sheet.id, call.range),
-          );
-          previewOldValues = old?.values;
-          previewLines = buildSheetDiffLines(call.range, call.values, old?.values);
-        } else if (needsConfirmation && (call.action === "append" || call.action === "append_row")) {
-          previewLines = await this.enqueueDmStep(original, signal, () =>
-            buildAppendPreviewLines(this.options.platform, call.url, call),
-          ).catch(() => [] as string[]);
-        }
         if (needsConfirmation) {
+          const preview = await this.prepareDocWritePreview(original, signal, call);
+          if (!preview.ok) return preview.error;
+          previewLines = preview.previewLines;
+          previewOldValues = preview.oldValues;
+          const opId = `docwrite_op_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+          activeWriteKey = `sheet-op:${opId}`;
           const pending = this.lastDocWriteRequests.get(chatId) ?? [];
           pending.push({
+            opId,
             call: structuredClone(call),
             sheetTitle: sheet.title,
             previewLines,
+            ...(previewOldValues ? { oldValues: previewOldValues } : {}),
             allowedUrls: urls,
             savedAt: Date.now(),
           });
@@ -8530,6 +8530,9 @@ export class ProxyRuntime {
         }
         if (!confirmation.confirmed) {
           this.outbound.add(`${writeKey}:cancelled`, chatId);
+          if (activeWriteKey !== writeKey && !confirmation.expired) {
+            this.outbound.add(`${activeWriteKey}:cancelled`, chatId);
+          }
           await this.outbound.flush();
           const rejected: OnlineDocToolResult = {
             ok: false,
@@ -8543,17 +8546,24 @@ export class ProxyRuntime {
           continue;
         }
         if (
+          needsConfirmation &&
           confirmation.confirmed &&
-          call.range &&
-          previewOldValues &&
-          this.options.platform.readOnlineSheet
+          (await this.docWriteTargetChanged(original, signal, call, {
+            previewLines,
+            ...(previewOldValues ? { oldValues: previewOldValues } : {}),
+          }))
         ) {
-          const current = await this.enqueueDmStep(original, signal, () =>
-            this.options.platform.readOnlineSheet!(call.url, sheet.id, call.range!),
-          );
-          if (JSON.stringify(current?.values ?? []) !== JSON.stringify(previewOldValues)) {
-            return "表格内容在确认期间已变化，已中止写入；请重新发起。";
+          if (confirmation.card) {
+            await this.updateDocWriteCard(
+              confirmation.card,
+              this.buildDocWriteFailureView(
+                call,
+                sheet.title,
+                "表格内容在确认期间已变化，已中止写入。",
+              ),
+            );
           }
+          return "表格内容在确认期间已变化，已中止写入；请重新发起。";
         }
         if (confirmation.card) {
           writeCard = {
@@ -8572,8 +8582,14 @@ export class ProxyRuntime {
           beforeWrite: async () => {
             stepSignal.throwIfAborted();
             reserveAttempted = true;
-            if (this.outbound.has(writeKey, chatId)) throw new Error(unknownReceipt);
-            this.outbound.add(writeKey, chatId);
+            if (
+              this.outbound.has(activeWriteKey, chatId) ||
+              (activeWriteKey !== writeKey && this.outbound.has(writeKey, chatId))
+            ) {
+              throw new Error(unknownReceipt);
+            }
+            this.outbound.add(activeWriteKey, chatId);
+            if (activeWriteKey !== writeKey) this.outbound.add(writeKey, chatId);
             await this.outbound.flush();
             stepSignal.throwIfAborted();
             reserved = true;
@@ -8598,7 +8614,8 @@ export class ProxyRuntime {
       }
       if (reserved) {
         if (!result.ok) return `${unknownReceipt} ${result.error ?? ""}`;
-        this.outbound.add(`${writeKey}:done`, chatId);
+        this.outbound.add(`${activeWriteKey}:done`, chatId);
+        if (activeWriteKey !== writeKey) this.outbound.add(`${writeKey}:done`, chatId);
         await this.outbound.flush();
         this.removeLastDocWriteRequest(chatId, call);
         receipt = `已写入在线表格：${result.updatedRange ?? result.range ?? result.sheetId ?? call.action}`;
@@ -8720,6 +8737,7 @@ export class ProxyRuntime {
     confirmed: boolean;
     reason?: string;
     interrupted?: boolean;
+    expired?: boolean;
     card?: { chatId: string; messageId?: string };
   }> {
     const render = this.options.platform.renderNotification?.bind(
@@ -8809,7 +8827,12 @@ export class ProxyRuntime {
           .recallMessage(`user:${this.ownerOpenId() ?? ""}`, sent.messageId)
           .catch(() => undefined);
       };
-      const finish = (confirmed: boolean, reason?: string, interrupted = false) => {
+      const finish = (
+        confirmed: boolean,
+        reason?: string,
+        interrupted = false,
+        expired = false,
+      ) => {
         const entry = this.docWriteConfirmations.get(id);
         if (!entry) return;
         this.docWriteConfirmations.delete(id);
@@ -8819,6 +8842,7 @@ export class ProxyRuntime {
           confirmed,
           ...(reason ? { reason } : {}),
           ...(interrupted ? { interrupted: true } : {}),
+          ...(expired ? { expired: true } : {}),
           ...(confirmed && sent.messageId
             ? { card: { chatId: original.chat.id, messageId: sent.messageId } }
             : {}),
@@ -8836,7 +8860,7 @@ export class ProxyRuntime {
         }
       };
       const timer = setTimeout(() => {
-        finish(false, "owner 未确认写入（已超时）");
+        finish(false, "owner 未确认写入（已超时）", false, true);
         if (sent.messageId) {
           void this.updateDocWriteCard(
             { chatId: original.chat.id, messageId: sent.messageId },
@@ -8859,6 +8883,72 @@ export class ProxyRuntime {
       if (signal.aborted || !this.started) onAbort();
       else signal.addEventListener("abort", onAbort, { once: true });
     });
+  }
+
+  private async prepareDocWritePreview(
+    original: IncomingMessage,
+    signal: AbortSignal,
+    call: OnlineDocToolCall,
+  ): Promise<
+    | { ok: true; previewLines: string[]; oldValues?: unknown[][] }
+    | { ok: false; error: string }
+  > {
+    if (call.action === "append" || call.action === "append_row") {
+      const lines = await this.enqueueDmStep(original, signal, () =>
+        buildAppendPreviewLines(this.options.platform, call.url, call),
+      ).catch(() => undefined);
+      if (!lines || lines.length === 0) {
+        return { ok: false, error: "无法读取追加目标表头或最后数据行，已中止写入，请稍后重试。" };
+      }
+      return { ok: true, previewLines: lines };
+    }
+    if (call.action !== "write" && call.action !== "formula") {
+      return { ok: true, previewLines: [] };
+    }
+    if (!call.range || !call.values) {
+      return { ok: false, error: "写入请求缺少范围或写入值，已中止写入。" };
+    }
+    if (!this.options.platform.readOnlineSheet) {
+      return { ok: true, previewLines: [] };
+    }
+    const old = await this.enqueueDmStep(original, signal, () =>
+      this.options.platform.readOnlineSheet!(call.url, call.sheet, call.range),
+    ).catch(() => undefined);
+    if (!old) {
+      return { ok: false, error: "无法读取目标区域原值，已中止写入，请稍后重试。" };
+    }
+    return {
+      ok: true,
+      previewLines: buildSheetDiffLines(call.range, call.values, old.values),
+      oldValues: old.values,
+    };
+  }
+
+  private async docWriteTargetChanged(
+    original: IncomingMessage,
+    signal: AbortSignal,
+    call: OnlineDocToolCall,
+    expected: { previewLines: string[]; oldValues?: unknown[][] },
+  ): Promise<boolean> {
+    if (call.action === "append" || call.action === "append_row") {
+      const preview = await this.prepareDocWritePreview(original, signal, call);
+      return (
+        !preview.ok ||
+        JSON.stringify(preview.previewLines) !== JSON.stringify(expected.previewLines)
+      );
+    }
+    if (
+      (call.action === "write" || call.action === "formula") &&
+      expected.oldValues &&
+      call.range &&
+      this.options.platform.readOnlineSheet
+    ) {
+      const current = await this.enqueueDmStep(original, signal, () =>
+        this.options.platform.readOnlineSheet!(call.url, call.sheet, call.range),
+      ).catch(() => undefined);
+      return JSON.stringify(current?.values ?? []) !== JSON.stringify(expected.oldValues);
+    }
+    return false;
   }
 
   private removeLastDocWriteRequest(chatId: string, call: OnlineDocToolCall): void {
@@ -8898,7 +8988,7 @@ export class ProxyRuntime {
       await this.safeReply(message, "没有可重发的表格写入确认；请重新说明要修改的内容。");
       return;
     }
-    const writeKey = `sheet:${message.platform}:${message.messageId}`;
+    const writeKey = `sheet-op:${last.opId}`;
     const unknownReceipt = "表格写入结果未确认，已停止自动重试。请先核对表格，避免重复写入。";
     if (this.outbound.has(`${writeKey}:done`, chatId)) {
       await this.safeReply(message, "该消息已写入在线表格，未重复写入。");
@@ -8908,6 +8998,19 @@ export class ProxyRuntime {
       await this.safeReply(message, unknownReceipt);
       return;
     }
+    if (this.outbound.has(`${writeKey}:cancelled`, chatId)) {
+      await this.safeReply(message, "该次写入已取消，未修改表格；如需写入请重新发起。");
+      return;
+    }
+    const preview = await this.prepareDocWritePreview(message, signal, last.call);
+    if (!preview.ok) {
+      await this.safeReply(message, preview.error);
+      return;
+    }
+    last.previewLines = preview.previewLines;
+    if (preview.oldValues) last.oldValues = preview.oldValues;
+    else delete last.oldValues;
+    last.savedAt = Date.now();
     const confirmation = await this.confirmOnlineDocWrite(
       message,
       last.call,
@@ -8920,7 +9023,7 @@ export class ProxyRuntime {
       return;
     }
     if (!confirmation.confirmed) {
-      this.outbound.add(`${writeKey}:cancelled`, chatId);
+      if (!confirmation.expired) this.outbound.add(`${writeKey}:cancelled`, chatId);
       await this.outbound.flush();
       const rejected: OnlineDocToolResult = {
         ok: false,
@@ -8935,6 +9038,25 @@ export class ProxyRuntime {
     const writeCard = confirmation.card
       ? { ...confirmation.card, sheetTitle: last.sheetTitle, call: last.call }
       : undefined;
+    if (
+      await this.docWriteTargetChanged(message, signal, last.call, {
+        previewLines: last.previewLines,
+        ...(last.oldValues ? { oldValues: last.oldValues } : {}),
+      })
+    ) {
+      if (writeCard) {
+        await this.updateDocWriteCard(
+          writeCard,
+          this.buildDocWriteFailureView(
+            last.call,
+            last.sheetTitle,
+            "表格内容在确认期间已变化，已中止写入。",
+          ),
+        );
+      }
+      await this.safeReply(message, "表格内容在确认期间已变化，已中止写入；请重新发起。");
+      return;
+    }
     let reserved = false;
     const result = await executeOnlineDocToolCall(this.options.platform, last.call, {
       allowedUrls: last.allowedUrls,

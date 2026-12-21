@@ -33,6 +33,7 @@ export interface OnlineDocToolResult {
   updatedRange?: string;
   updatedCells?: number;
   backupPath?: string;
+  verification?: "verified" | "unknown" | "conflict";
   sheets?: NonNullable<OnlineDocumentInfo["sheets"]>;
   values?: unknown[][];
   headers?: string[];
@@ -167,6 +168,9 @@ export function parseOnlineDocToolCall(raw: string): OnlineDocToolCall | undefin
   }
   if (typeof record.formula === "string" && record.formula.trim()) {
     call.formula = record.formula.trim();
+    if (call.action === "formula" && call.formula.startsWith("=")) {
+      call.values = [[call.formula]];
+    }
   }
   return call;
 }
@@ -447,6 +451,17 @@ export function isSheetWrite(call: OnlineDocToolCall): boolean {
   return ["write", "formula", "append", "append_row"].includes(call.action);
 }
 
+function verificationError(
+  verification: "unknown" | "conflict",
+  backupPath?: string,
+): string {
+  const base =
+    verification === "unknown"
+      ? "写入请求已发出，但写入后回读校验失败，结果未知；未自动回滚，请先核对表格。"
+      : "写入后回读发现内容与预期不一致，可能被他人同时修改；未自动回滚，请先核对表格。";
+  return backupPath ? `${base} 备份：${backupPath}` : base;
+}
+
 export async function executeOnlineDocToolCall(
   platform: PlatformAdapter,
   call: OnlineDocToolCall,
@@ -517,7 +532,21 @@ export async function executeOnlineDocToolCall(
       }
       await input.beforeWrite?.();
       const result = await platform.appendOnlineSheetRows(url, structure.sheetId, rows);
-      if (!result) return { ok: false, action: "append_row", url, error: "追加在线表格失败或校验未通过已回滚，请检查目标行是否为空、合并单元格、权限或协作者编辑权限" };
+      if (!result) return { ok: false, action: "append_row", url, error: "追加在线表格失败，未修改或结果未知；请检查目标行是否为空、合并单元格、权限或协作者编辑权限，并先核对表格" };
+      if (result.verification && result.verification !== "verified") {
+        return {
+          ok: false,
+          action: "append_row",
+          url,
+          sheetId: result.sheetId,
+          ...(structure.sheetTitle ? { sheetTitle: structure.sheetTitle } : {}),
+          headers,
+          ...(result.updatedRange ? { updatedRange: result.updatedRange } : {}),
+          ...(result.backupPath ? { backupPath: result.backupPath } : {}),
+          verification: result.verification,
+          error: verificationError(result.verification, result.backupPath),
+        };
+      }
       return {
         ok: true,
         action: "append_row",
@@ -527,6 +556,7 @@ export async function executeOnlineDocToolCall(
         headers,
         ...(result.updatedRange ? { updatedRange: result.updatedRange } : {}),
         ...(result.backupPath ? { backupPath: result.backupPath } : {}),
+        ...(result.verification ? { verification: result.verification } : {}),
       };
     }
     if (call.action === "read") {
@@ -618,7 +648,20 @@ export async function executeOnlineDocToolCall(
           ok: false,
           action: call.action,
           url,
-          error: "写入在线表格失败或校验未通过已回滚，请检查范围、合并单元格、权限或协作者编辑权限",
+          error: "写入在线表格失败，未修改或结果未知；请检查范围、合并单元格、权限或协作者编辑权限，并先核对表格",
+        };
+      }
+      if (result.verification && result.verification !== "verified") {
+        return {
+          ok: false,
+          action: call.action,
+          url,
+          sheetId: result.sheetId,
+          range: result.range,
+          ...(result.updatedCells !== undefined ? { updatedCells: result.updatedCells } : {}),
+          ...(result.backupPath ? { backupPath: result.backupPath } : {}),
+          verification: result.verification,
+          error: verificationError(result.verification, result.backupPath),
         };
       }
       return {
@@ -629,6 +672,7 @@ export async function executeOnlineDocToolCall(
         range: result.range,
         ...(result.updatedCells !== undefined ? { updatedCells: result.updatedCells } : {}),
         ...(result.backupPath ? { backupPath: result.backupPath } : {}),
+        ...(result.verification ? { verification: result.verification } : {}),
       };
     }
     if (call.action === "append") {
@@ -644,7 +688,19 @@ export async function executeOnlineDocToolCall(
       }
       await input.beforeWrite?.();
       const result = await platform.appendOnlineSheetRows(url, call.sheet, call.values);
-      if (!result) return { ok: false, action: "append", url, error: "追加在线表格失败或校验未通过已回滚，请检查目标行是否为空、合并单元格、权限或协作者编辑权限" };
+      if (!result) return { ok: false, action: "append", url, error: "追加在线表格失败，未修改或结果未知；请检查目标行是否为空、合并单元格、权限或协作者编辑权限，并先核对表格" };
+      if (result.verification && result.verification !== "verified") {
+        return {
+          ok: false,
+          action: "append",
+          url,
+          sheetId: result.sheetId,
+          ...(result.updatedRange ? { updatedRange: result.updatedRange } : {}),
+          ...(result.backupPath ? { backupPath: result.backupPath } : {}),
+          verification: result.verification,
+          error: verificationError(result.verification, result.backupPath),
+        };
+      }
       return {
         ok: true,
         action: "append",
@@ -652,6 +708,7 @@ export async function executeOnlineDocToolCall(
         sheetId: result.sheetId,
         ...(result.updatedRange ? { updatedRange: result.updatedRange } : {}),
         ...(result.backupPath ? { backupPath: result.backupPath } : {}),
+        ...(result.verification ? { verification: result.verification } : {}),
       };
     }
     return { ok: false, url, error: "不支持的操作" };

@@ -440,7 +440,7 @@ test("writeSheetRange validates dimensions and aborts when previous value read f
   assert.equal(puts, 0);
 });
 
-test("writeSheetRange rolls back when read-back verification fails", async () => {
+test("writeSheetRange reports conflict without overwriting when read-back differs", async () => {
   const puts: Array<{ range: string; values: unknown[][] }> = [];
   let mutated = false;
   const reader = new FeishuDocumentReader({
@@ -469,9 +469,97 @@ test("writeSheetRange rolls back when read-back verification fails", async () =>
     },
   });
   const result = await reader.writeSheetRange("https://x.feishu.cn/sheets/Verify", "日志", "A2", [["new"]]);
-  assert.equal(result, undefined);
-  assert.equal(puts.length, 2);
-  assert.deepEqual(puts[1]?.values, [["old"]]);
+  assert.equal(result?.verification, "conflict");
+  assert.equal(puts.length, 1);
+});
+
+test("writeSheetRange reports unknown without overwriting when read-back fails", async () => {
+  const puts: Array<{ range: string; values: unknown[][] }> = [];
+  let failRead = false;
+  const reader = new FeishuDocumentReader({
+    logger,
+    client: {
+      async request(input: Record<string, unknown>) {
+        const url = String(input.url ?? "");
+        if (url.includes("/metainfo")) {
+          return { code: 0, data: { sheets: [{ sheet_id: "s1", title: "日志", row_count: 20, column_count: 3 }] } };
+        }
+        if (input.method === "GET" && url.includes("/values/")) {
+          if (failRead) return { code: 1770002, msg: "read failed" };
+          return { code: 0, data: { valueRange: { values: [["old"]] } } };
+        }
+        if (input.method === "PUT") {
+          const data = input.data as { valueRange: { range: string; values: unknown[][] } };
+          puts.push(data.valueRange);
+          failRead = true;
+          return { code: 0, data: { updatedCells: 1 } };
+        }
+        return { code: 0, data: {} };
+      },
+    },
+  });
+  const result = await reader.writeSheetRange("https://x.feishu.cn/sheets/Verify", "日志", "A2", [["new"]]);
+  assert.equal(result?.verification, "unknown");
+  assert.equal(puts.length, 1);
+});
+
+test("writeSheetRange aborts when the formula read fails", async () => {
+  let puts = 0;
+  const reader = new FeishuDocumentReader({
+    logger,
+    client: {
+      async request(input: Record<string, unknown>) {
+        const url = String(input.url ?? "");
+        if (url.includes("/metainfo")) {
+          return { code: 0, data: { sheets: [{ sheet_id: "s1", title: "日志", row_count: 20, column_count: 3 }] } };
+        }
+        if (input.method === "GET" && url.includes("/values/")) {
+          const params = (input.params ?? {}) as Record<string, unknown>;
+          if (params.valueRenderOption === "Formula") return { code: 1770002, msg: "formula failed" };
+          return { code: 0, data: { valueRange: { values: [["old"]] } } };
+        }
+        if (input.method === "PUT") {
+          puts += 1;
+          return { code: 0, data: { updatedCells: 1 } };
+        }
+        return { code: 0, data: {} };
+      },
+    },
+  });
+  assert.equal(await reader.writeSheetRange("https://x.feishu.cn/sheets/Verify", "日志", "A2", [["new"]]), undefined);
+  assert.equal(puts, 0);
+});
+
+test("appendSheetRows refuses to write when the last data row cannot be determined", async () => {
+  let puts = 0;
+  const reader = new FeishuDocumentReader({
+    logger,
+    client: {
+      async request(input: Record<string, unknown>) {
+        const url = String(input.url ?? "");
+        if (url.includes("/metainfo")) {
+          return { code: 0, data: { sheets: [{ sheet_id: "s1", title: "日志", row_count: 1000, column_count: 2 }] } };
+        }
+        if (input.method === "GET" && url.includes("/values/")) {
+          const full = decodeURIComponent(url.split("/values/")[1] ?? "");
+          if (full.includes("!A1:")) {
+            return { code: 0, data: { valueRange: { values: [["日期", "事项"], ["2026/12/18", "旧记录"]] } } };
+          }
+          return { code: 1770002, msg: "read failed" };
+        }
+        if (input.method === "PUT") {
+          puts += 1;
+          return { code: 0, data: { updatedCells: 1 } };
+        }
+        return { code: 0, data: {} };
+      },
+    },
+  });
+  assert.equal(
+    await reader.appendSheetRows("https://x.feishu.cn/sheets/UnknownRow", "日志", [["2026/12/20", "新增"]]),
+    undefined,
+  );
+  assert.equal(puts, 0);
 });
 
 test("buildSheetDiffLines shows old to new cell changes", async () => {

@@ -349,7 +349,7 @@ export class FeishuDocumentReader {
     const raw = await this.readRangeValues(token, fullRange, { raw: true });
     if (!raw) return undefined;
     const formula = await this.readRangeValues(token, fullRange, { render: "Formula" });
-    if (!formula) return raw;
+    if (!formula) return undefined;
     return raw.map((row, rowIndex) =>
       (Array.isArray(row) ? row : []).map((cell, cellIndex) => {
         const value = formula[rowIndex]?.[cellIndex];
@@ -513,7 +513,7 @@ export class FeishuDocumentReader {
     token: string,
     sheet: OnlineSheetInfo,
     columns: number,
-  ): Promise<number> {
+  ): Promise<number | undefined> {
     const rowCount = Math.max(1, sheet.rowCount ?? 1000);
     const lastColumn = columnLetter(columns);
     const rowsPerRead = Math.max(1, Math.min(500, Math.floor(5000 / Math.max(1, columns))));
@@ -525,21 +525,21 @@ export class FeishuDocumentReader {
         token,
         `${sheet.id}!A${start}:${lastColumn}${end}`,
       );
-      if (values) {
-        for (let index = values.length - 1; index >= 0; index -= 1) {
-          const row = values[index];
-          if (
-            Array.isArray(row) &&
-            row.some((cell) => cell !== null && cell !== undefined && String(cell).trim() !== "")
-          ) {
-            lastDataRow = start + index;
-            break;
-          }
+      if (!values) return undefined;
+      for (let index = values.length - 1; index >= 0; index -= 1) {
+        const row = values[index];
+        if (
+          Array.isArray(row) &&
+          row.some((cell) => cell !== null && cell !== undefined && String(cell).trim() !== "")
+        ) {
+          lastDataRow = start + index;
+          break;
         }
       }
       if (lastDataRow > 0) break;
       end = start - 1;
     }
+    if (lastDataRow === 0 && end >= 1) return undefined;
     for (const merge of sheet.merges ?? []) {
       const grid = this.mergeRange(merge);
       if (grid.startRow <= lastDataRow && grid.endRow > lastDataRow) {
@@ -722,19 +722,24 @@ export class FeishuDocumentReader {
         return undefined;
       }
       const actual = await this.readValuesForWrite(target.token, fullRange);
-      if (!actual || !this.rowsMatch(actual, values)) {
-        this.options.logger.warn("Feishu sheet write verification failed; restoring backup", {
+      const verification = !actual
+        ? "unknown"
+        : this.rowsMatch(actual, values)
+          ? "verified"
+          : "conflict";
+      if (verification !== "verified") {
+        this.options.logger.warn("Feishu sheet write verification did not pass; not rolling back", {
           url,
           range: fullRange,
           backupPath,
+          verification,
         });
-        await this.writeValues(target.token, fullRange, previous).catch(() => undefined);
-        return undefined;
       }
       return {
         url,
         sheetId: sheet.id,
         range: fullRange,
+        verification,
         ...(written.updatedCells !== undefined ? { updatedCells: written.updatedCells } : {}),
         ...(backupPath ? { backupPath } : {}),
       };
@@ -771,6 +776,12 @@ export class FeishuDocumentReader {
       const columns = await this.detectTableColumns(target.token, sheet);
       const lastColumn = columnLetter(width);
       const lastDataRow = await this.findLastDataRow(target.token, sheet, columns);
+      if (lastDataRow === undefined) {
+        this.options.logger.warn("Feishu sheet append aborted: last data row is unknown", {
+          url,
+        });
+        return undefined;
+      }
       const startRow = lastDataRow + 1;
       const endRow = startRow + values.length - 1;
       if (endRow > Math.max(1, sheet.rowCount ?? endRow)) {
@@ -851,19 +862,24 @@ export class FeishuDocumentReader {
         return undefined;
       }
       const actual = await this.readValuesForWrite(target.token, fullRange);
-      if (!actual || !this.rowsMatch(actual, values)) {
-        this.options.logger.warn("Feishu sheet append verification failed; restoring backup", {
+      const verification = !actual
+        ? "unknown"
+        : this.rowsMatch(actual, values)
+          ? "verified"
+          : "conflict";
+      if (verification !== "verified") {
+        this.options.logger.warn("Feishu sheet append verification did not pass; not rolling back", {
           url,
           range: fullRange,
           backupPath,
+          verification,
         });
-        await this.writeValues(target.token, fullRange, previous).catch(() => undefined);
-        return undefined;
       }
       return {
         url,
         sheetId: sheet.id,
         updatedRange: fullRange,
+        verification,
         ...(backupPath ? { backupPath } : {}),
       };
     } catch (error) {
