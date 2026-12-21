@@ -28,7 +28,7 @@ export interface OnlineSheetReadResult {
     range: string;
     values: unknown[][];
 }
-export type OnlineSheetVerification = "verified" | "unknown" | "conflict";
+export type OnlineSheetVerification = "not_written" | "verified" | "unknown" | "conflict";
 export interface OnlineSheetWriteResult {
     url: string;
     sheetId: string;

@@ -114,6 +114,7 @@ export declare class TaskStateDb {
         terminalDays: number;
         archivedDays: number;
     }): string[];
+    purgedTaskIds(): string[];
     listTombstones(limit?: number): TaskTombstoneRecord[];
     findTombstoneByMessage(messageId: string): TaskTombstoneRecord | undefined;
     findTombstoneByTask(taskId: string): TaskTombstoneRecord | undefined;

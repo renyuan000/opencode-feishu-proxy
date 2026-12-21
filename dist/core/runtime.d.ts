@@ -135,6 +135,7 @@ export declare class ProxyRuntime {
     private readonly ownerDocLinks;
     private readonly docWriteConfirmations;
     private readonly resendingDocWrites;
+    private readonly confirmingDocuments;
     private readonly lastDocWriteRequests;
     private docWriteConfirmTimeoutMs;
     private mentionDecisionsLoaded;
@@ -240,6 +241,7 @@ export declare class ProxyRuntime {
     private handleQuestionReply;
     private handlePermissionReply;
     private handleTaskAdminIntent;
+    private manageOwnerMemory;
     private handleOwnerCommand;
     private notifyBlockedDirect;
     private handleDraftCorrection;
@@ -334,11 +336,15 @@ export declare class ProxyRuntime {
     private ownerDmDocUrls;
     private todayWorkLogContext;
     private askOwnerDmWithDocTools;
+    private reserveSheetWrite;
+    private releaseSheetReservation;
+    private sheetFailureReceipt;
     private auditOnlineDocToolCall;
     private updateDocWriteCard;
     private buildDocWriteResultView;
     private buildDocWriteFailureView;
     private confirmOnlineDocWrite;
+    private waitForDocWriteDecision;
     private prepareDocWritePreview;
     private docWriteTargetChanged;
     private isDocWriteResendIntent;

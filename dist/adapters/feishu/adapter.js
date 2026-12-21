@@ -498,11 +498,13 @@ export class FeishuAdapter {
     readOnlineSheet(url, sheet, range, forWrite = false) {
         return this.documentReader.readSheetRange(url, sheet, range, forWrite);
     }
-    writeOnlineSheet(url, sheet, range, values, expected) {
-        return this.documentReader.writeSheetRange(url, sheet, range, values, expected);
+    async writeOnlineSheet(url, sheet, range, values, expected) {
+        const result = await this.documentReader.writeSheetRange(url, sheet, range, values, expected);
+        return result ?? { url, sheetId: sheet ?? "", range: range ?? "", verification: "not_written" };
     }
-    appendOnlineSheetRows(url, sheet, values) {
-        return this.documentReader.appendSheetRows(url, sheet, values);
+    async appendOnlineSheetRows(url, sheet, values) {
+        const result = await this.documentReader.appendSheetRows(url, sheet, values);
+        return result ?? { url, sheetId: sheet ?? "", verification: "not_written" };
     }
     async fetchResource(messageId, key, kind = "image") {
         const resource = this.client.im?.v1?.messageResource;

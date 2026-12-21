@@ -45,6 +45,7 @@ export interface OwnerCommandServiceOptions {
     listOwnerTargets(): string;
     selectOwnerTarget(arg: string): string;
     getGroupKnowledge(arg: string): Promise<string>;
+    manageMemory?(message: IncomingMessage, arg: string): Promise<string>;
     logger: Logger;
 }
 export declare class OwnerCommandService {

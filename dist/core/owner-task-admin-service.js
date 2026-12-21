@@ -367,7 +367,7 @@ export class OwnerTaskAdminService {
     async purgeTaskIds(ids, reason, cardMessageIds = []) {
         const purged = this.options.taskLinks.purgeTaskIds(ids, reason, cardMessageIds);
         for (const item of purged) {
-            this.options.forgetTask(item.chatId, item.taskId);
+            await this.options.forgetTask(item.chatId, item.taskId);
             this.options.pending.deleteForTask(item.taskId);
             void this.options.sessionManager.archiveTaskChildren(item.taskId).catch((error) => {
                 this.options.logger.warn("purged task session archive failed", {

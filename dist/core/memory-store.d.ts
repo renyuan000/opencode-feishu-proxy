@@ -51,6 +51,8 @@ export declare class MemoryStore {
     private readonly options;
     private entries;
     private dirty;
+    private flushing?;
+    private readonly suspendedTaskKeys;
     private readonly dirtyShards;
     private readonly history;
     private readonly logger;
@@ -63,6 +65,7 @@ export declare class MemoryStore {
     upsert(input: MemoryInput): MemoryRecord;
     get(id: string): MemoryRecord | undefined;
     delete(id: string): boolean;
+    suspendTask(taskId: string, suspended: boolean): void;
     retireTask(taskId: string): void;
     invalidateSource(messageId: string): void;
     deleteByKey(platform: string, chatId: string | undefined, kind: MemoryKind, key: string): boolean;
@@ -74,6 +77,7 @@ export declare class MemoryStore {
     prune(): void;
     size(): number;
     flush(): Promise<void>;
+    private persistSnapshot;
     migrateShards(): Promise<void>;
     private writeShards;
 }

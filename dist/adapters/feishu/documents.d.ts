@@ -36,6 +36,7 @@ export declare class FeishuDocumentReader {
     private normalizeCell;
     private rowsMatch;
     private writeValues;
+    private putAndVerify;
     private rowSnapshot;
     private validateDimensions;
     writeSheetRange(url: string, sheetRef: string | undefined, range: string | undefined, values: unknown[][], expected?: OnlineSheetReadResult): Promise<OnlineSheetWriteResult | undefined>;

@@ -1,5 +1,5 @@
 import type { PlatformAdapter } from "./ports.js";
-import type { OnlineDocumentInfo, OnlineSheetReadResult } from "./online-doc.js";
+import type { OnlineDocumentInfo, OnlineSheetReadResult, OnlineSheetVerification } from "./online-doc.js";
 export type OnlineDocToolAction = "inspect" | "structure" | "read" | "write" | "append" | "append_row" | "formula";
 export interface OnlineDocToolCall {
     tool: "feishu_sheet";
@@ -21,7 +21,7 @@ export interface OnlineDocToolResult {
     updatedRange?: string;
     updatedCells?: number;
     backupPath?: string;
-    verification?: "verified" | "unknown" | "conflict";
+    verification?: OnlineSheetVerification;
     sheets?: NonNullable<OnlineDocumentInfo["sheets"]>;
     values?: unknown[][];
     headers?: string[];

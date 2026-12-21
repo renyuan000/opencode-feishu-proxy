@@ -24,7 +24,7 @@ export interface OwnerTaskAdminServiceOptions {
     matchGroups(key: string): AppConfig["platforms"]["feishu"]["groups"];
     analyzeTask(task: TaskRecord): Promise<void>;
     track<T>(promise: Promise<T>): Promise<T>;
-    forgetTask(chatId: string, taskId: string): void;
+    forgetTask(chatId: string, taskId: string): void | Promise<void>;
     onTaskCanceled?(task: TaskRecord): Promise<void> | void;
 }
 export declare class OwnerTaskAdminService {

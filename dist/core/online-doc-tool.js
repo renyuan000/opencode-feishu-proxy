@@ -388,6 +388,8 @@ export function isSheetWrite(call) {
     return ["write", "formula", "append", "append_row"].includes(call.action);
 }
 function verificationError(verification, backupPath) {
+    if (verification === "not_written")
+        return "写入前检查未通过，未写入表格。请检查目标、原值和权限后重新发起。";
     const base = verification === "unknown"
         ? "无法核实目标区域，写入结果未知；未自动回滚，请先核对表格。"
         : "核对时发现内容与预期不一致，可能被他人同时修改；未自动回滚，请先核对表格。";

@@ -326,6 +326,7 @@ export class ProxyRuntime {
     ownerDocLinks = new Map();
     docWriteConfirmations = new Map();
     resendingDocWrites = new Set();
+    confirmingDocuments = new Set();
     lastDocWriteRequests = new Map();
     docWriteConfirmTimeoutMs = 5 * 60_000;
     mentionDecisionsLoaded = false;
@@ -405,7 +406,7 @@ export class ProxyRuntime {
             canSpendTokens: () => this.tokenBudget.canSpend(this.config.budget.maxTokensPerDay),
             onTokenUsage: (input) => this.recordTokenUsage(input.role, input.usage),
         });
-        this.tasks = new ScopedTasks(this.groupState, this.logger.child("tasks"), (chatId) => this.taskLinks.database(chatId), (chatId, taskId, platform) => this.memory.retireTask(chatId, taskId, platform));
+        this.tasks = new ScopedTasks(this.groupState, this.logger.child("tasks"), (chatId) => this.taskLinks.database(chatId), (chatId, taskId, task) => this.memory.syncTask(chatId, taskId, task));
         this.approvals = new ScopedApprovals(this.groupState, async (taskId) => {
             const task = await this.tasks.get(taskId);
             return task?.chatId;
@@ -622,6 +623,7 @@ export class ProxyRuntime {
             listOwnerTargets: () => this.ownerGroupAdmin.listOwnerTargets(),
             selectOwnerTarget: (arg) => this.ownerGroupAdmin.selectOwnerTarget(arg),
             getGroupKnowledge: (arg) => this.ownerGroupAdmin.getGroupKnowledge(arg),
+            manageMemory: (message, arg) => this.manageOwnerMemory(message, arg),
             logger: this.logger.child("owner-command"),
         });
         const profile = {
@@ -2497,7 +2499,7 @@ export class ProxyRuntime {
             await this.rollingService.invalidateSource(event.chatId, event.messageId);
             await this.evidence.redact(event.chatId, event.messageId);
             await this.tasks.redactMessage(event.chatId, event.messageId);
-            this.memory.invalidateSource(event.chatId, event.messageId);
+            await this.memory.invalidateSource(event.chatId, event.messageId);
         }
         this.dedup.add(key, event.chatId);
         await this.dedup.flush();
@@ -3923,7 +3925,7 @@ export class ProxyRuntime {
         });
         if (purged.length > 0) {
             for (const item of purged) {
-                this.tasks.forgetTask(item.chatId, item.taskId);
+                await this.tasks.forgetTask(item.chatId, item.taskId);
                 this.pending.deleteForTask(item.taskId);
                 void this.sessionManager.archiveTaskChildren(item.taskId).catch((error) => {
                     this.logger.warn("purged task session archive failed", {
@@ -4058,6 +4060,43 @@ export class ProxyRuntime {
         if (intent.action === "restore")
             return this.ownerTaskAdmin.restoreTask(intent.group ?? "");
         return undefined;
+    }
+    async manageOwnerMemory(message, arg) {
+        if (!this.config.memory.enabled)
+            return "记忆管理未启用。";
+        const records = this.memory.reviewable(message.platform);
+        const reference = (record) => `${record.id}:${sha256(JSON.stringify([record.value, record.sourceMessageIds])).slice(0, 12)}`;
+        const usage = "/记忆 [第N页] [关键词]；/记忆 置顶 <编号>；/记忆 取消置顶 <编号>";
+        const action = arg.match(/^(置顶|取消置顶)(?:\s+(.+))?$/);
+        if (!action) {
+            const names = new Map(this.groupState.all().map((group) => [group.chatId, group.name]));
+            const match = arg.match(/^第([1-9]\d*)页(?:\s+|$)/);
+            const page = Number(match?.[1] ?? 1);
+            const term = arg.slice(match?.[0].length ?? 0);
+            const filtered = records.filter((record) => record.value.includes(term));
+            const items = filtered.slice((page - 1) * 10, page * 10);
+            if (!items.length)
+                return `没有匹配的决策或截止日期。\n${usage}`;
+            return [usage, `第${page}页，共${Math.ceil(filtered.length / 10)}页`, ...items.map((record) => {
+                    const group = names.get(record.chatId ?? "") ?? "未分组";
+                    const kind = record.kind === "deadline" ? "截止日期" : "决策";
+                    return `【${group} · ${kind} · ${record.pinned ? "已置顶" : "未置顶"}】\n${record.value}\n编号：${reference(record)}`;
+                })].join("\n\n");
+        }
+        if (!action[2])
+            return usage;
+        const record = records.find((item) => reference(item) === action[2]);
+        if (!record)
+            return "记忆已变化或编号已失效，请重新发送 /记忆 查看。";
+        const pinned = action[1] === "置顶";
+        this.memory.upsert({ ...record, pinned });
+        await this.memory.flush();
+        await this.audit.append({
+            actor: message.sender,
+            action: pinned ? "memory_pinned" : "memory_unpinned",
+            details: { memoryId: record.id, chatId: record.chatId, messageId: message.messageId },
+        });
+        return pinned ? "已确认并置顶该版本。" : "已取消置顶。";
     }
     handleOwnerCommand(message, command) {
         return this.ownerCommandService.handle(message, command);
@@ -4824,15 +4863,15 @@ export class ProxyRuntime {
         const ownerCommand = parseOwnerCommand(message.text);
         if (!ownerCommand)
             this.appendOwnerDmContext(sourceMessage);
-        if (await this.handleDraftCorrection(message)) {
+        if (!this.isDocWriteResendIntent(sourceMessage.text, message.chat.id) && await this.handleDraftCorrection(message)) {
             await this.markProcessed(message);
             return;
         }
-        if (await this.handleFileListRequest(message)) {
+        if (!ownerCommand && await this.handleFileListRequest(message)) {
             await this.markProcessed(message);
             return;
         }
-        if (await this.handleOwnerFileDeletionRequest(message)) {
+        if (!ownerCommand && await this.handleOwnerFileDeletionRequest(message)) {
             return;
         }
         const groupLookupReply = await this.handleGroupLookupIntent(message);
@@ -4864,9 +4903,7 @@ export class ProxyRuntime {
             this.activeMessageIds.delete(dedupKey);
             return;
         }
-        if (message.sender.id === ownerId && this.isDocWriteResendIntent(sourceMessage.text) &&
-            (sourceMessage.text.includes("确认卡") || this.lastDocWriteRequests.has(message.chat.id) ||
-                this.hasPendingDocWrite(message.chat.id))) {
+        if (message.sender.id === ownerId && this.isDocWriteResendIntent(sourceMessage.text, message.chat.id)) {
             const controller = new AbortController();
             this.messageControllers.set(dedupKey, controller);
             try {
@@ -7762,7 +7799,7 @@ export class ProxyRuntime {
                 const info = await this.enqueueDmStep(original, signal, () => this.options.platform.inspectOnlineDocument(call.url));
                 const sheets = info?.sheets ?? [];
                 const sheet = chooseSheet(sheets, call.sheet);
-                if (!sheet)
+                if (!info?.token || !sheet)
                     return "未找到目标工作表，未写入。请确认工作表名称和文档权限。";
                 if (call.range?.includes("!") && !call.range.startsWith(`${sheet.id}!`)) {
                     return "范围与目标工作表不一致，未写入。请确认工作表和范围。";
@@ -7785,8 +7822,10 @@ export class ProxyRuntime {
                     activeWriteKey = `sheet-op:${opId}`;
                 }
                 const confirmation = needsConfirmation
-                    ? await this.confirmOnlineDocWrite(original, call, signal, sheet.title, previewLines)
+                    ? await this.confirmOnlineDocWrite(info.token, original, call, signal, sheet.title, previewLines)
                     : { confirmed: true };
+                if (confirmation.busy)
+                    return "该表格已有待确认操作，请先处理原卡片，再重新发起。";
                 if (confirmation.interrupted) {
                     return "服务已停止，未执行写入。";
                 }
@@ -7816,6 +7855,8 @@ export class ProxyRuntime {
                         error: confirmation.reason ?? "owner 未确认写入（已取消或超时）",
                     };
                     await this.auditOnlineDocToolCall(original, call, rejected);
+                    if (confirmation.expired)
+                        return "确认已超时，未写入。可在首次超时后 30 分钟内回复“重发确认卡”。";
                     toolResults.push(formatOnlineDocToolResult(call, rejected));
                     receipt = "已取消写入，未修改在线表格。";
                     continue;
@@ -7853,11 +7894,7 @@ export class ProxyRuntime {
                         (activeWriteKey !== writeKey && this.outbound.has(writeKey, chatId))) {
                         throw new Error(unknownReceipt);
                     }
-                    this.outbound.add(activeWriteKey, chatId);
-                    if (activeWriteKey !== writeKey)
-                        this.outbound.add(writeKey, chatId);
-                    await this.outbound.flush();
-                    stepSignal.throwIfAborted();
+                    await this.reserveSheetWrite(chatId, [activeWriteKey, writeKey], stepSignal);
                     reserved = true;
                 },
             }), 0).catch((error) => {
@@ -7866,17 +7903,19 @@ export class ProxyRuntime {
                 return { ok: false, action: call.action, error: toErrorMessage(error) };
             });
             await this.auditOnlineDocToolCall(original, call, result);
+            if (reserved && result.verification === "not_written") {
+                await this.releaseSheetReservation(chatId, [activeWriteKey, writeKey]);
+            }
             if (writeCard) {
                 await this.updateDocWriteCard(writeCard, result.ok
                     ? this.buildDocWriteResultView(writeCard.call, writeCard.sheetTitle, result)
                     : this.buildDocWriteFailureView(writeCard.call, writeCard.sheetTitle, result.error ?? "未知错误"));
             }
-            if (reserveAttempted && !reserved) {
-                return `${unknownReceipt} ${result.error ?? ""}`.trim();
-            }
+            if (reserveAttempted && !reserved)
+                return result.error ?? "未写入表格。";
             if (reserved) {
                 if (!result.ok)
-                    return `${unknownReceipt} ${result.error ?? ""}`;
+                    return this.sheetFailureReceipt(result, unknownReceipt);
                 this.outbound.add(`${activeWriteKey}:done`, chatId);
                 if (activeWriteKey !== writeKey)
                     this.outbound.add(`${writeKey}:done`, chatId);
@@ -7886,6 +7925,32 @@ export class ProxyRuntime {
             toolResults.push(formatOnlineDocToolResult(call, result));
         }
         return "在线表格操作未完成。";
+    }
+    async reserveSheetWrite(chatId, keys, signal) {
+        for (const key of new Set(keys))
+            this.outbound.add(key, chatId);
+        try {
+            await this.outbound.flush();
+            signal.throwIfAborted();
+        }
+        catch (error) {
+            // The adapter has not been called. Only remove keys owned by this attempt.
+            await this.releaseSheetReservation(chatId, keys);
+            this.logger.warn("sheet reservation failed before dispatch", { error: toErrorMessage(error) });
+            throw new Error("写入预留失败或已取消，未写入表格。");
+        }
+    }
+    async releaseSheetReservation(chatId, keys) {
+        for (const key of new Set(keys))
+            this.outbound.delete(key, chatId);
+        await this.outbound.flush().catch((error) => {
+            this.logger.warn("failed to persist sheet reservation cleanup", { error: toErrorMessage(error) });
+        });
+    }
+    sheetFailureReceipt(result, fallback) {
+        if (result.verification && result.error)
+            return result.error;
+        return `${fallback} ${result.error ?? ""}`.trim();
     }
     async auditOnlineDocToolCall(original, call, result) {
         await this.audit
@@ -7898,6 +7963,7 @@ export class ProxyRuntime {
                 url: call.url,
                 ...(result.sheetId ? { sheetId: result.sheetId } : {}),
                 ...(result.updatedRange ? { updatedRange: result.updatedRange } : {}),
+                ...(result.verification ? { verification: result.verification } : {}),
                 ...(result.backupPath ? { backupPath: result.backupPath } : {}),
                 ...(call.sheet ? { sheet: call.sheet } : {}),
                 ...(call.range ? { range: call.range } : {}),
@@ -7965,13 +8031,26 @@ export class ProxyRuntime {
                     ].join("\n"),
                 },
             ],
-            footer: "未确认写入结果，请先核对表格内容。",
+            footer: "请根据上方原因处理，不会自动重试。",
             actions: [
                 { label: "关闭", action: "card_dismiss", taskId: "__notice__", type: "default" },
             ],
         };
     }
-    async confirmOnlineDocWrite(original, call, signal, sheetTitle, previewLines = []) {
+    async confirmOnlineDocWrite(documentToken, original, call, signal, sheetTitle, previewLines) {
+        // Claim before the first await, including the time spent sending the card.
+        if (this.confirmingDocuments.has(documentToken)) {
+            return { confirmed: false, busy: true };
+        }
+        this.confirmingDocuments.add(documentToken);
+        try {
+            return await this.waitForDocWriteDecision(original, call, signal, sheetTitle, previewLines);
+        }
+        finally {
+            this.confirmingDocuments.delete(documentToken);
+        }
+    }
+    async waitForDocWriteDecision(original, call, signal, sheetTitle, previewLines = []) {
         const render = this.options.platform.renderNotification?.bind(this.options.platform);
         if (!render) {
             return { confirmed: false, reason: "当前平台不支持确认卡片，已拒绝写操作" };
@@ -8149,12 +8228,13 @@ export class ProxyRuntime {
             current.documentToken !== snapshot.documentToken ||
             JSON.stringify(current.values) !== JSON.stringify(snapshot.values);
     }
-    isDocWriteResendIntent(text) {
+    isDocWriteResendIntent(text, chatId) {
         const value = text.trim();
-        if (!value || value.length > 50)
+        const match = value.match(/^(?:请|麻烦|帮我|请帮我)?\s*(?:重发|重新发|再发|重新发送)(?:一下|一次)?\s*((?:表格写入|写入|表格)?确认卡片?)?[。.!！]?$/);
+        if (!match)
             return false;
-        return (/(重发|重新发|再发|重新发送|再发一次).{0,6}(确认卡|确认卡片)/.test(value) ||
-            /^(重发|重新发|再发|重新发送)(确认卡片?)?[。.!！]?$/.test(value));
+        return Boolean(match[1]) || this.hasPendingDocWrite(chatId) ||
+            (this.lastDocWriteRequests.get(chatId) ?? []).some((item) => Date.now() - item.savedAt <= 30 * 60_000);
     }
     hasPendingDocWrite(chatId) {
         return this.resendingDocWrites.has(chatId) ||
@@ -8211,7 +8291,11 @@ export class ProxyRuntime {
             await this.safeReply(message, "目标表格已变化，未写入。请重新发起。");
             return;
         }
-        const confirmation = await this.confirmOnlineDocWrite(message, last.call, signal, sheet.title, preview.previewLines);
+        const confirmation = await this.confirmOnlineDocWrite(last.documentToken, message, last.call, signal, sheet.title, preview.previewLines);
+        if (confirmation.busy) {
+            await this.safeReply(message, "该表格已有待确认操作，请先处理原卡片。");
+            return;
+        }
         if (!confirmation.expired) {
             const remaining = (this.lastDocWriteRequests.get(chatId) ?? []).filter((item) => item.opId !== last.opId);
             if (remaining.length)
@@ -8232,7 +8316,12 @@ export class ProxyRuntime {
                 error: confirmation.reason ?? "owner 未确认写入（已取消或超时）",
             };
             await this.auditOnlineDocToolCall(message, last.call, rejected);
-            await this.safeReply(message, "已取消写入，未修改在线表格。");
+            const reply = confirmation.expired
+                ? Date.now() - last.savedAt <= 30 * 60_000
+                    ? "确认已超时，未写入。可在首次超时后 30 分钟内再次重发确认卡。"
+                    : "确认已超时，重发期限已过。请重新说明写入要求。"
+                : "已取消写入，未修改在线表格。";
+            await this.safeReply(message, reply);
             return;
         }
         const writeCard = confirmation.card
@@ -8255,9 +8344,7 @@ export class ProxyRuntime {
                 if (this.outbound.has(writeKey, chatId) || this.outbound.has(`${writeKey}:cancelled`, chatId)) {
                     throw new Error(unknownReceipt);
                 }
-                this.outbound.add(writeKey, chatId);
-                await this.outbound.flush();
-                signal.throwIfAborted();
+                await this.reserveSheetWrite(chatId, [writeKey], signal);
                 reserved = true;
             },
         }).catch((error) => {
@@ -8266,6 +8353,9 @@ export class ProxyRuntime {
             return { ok: false, action: last.call.action, error: toErrorMessage(error) };
         });
         await this.auditOnlineDocToolCall(message, last.call, result);
+        if (reserved && result.verification === "not_written") {
+            await this.releaseSheetReservation(chatId, [writeKey]);
+        }
         if (writeCard) {
             await this.updateDocWriteCard(writeCard, result.ok
                 ? this.buildDocWriteResultView(writeCard.call, writeCard.sheetTitle, result)
@@ -8273,7 +8363,7 @@ export class ProxyRuntime {
         }
         if (reserved) {
             if (!result.ok) {
-                await this.safeReply(message, `${unknownReceipt} ${result.error ?? ""}`.trim());
+                await this.safeReply(message, this.sheetFailureReceipt(result, unknownReceipt));
                 return;
             }
             this.outbound.add(`${writeKey}:done`, chatId);

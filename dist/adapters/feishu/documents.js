@@ -483,6 +483,26 @@ export class FeishuDocumentReader {
                 : {}),
         };
     }
+    // From this boundary onward a transport error may mean the write succeeded.
+    // Never let a lost response look like a preflight refusal.
+    async putAndVerify(token, range, values) {
+        try {
+            const written = await this.writeValues(token, range, values);
+            if (!written.ok) {
+                this.options.logger.warn("Feishu sheet PUT failed", { range, code: written.code, msg: written.msg });
+                return { verification: "unknown" };
+            }
+            const actual = await this.readValuesForWrite(token, range);
+            return {
+                verification: !actual ? "unknown" : this.rowsMatch(actual, values) ? "verified" : "conflict",
+                updatedCells: written.updatedCells,
+            };
+        }
+        catch (error) {
+            this.options.logger.warn("Feishu sheet PUT or verification interrupted", { range, error: toErrorMessage(error) });
+            return { verification: "unknown" };
+        }
+    }
     async rowSnapshot(token, sheet, startRow, endRow) {
         const columns = Math.max(1, Math.min(52, sheet.columnCount ?? 26));
         const range = `${sheet.id}!A${startRow}:${columnLetter(columns)}${endRow}`;
@@ -559,7 +579,7 @@ export class FeishuDocumentReader {
             }
             if (expected && (expected.documentToken !== target.token || expected.sheetId !== sheet.id ||
                 expected.range !== fullRange || JSON.stringify(expected.values) !== JSON.stringify(previous))) {
-                return { url, sheetId: sheet.id, range: fullRange, verification: "conflict" };
+                return { url, sheetId: sheet.id, range: fullRange, verification: "not_written" };
             }
             const snapshot = await this.rowSnapshot(target.token, sheet, grid.startRow, grid.endRow);
             if (!snapshot) {
@@ -591,39 +611,15 @@ export class FeishuDocumentReader {
                 // The backup may take time; recheck under the write lock just before PUT.
                 const current = await this.readValuesForWrite(target.token, fullRange);
                 if (!current || JSON.stringify(current) !== JSON.stringify(expected.values)) {
-                    return { url, sheetId: sheet.id, range: fullRange, verification: current ? "conflict" : "unknown", backupPath };
+                    return { url, sheetId: sheet.id, range: fullRange, verification: "not_written", backupPath };
                 }
             }
-            const written = await this.writeValues(target.token, fullRange, values);
-            if (!written.ok) {
-                this.options.logger.warn("Feishu sheet range write failed", {
-                    url,
-                    range: fullRange,
-                    code: written.code,
-                    msg: written.msg,
-                });
-                return undefined;
-            }
-            const actual = await this.readValuesForWrite(target.token, fullRange);
-            const verification = !actual
-                ? "unknown"
-                : this.rowsMatch(actual, values)
-                    ? "verified"
-                    : "conflict";
-            if (verification !== "verified") {
-                this.options.logger.warn("Feishu sheet write verification did not pass; not rolling back", {
-                    url,
-                    range: fullRange,
-                    backupPath,
-                    verification,
-                });
-            }
+            const written = await this.putAndVerify(target.token, fullRange, values);
             return {
                 url,
                 sheetId: sheet.id,
                 range: fullRange,
-                verification,
-                ...(written.updatedCells !== undefined ? { updatedCells: written.updatedCells } : {}),
+                ...written,
                 ...(backupPath ? { backupPath } : {}),
             };
         }
@@ -723,35 +719,12 @@ export class FeishuDocumentReader {
                 });
                 return undefined;
             }
-            const written = await this.writeValues(target.token, fullRange, values);
-            if (!written.ok) {
-                this.options.logger.warn("Feishu sheet append failed", {
-                    url,
-                    range: fullRange,
-                    code: written.code,
-                    msg: written.msg,
-                });
-                return undefined;
-            }
-            const actual = await this.readValuesForWrite(target.token, fullRange);
-            const verification = !actual
-                ? "unknown"
-                : this.rowsMatch(actual, values)
-                    ? "verified"
-                    : "conflict";
-            if (verification !== "verified") {
-                this.options.logger.warn("Feishu sheet append verification did not pass; not rolling back", {
-                    url,
-                    range: fullRange,
-                    backupPath,
-                    verification,
-                });
-            }
+            const written = await this.putAndVerify(target.token, fullRange, values);
             return {
                 url,
                 sheetId: sheet.id,
                 updatedRange: fullRange,
-                verification,
+                ...written,
                 ...(backupPath ? { backupPath } : {}),
             };
         }

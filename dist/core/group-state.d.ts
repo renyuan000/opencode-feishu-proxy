@@ -84,8 +84,9 @@ export declare class ScopedMemory {
     private store;
     upsert(input: MemoryInput): MemoryRecord;
     query(input: MemoryQuery): MemoryRecord[];
-    retireTask(chatId: string, taskId: string, platform?: string): void;
-    invalidateSource(chatId: string, messageId: string): void;
+    reviewable(platform: string): MemoryRecord[];
+    syncTask(chatId: string, taskId: string, task?: TaskRecord): Promise<void>;
+    invalidateSource(chatId: string, messageId: string): Promise<void>;
     deleteByKey(platform: string, chatId: string | undefined, kind: MemoryKind, key: string): boolean;
     get(id: string): MemoryRecord | undefined;
     delete(id: string): boolean;
@@ -130,11 +131,10 @@ export declare class ScopedTasks {
     private readonly layout;
     private readonly logger?;
     private readonly dbFor?;
-    private readonly onRetired?;
+    private readonly syncMemory?;
     private readonly stores;
-    constructor(layout: GroupStateLayout, logger?: Logger | undefined, dbFor?: ((chatId: string) => import("./task-state-db.js").TaskStateDb) | undefined, onRetired?: ((chatId: string, taskId: string, platform?: string) => void) | undefined);
+    constructor(layout: GroupStateLayout, logger?: Logger | undefined, dbFor?: ((chatId: string) => import("./task-state-db.js").TaskStateDb) | undefined, syncMemory?: ((chatId: string, taskId: string, task?: TaskRecord) => Promise<void>) | undefined);
     load(): Promise<void>;
-    private checkRetired;
     private store;
     get(taskId: string): Promise<TaskRecord | undefined>;
     findByDedupKey(dedupKey: string): string | undefined;
@@ -142,7 +142,7 @@ export declare class ScopedTasks {
     list(): Promise<TaskRecord[]>;
     save(task: Parameters<TaskStore["save"]>[0]): Promise<void>;
     redactMessage(chatId: string, messageId: string): Promise<void>;
-    forgetTask(chatId: string, taskId: string): void;
+    forgetTask(chatId: string, taskId: string): Promise<void>;
     flush(): Promise<void>;
     close(): Promise<void>;
 }
