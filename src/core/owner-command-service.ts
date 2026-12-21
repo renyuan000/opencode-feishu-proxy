@@ -50,6 +50,7 @@ export interface OwnerCommandServiceOptions {
   listOwnerTargets(): string;
   selectOwnerTarget(arg: string): string;
   getGroupKnowledge(arg: string): Promise<string>;
+  manageMemory?(message: IncomingMessage, arg: string): Promise<string>;
   logger: Logger;
 }
 
@@ -96,8 +97,14 @@ export class OwnerCommandService {
         "/群消息 <群名关键词> [关键词] [数量] 查询群消息",
         "/提及 <群名关键词> [数量] 查询 @我/@机器人 的消息",
         "/目标 [编号|chatId|messageId] 查看/选择私聊目标",
+        "/记忆 [第N页] [关键词] 查看决策与截止日期",
+        "/记忆 置顶|取消置顶 <编号>  确认当前版本或取消置顶",
         "/画像 [群名|chatId]      查看群初始画像",
       ].join("\n");
+    }
+    if (command.command === "memory") {
+      if (message.chat.kind !== "direct") return "仅限主人私聊操作。";
+      return this.options.manageMemory?.(message, command.arg) ?? "记忆管理未启用。";
     }
     if (command.command === "profile") {
       return this.options.getGroupKnowledge(command.arg);

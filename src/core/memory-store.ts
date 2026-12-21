@@ -27,6 +27,7 @@ export interface MemoryRecord {
 interface MemoryFile {
   version: 1;
   entries: Record<string, MemoryRecord>;
+  complete?: boolean;
 }
 
 interface HistoryEntry {
@@ -72,6 +73,8 @@ export interface MemoryQuery {
 export class MemoryStore {
   private entries = new Map<string, MemoryRecord>();
   private dirty = false;
+  private flushing?: Promise<void>;
+  private readonly suspendedTaskKeys = new Set<string>();
   private readonly dirtyShards = new Set<string>();
   private readonly history = new Map<string, HistoryEntry[]>();
   private readonly logger: Logger;
@@ -97,7 +100,9 @@ export class MemoryStore {
         if (!entry.pinned && entry.expiresAt !== undefined && entry.expiresAt <= now) continue;
         this.entries.set(id, entry);
       }
-      if (this.shardDir) {
+      // Shards are mirrors. A crash between the primary write and shard update
+      // must not reintroduce a deleted entry. Older partial files still merge.
+      if (this.shardDir && !data.complete) {
         let chats: string[] = [];
         try {
           const index = await readJsonFile<{ chats?: Record<string, unknown> }>(
@@ -233,6 +238,14 @@ export class MemoryStore {
     return removed;
   }
 
+  // This index is reconstructed from the authoritative task states on startup.
+  suspendTask(taskId: string, suspended: boolean): void {
+    for (const key of [`task:${taskId}`, `task:${taskId}:open`]) {
+      if (suspended) this.suspendedTaskKeys.add(key);
+      else this.suspendedTaskKeys.delete(key);
+    }
+  }
+
   retireTask(taskId: string): void {
     for (const record of this.entries.values()) {
       if ((record.kind === "task" && record.key === `task:${taskId}`) ||
@@ -271,7 +284,7 @@ export class MemoryStore {
     const terms = tokenize(input.text ?? "");
     const scored: Array<{ record: MemoryRecord; score: number }> = [];
     for (const record of this.entries.values()) {
-      if (record.platform !== input.platform) continue;
+      if (record.platform !== input.platform || this.suspendedTaskKeys.has(record.key)) continue;
       if (!terms.length && record.tags.includes("open_question")) continue;
       if (!record.pinned && record.expiresAt !== undefined && record.expiresAt <= now) continue;
       if (input.chatId && record.chatId !== input.chatId) continue;
@@ -334,16 +347,39 @@ export class MemoryStore {
   }
 
   async flush(): Promise<void> {
-    if (!this.dirty && this.dirtyShards.size === 0) return;
+    // A recall can arrive while an older snapshot is in flight. Wait for the
+    // latest dirty generation, not just the first write, before acknowledging it.
+    while (this.flushing || this.dirty || this.dirtyShards.size) {
+      if (!this.flushing) {
+        this.flushing = this.persistSnapshot().finally(() => { this.flushing = undefined; });
+      }
+      await this.flushing;
+    }
+  }
+
+  private async persistSnapshot(): Promise<void> {
     this.prune();
-    await writeJsonAtomic(this.options.file, {
-      version: 1,
-      entries: Object.fromEntries(this.entries),
-    } satisfies MemoryFile);
-    if (this.shardDir) await this.writeShards();
+    const entries = new Map(this.entries);
+    const shards = new Set(this.dirtyShards);
+    const history = new Map(this.history);
     this.dirty = false;
     this.dirtyShards.clear();
     this.history.clear();
+    try {
+      await writeJsonAtomic(this.options.file, {
+        version: 1,
+        entries: Object.fromEntries(entries),
+        complete: true,
+      } satisfies MemoryFile);
+      if (this.shardDir) await this.writeShards(entries, shards, history);
+    } catch (error) {
+      this.dirty = true;
+      for (const key of shards) this.dirtyShards.add(key);
+      for (const [key, changes] of history) {
+        this.history.set(key, [...changes, ...(this.history.get(key) ?? [])]);
+      }
+      throw error;
+    }
   }
 
   async migrateShards(): Promise<void> {
@@ -354,12 +390,16 @@ export class MemoryStore {
     await this.flush();
   }
 
-  private async writeShards(): Promise<void> {
+  private async writeShards(
+    entries: Map<string, MemoryRecord>,
+    shards: Set<string>,
+    history: Map<string, HistoryEntry[]>,
+  ): Promise<void> {
     if (!this.shardDir) return;
     const now = this.now();
-    for (const chatKey of this.dirtyShards) {
+    for (const chatKey of shards) {
       const dir = join(this.shardDir, sanitizeFolder(chatKey));
-      const records = [...this.entries.values()].filter(
+      const records = [...entries.values()].filter(
         (record) => (record.chatId ?? "_global") === chatKey,
       );
       await writeJsonAtomic(join(dir, "records.json"), {
@@ -368,7 +408,7 @@ export class MemoryStore {
         updatedAt: now,
         records: Object.fromEntries(records.map((record) => [record.id, record])),
       });
-      const changes = this.history.get(chatKey) ?? [];
+      const changes = history.get(chatKey) ?? [];
       if (changes.length > 0) {
         mkdirSync(join(dir, "history"), { recursive: true, mode: 0o700 });
         appendFileSync(
@@ -376,9 +416,10 @@ export class MemoryStore {
           `${changes.map((entry) => JSON.stringify(entry)).join("\n")}\n`,
           { mode: 0o600 },
         );
+        history.delete(chatKey);
       }
     }
-    const chats = new Set([...this.entries.values()].map((record) => record.chatId ?? "_global"));
+    const chats = new Set([...entries.values()].map((record) => record.chatId ?? "_global"));
     await writeJsonAtomic(join(this.shardDir, "index.json"), {
       version: 1,
       updatedAt: now,
@@ -386,7 +427,7 @@ export class MemoryStore {
         [...chats].map((chatKey) => [
           chatKey,
           {
-            records: [...this.entries.values()].filter(
+            records: [...entries.values()].filter(
               (record) => (record.chatId ?? "_global") === chatKey,
             ).length,
             updatedAt: now,

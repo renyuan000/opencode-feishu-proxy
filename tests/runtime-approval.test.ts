@@ -1089,7 +1089,7 @@ test("purged tasks and recalled sources are not recalled as active memories", as
     const base = { platform: "feishu", chatId: "chat", sourceMessageIds: ["m1"] };
     const record = rt.memory.upsert({ ...base, kind: "task", key: "task:task_abc123", value: "pending" });
     const note = rt.memory.upsert({ ...base, kind: "decision", key: "mention:m1", value: "pending" });
-    rt.tasks.forgetTask("chat", "task_abc123");
+    await rt.tasks.forgetTask("chat", "task_abc123");
     assert.equal(rt.memory.get(record.id), undefined);
     assert.ok(rt.memory.get(note.id));
     await rt.onMessageRecalled({ platform: "feishu", chatId: "chat", messageId: "m1", at: Date.now() });
@@ -1097,5 +1097,55 @@ test("purged tasks and recalled sources are not recalled as active memories", as
   } finally {
     await runtime.stop();
     await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test("recoverable task states suspend memory, and terminal cleanup is durable before stop", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-task-visibility-"));
+  const runtime = new ProxyRuntime({platform: new Fake(), bridge: new Bridge(), loaded: cfg(dir)});
+  const rt = runtime as any;
+  try {
+    await runtime.start();
+    const id = "task_012345";
+    const base = { platform: "feishu", chatId: "chat", sourceMessageIds: ["m1"] };
+    const save = (state: string) => rt.tasks.save({ ...base, id, state, messageIds: ["m1"], title: "test", updatedAt: Date.now(), dedupKey: id });
+    await save("needs_info");
+    rt.memory.upsert({ ...base, key:`task:${id}:open`, value:"pending", kind:"decision", tags:["open_question"] });
+    await rt.memory.flush();
+    for (const [state, visible] of [["failed", false], ["analyzing", true], ["expired", false], ["awaiting_approval", true], ["done", false]] as const) {
+      await save(state);
+      assert.equal(rt.memory.query({...base,text:"pending",limit:10}).length, visible ? 1 : 0, state);
+    }
+    const file = join(rt.groupState.dirFor("chat"), "memory.json");
+    assert.doesNotMatch(await readFile(file,"utf8"), /task_012345:open/);
+    rt.memory.upsert({...base,kind:"fact",key:"recalled",value:"private"});
+    await rt.memory.flush();
+    await rt.onMessageRecalled({platform:"feishu",chatId:"chat",messageId:"m1",at:Date.now()});
+    assert.doesNotMatch(await readFile(file,"utf8"), /recalled/);
+  } finally {
+    await runtime.stop();
+    await rm(dir, {recursive:true,force:true,maxRetries:3});
+  }
+});
+
+test("startup retires stale memories after a purge interrupted before memory cleanup", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-memory-purge-"));
+  const id = "task_bca123";
+  const make = () => new ProxyRuntime({platform:new Fake(),bridge:new Bridge(),loaded:cfg(dir)});
+  let runtime = make();
+  try {
+    await runtime.start();
+    const rt = runtime as any;
+    await rt.tasks.save({id,platform:"feishu",chatId:"chat",state:"needs_info",title:"test",updatedAt:Date.now(),dedupKey:id});
+    const record = rt.memory.upsert({platform:"feishu",chatId:"chat",sourceMessageIds:["m1"],kind:"task",key:`task:${id}`,value:"old"});
+    await rt.memory.flush();
+    assert.equal(rt.taskLinks.purgeTaskIds([id], "test").length, 1);
+    await runtime.stop();
+    runtime = make();
+    await runtime.start();
+    assert.equal((runtime as any).memory.get(record.id), undefined);
+  } finally {
+    await runtime.stop();
+    await rm(dir,{recursive:true,force:true,maxRetries:3});
   }
 });

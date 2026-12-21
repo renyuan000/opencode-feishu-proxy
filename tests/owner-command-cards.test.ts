@@ -292,3 +292,38 @@ test("/重写 slash command is routed to command handler instead of draft correc
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("owner can list, pin and unpin current decisions in DM only", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-memory-command-"));
+  const adapter = new Adapter();
+  const loaded = config(dir);
+  loaded.config.memory.enabled = true;
+  const runtime = new ProxyRuntime({platform:adapter,bridge:new Bridge(),loaded});
+  const rt = runtime as any;
+  try {
+    await runtime.start();
+    const entry = {platform:"feishu",chatId:"p2p",sourceMessageIds:["m"],kind:"decision",key:"mention:m",value:"灰度方案"};
+    const record = rt.memory.upsert(entry);
+    const send = async (text:string) => runtime.ingest({platform:"feishu",messageId:`cmd${adapter.replies.length}`,chat:{id:"p2p",kind:"direct"},sender:{platform:"feishu",id:"owner"},senderType:"user",text,mentions:[],createdAt:Date.now(),rawType:"text"});
+    await send("/记忆");
+    const token = JSON.stringify(adapter.replies.at(-1)).match(/[a-f0-9]{20}:[a-f0-9]{12}/)?.[0];
+    assert.ok(token);
+    await send(`/记忆 置顶 ${token}`);
+    assert.equal(rt.memory.get(record.id).pinned, true);
+    await send(`/记忆 取消置顶 ${token}`);
+    assert.equal(rt.memory.get(record.id).pinned, false);
+    rt.memory.upsert({...entry,value:"改版"});
+    await send(`/记忆 置顶 ${token}`);
+    assert.equal(rt.memory.get(record.id).pinned, false);
+    assert.match(JSON.stringify(adapter.replies.at(-1)), /变化|失效/);
+    for (let i = 0; i < 11; i++) rt.memory.upsert({...entry, key:`mention:m${i}`});
+    await send("/记忆 第2页 灰度方案");
+    assert.match(JSON.stringify(adapter.replies.at(-1)), /第2页.*灰度方案/);
+    const command = { command: "memory", arg: "" };
+    assert.match(await rt.handleOwnerCommand({chat:{kind:"group"},sender:{id:"owner"}},command), /私聊/);
+    assert.match(await rt.handleOwnerCommand({chat:{kind:"direct"},sender:{id:"other"}},command), /无权/);
+  } finally {
+    await runtime.stop();
+    await rm(dir,{recursive:true,force:true,maxRetries:3});
+  }
+});

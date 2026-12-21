@@ -27,6 +27,7 @@ export type OwnerCommandName =
   | "group_messages"
   | "mentions"
   | "target"
+  | "memory"
   | "profile"
   | "help";
 
@@ -95,6 +96,7 @@ const COMMANDS: Record<string, OwnerCommandName> = {
   at我: "mentions",
   mentions: "mentions",
   目标: "target",
+  记忆: "memory",
   画像: "profile",
   帮助: "help",
   help: "help",
@@ -105,7 +107,7 @@ export function parseOwnerCommand(text: string): OwnerCommand | undefined {
   if (["/", "／", "?", "？", "/?", "／?", "/？", "／？"].includes(bare)) {
     return { command: "help", arg: "" };
   }
-  const match = bare.match(/^[/／](改写|重写|发送|取消|列表|待办|回复管理|回复列表|职责|工作空间|workspace|任务分析|task_analyze|任务清理|任务删除|任务取消|task_cancel|清理|删除|task_purge|任务归档|task_archive|任务恢复|task_restore|任务墓碑|墓碑|task_tombstones|任务会话|task_sessions|会话|所有会话|sessions|允许|allow|拒绝|deny|任务|任务整理|tasks|诊断|配置诊断|diagnose|模型|模型健康|model|model_health|方向|关键词|群消息分析|analyze_group|分析|analyze|群消息|查群|group_messages|提及|at我|mentions|目标|画像|帮助|help)\s*([\s\S]*)$/i);
+  const match = bare.match(/^[/／](改写|重写|发送|取消|列表|待办|回复管理|回复列表|职责|工作空间|workspace|任务分析|task_analyze|任务清理|任务删除|任务取消|task_cancel|清理|删除|task_purge|任务归档|task_archive|任务恢复|task_restore|任务墓碑|墓碑|task_tombstones|任务会话|task_sessions|会话|所有会话|sessions|允许|allow|拒绝|deny|任务|任务整理|tasks|诊断|配置诊断|diagnose|模型|模型健康|model|model_health|方向|关键词|群消息分析|analyze_group|分析|analyze|群消息|查群|group_messages|提及|at我|mentions|目标|记忆(?=\s|$)|画像|帮助|help)\s*([\s\S]*)$/i);
   if (!match) return undefined;
   const token = match[1] ?? "";
   const command = COMMANDS[token.toLowerCase()] ?? COMMANDS[token];

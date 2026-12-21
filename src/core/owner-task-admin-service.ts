@@ -26,7 +26,7 @@ export interface OwnerTaskAdminServiceOptions {
   matchGroups(key: string): AppConfig["platforms"]["feishu"]["groups"];
   analyzeTask(task: TaskRecord): Promise<void>;
   track<T>(promise: Promise<T>): Promise<T>;
-  forgetTask(chatId: string, taskId: string): void;
+  forgetTask(chatId: string, taskId: string): void | Promise<void>;
   onTaskCanceled?(task: TaskRecord): Promise<void> | void;
 }
 
@@ -401,7 +401,7 @@ export class OwnerTaskAdminService {
   ): Promise<string> {
     const purged = this.options.taskLinks.purgeTaskIds(ids, reason, cardMessageIds);
     for (const item of purged) {
-      this.options.forgetTask(item.chatId, item.taskId);
+      await this.options.forgetTask(item.chatId, item.taskId);
       this.options.pending.deleteForTask(item.taskId);
       void this.options.sessionManager.archiveTaskChildren(item.taskId).catch((error) => {
         this.options.logger.warn("purged task session archive failed", {

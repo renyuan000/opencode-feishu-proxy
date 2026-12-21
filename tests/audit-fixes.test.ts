@@ -292,3 +292,21 @@ test("explicitly confirmed decisions survive reload, but changed conclusions nee
     await rm(dir, {recursive: true, force: true});
   }
 });
+
+test("memory invalidation during a flush survives reload from the main file and shards", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "memory-flush-"));
+  try {
+    const opts = {file:join(dir,"memory.json"),shardDir:join(dir,"shards"),ttlMs:90_000,maxEntries:10,pinnedKinds:[]};
+    const store = new MemoryStore(opts);
+    const record = store.upsert({platform:"feishu",chatId:"chat",kind:"fact",key:"x",value:"text",sourceMessageIds:["source"]});
+    const first = store.flush();
+    store.invalidateSource("source");
+    await first;
+    await store.flush();
+    const loaded = new MemoryStore(opts);
+    await loaded.load();
+    assert.equal(loaded.get(record.id), undefined);
+  } finally {
+    await rm(dir,{recursive:true,force:true});
+  }
+});

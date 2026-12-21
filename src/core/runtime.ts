@@ -636,7 +636,7 @@ export class ProxyRuntime {
       this.groupState,
       this.logger.child("tasks"),
       (chatId) => this.taskLinks.database(chatId),
-      (chatId, taskId, platform) => this.memory.retireTask(chatId, taskId, platform),
+      (chatId, taskId, task) => this.memory.syncTask(chatId, taskId, task),
     );
     this.approvals = new ScopedApprovals(
       this.groupState,
@@ -905,6 +905,7 @@ export class ProxyRuntime {
       listOwnerTargets: () => this.ownerGroupAdmin.listOwnerTargets(),
       selectOwnerTarget: (arg) => this.ownerGroupAdmin.selectOwnerTarget(arg),
       getGroupKnowledge: (arg) => this.ownerGroupAdmin.getGroupKnowledge(arg),
+      manageMemory: (message, arg) => this.manageOwnerMemory(message, arg),
       logger: this.logger.child("owner-command"),
     });
     const profile: Profile = {
@@ -3008,7 +3009,7 @@ export class ProxyRuntime {
       await this.rollingService.invalidateSource(event.chatId, event.messageId);
       await this.evidence.redact(event.chatId, event.messageId);
       await this.tasks.redactMessage(event.chatId, event.messageId);
-      this.memory.invalidateSource(event.chatId, event.messageId);
+      await this.memory.invalidateSource(event.chatId, event.messageId);
     }
     this.dedup.add(key, event.chatId);
     await this.dedup.flush();
@@ -4487,7 +4488,7 @@ export class ProxyRuntime {
     });
     if (purged.length > 0) {
       for (const item of purged) {
-        this.tasks.forgetTask(item.chatId, item.taskId);
+        await this.tasks.forgetTask(item.chatId, item.taskId);
         this.pending.deleteForTask(item.taskId);
         void this.sessionManager.archiveTaskChildren(item.taskId).catch((error) => {
           this.logger.warn("purged task session archive failed", {
@@ -4613,6 +4614,41 @@ export class ProxyRuntime {
     if (intent.action === "archive") return this.ownerTaskAdmin.archiveTasks(parts.join(" "));
     if (intent.action === "restore") return this.ownerTaskAdmin.restoreTask(intent.group ?? "");
     return undefined;
+  }
+
+  private async manageOwnerMemory(message: IncomingMessage, arg: string): Promise<string> {
+    if (!this.config.memory.enabled) return "记忆管理未启用。";
+    const records = this.memory.reviewable(message.platform);
+    const reference = (record: (typeof records)[number]) =>
+      `${record.id}:${sha256(JSON.stringify([record.value, record.sourceMessageIds])).slice(0, 12)}`;
+    const usage = "/记忆 [第N页] [关键词]；/记忆 置顶 <编号>；/记忆 取消置顶 <编号>";
+    const action = arg.match(/^(置顶|取消置顶)(?:\s+(.+))?$/);
+    if (!action) {
+      const names = new Map(this.groupState.all().map((group) => [group.chatId, group.name]));
+      const match = arg.match(/^第([1-9]\d*)页(?:\s+|$)/);
+      const page = Number(match?.[1] ?? 1);
+      const term = arg.slice(match?.[0].length ?? 0);
+      const filtered = records.filter((record) => record.value.includes(term));
+      const items = filtered.slice((page - 1) * 10, page * 10);
+      if (!items.length) return `没有匹配的决策或截止日期。\n${usage}`;
+      return [usage, `第${page}页，共${Math.ceil(filtered.length / 10)}页`, ...items.map((record) => {
+        const group = names.get(record.chatId ?? "") ?? "未分组";
+        const kind = record.kind === "deadline" ? "截止日期" : "决策";
+        return `【${group} · ${kind} · ${record.pinned ? "已置顶" : "未置顶"}】\n${record.value}\n编号：${reference(record)}`;
+      })].join("\n\n");
+    }
+    if (!action[2]) return usage;
+    const record = records.find((item) => reference(item) === action[2]);
+    if (!record) return "记忆已变化或编号已失效，请重新发送 /记忆 查看。";
+    const pinned = action[1] === "置顶";
+    this.memory.upsert({ ...record, pinned });
+    await this.memory.flush();
+    await this.audit.append({
+      actor: message.sender,
+      action: pinned ? "memory_pinned" : "memory_unpinned",
+      details: { memoryId: record.id, chatId: record.chatId, messageId: message.messageId },
+    });
+    return pinned ? "已确认并置顶该版本。" : "已取消置顶。";
   }
 
   private handleOwnerCommand(

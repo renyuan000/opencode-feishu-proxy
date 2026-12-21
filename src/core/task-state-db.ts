@@ -898,6 +898,14 @@ export class TaskStateDb {
     return purged;
   }
 
+  purgedTaskIds(): string[] {
+    const rows = this.db.prepare(
+      `SELECT task_id FROM task_tombstones AS t WHERE chat_id = ?
+       AND NOT EXISTS (SELECT 1 FROM tasks WHERE task_id = t.task_id)`,
+    ).all(this.chatId) as Array<{ task_id: string }>;
+    return rows.map((row) => row.task_id);
+  }
+
   listTombstones(limit = 500): TaskTombstoneRecord[] {
     const rows = this.db
       .prepare("SELECT * FROM task_tombstones WHERE chat_id = ? ORDER BY purged_at DESC LIMIT ?")
