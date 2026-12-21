@@ -219,3 +219,34 @@ test("permission requests render inside the active owner DM flow card without a 
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("short owner DM replies release unsent flow card mappings", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-flow-short-"));
+  try {
+    const adapter = new Adapter();
+    const bridge = new Bridge();
+    bridge.prompt = async () => "短回答";
+    const runtime = new ProxyRuntime({ platform: adapter, bridge, loaded: config(dir) });
+    await runtime.start();
+    for (let index = 0; index < 5; index += 1) {
+      await runtime.ingest({
+        platform: "feishu",
+        messageId: `short_${index}`,
+        chat: { id: "p2p", kind: "direct" },
+        sender: { platform: "feishu", id: "owner" },
+        senderType: "user",
+        text: `短问题 ${index}`,
+        mentions: [],
+        createdAt: Date.now(),
+        rawType: "text",
+      } as IncomingMessage);
+    }
+    const anyRuntime = runtime as any;
+    assert.equal(anyRuntime.flowCardsById.size, 0);
+    assert.equal(anyRuntime.flowCardsBySession.size, 0);
+    assert.equal(adapter.textReplies.length, 5);
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

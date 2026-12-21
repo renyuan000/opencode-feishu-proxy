@@ -5567,7 +5567,7 @@ export class ProxyRuntime {
         ? await streamCard.finalize(finalReply)
         : { result: "none" as const, truncated: false };
       const streamResult = finalized.result;
-      if (streamResult === "failed" && streamCard) {
+      if (streamResult !== "card" && streamCard) {
         this.discardOwnerFlowCard(streamCard, message.chat.id);
       }
       let ok: boolean;
