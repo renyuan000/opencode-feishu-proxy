@@ -21,6 +21,7 @@ export interface OnlineDocumentInfo {
     sheets?: OnlineSheetInfo[];
 }
 export interface OnlineSheetReadResult {
+    documentToken?: string;
     url: string;
     sheetId: string;
     sheetTitle?: string;

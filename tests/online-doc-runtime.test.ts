@@ -724,3 +724,108 @@ test("resending a timed-out write re-reads changed old values before confirming"
     await rm(dir, { recursive: true, force: true, maxRetries: 3 });
   }
 });
+
+test("an empty preview followed by a failed recheck never writes", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "sheet-empty-"));
+  const adapter = new Adapter();
+  const bridge = new Bridge();
+  const runtime = new ProxyRuntime({ platform: adapter, bridge, loaded: config(dir) });
+  bridge.responses = [JSON.stringify({tool: "feishu_sheet", action: "write", url: SHEET_URL, range: "B2", values: [["new"]]})];
+  let reads = 0;
+  (adapter as PlatformAdapter).readOnlineSheet = async () => ++reads === 1
+    ? { url: SHEET_URL, sheetId: "s_log", range: "s_log!B2", values: [] } : undefined;
+  try {
+    await runtime.start();
+    const job = runtime.ingest(dm(`修改 ${SHEET_URL} 的 B2`));
+    await waitFor(() => adapter.replies.length > 0);
+    await (runtime as any).onAction({platform: "feishu", action: "doc_write_confirm",
+      actor: {platform: "feishu", id: "owner"}, taskId: confirmTaskId(adapter.replies[0])});
+    await job;
+    assert.equal(adapter.writes.length, 0);
+    assert.match(JSON.stringify(adapter.updates.at(-1)), /中止/);
+  } finally {
+    await runtime.stop();
+    await rm(dir, {recursive: true, force: true, maxRetries: 3});
+  }
+});
+
+test("parallel resends share one confirmation and cancellation cannot be undone", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "sheet-resend-"));
+  const adapter = new Adapter();
+  const bridge = new Bridge();
+  const runtime = new ProxyRuntime({platform: adapter, bridge, loaded: config(dir)});
+  const rt = runtime as any;
+  bridge.responses = [JSON.stringify({tool: "feishu_sheet", action: "write", url: SHEET_URL, range: "B2", values: [["new"]]}), "expired"];
+  try {
+    rt.docWriteConfirmTimeoutMs = 40;
+    await runtime.start();
+    await runtime.ingest(dm(`修改 ${SHEET_URL} 的 B2`));
+    rt.docWriteConfirmTimeoutMs = 2000;
+    const first = runtime.ingest(dm("重发确认卡"));
+    await waitFor(() => rt.docWriteConfirmations.size === 1);
+    const id = [...rt.docWriteConfirmations.keys()][0];
+    const second = runtime.ingest(dm("重发确认卡"));
+    await waitFor(() => adapter.replies.length >= 4);
+    assert.equal(rt.docWriteConfirmations.size, 1);
+    const action = {platform: "feishu", taskId: id, actor: {platform: "feishu", id: "owner"}};
+    await rt.onAction({...action, action: "doc_write_cancel"});
+    assert.equal((await rt.onAction({...action, action: "doc_write_confirm"})).ok, false);
+    await Promise.all([first, second]);
+    assert.equal(adapter.writes.length, 0);
+  } finally {
+    await runtime.stop();
+    await rm(dir, {recursive: true, force: true, maxRetries: 3});
+  }
+});
+
+test("asking to resend an active confirmation cannot enter the model tool loop", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "sheet-active-"));
+  const adapter = new Adapter();
+  const bridge = new Bridge();
+  const runtime = new ProxyRuntime({ platform: adapter, bridge, loaded: config(dir) });
+  bridge.responses = [JSON.stringify({tool: "feishu_sheet", action: "write", url: SHEET_URL, range: "A2", values: [[1]]}), "cancelled"];
+  try {
+    await runtime.start();
+    const job = runtime.ingest(dm(`修改 ${SHEET_URL} 的 A2`));
+    await waitFor(() => adapter.replies.length > 0);
+    await runtime.ingest(dm("重发确认卡"));
+    await runtime.ingest(dm("再发"));
+    assert.equal(bridge.prompts.length, 1);
+    assert.equal(adapter.replies.filter(r => r.kind === "card").length, 1);
+    await (runtime as any).onAction({platform: "feishu", action: "doc_write_cancel",
+      actor: {platform: "feishu", id: "owner"}, taskId: confirmTaskId(adapter.replies[0])});
+    await job;
+    assert.equal(adapter.writes.length, 0);
+  } finally {
+    await runtime.stop();
+    await rm(dir, {recursive: true, force: true, maxRetries: 3});
+  }
+});
+
+test("a stalled progress update does not block a confirmed write or allow a second decision", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "sheet-ack-"));
+  const adapter = new Adapter();
+  const bridge = new Bridge();
+  const runtime = new ProxyRuntime({ platform: adapter, bridge, loaded: config(dir) });
+  const rt = runtime as any;
+  const update = adapter.updateMessage.bind(adapter);
+  adapter.updateMessage = async (id, message) => {
+    if (JSON.stringify(message).includes("正在写入在线表格")) await new Promise(() => {});
+    await update(id, message);
+  };
+  bridge.responses = [JSON.stringify({ tool: "feishu_sheet", action: "write", url: SHEET_URL, range: "B2", values: [["new"]] }), "done"];
+  try {
+    await runtime.start();
+    const job = runtime.ingest(dm(`修改 ${SHEET_URL} 的 B2`));
+    await waitFor(() => rt.docWriteConfirmations.size > 0);
+    const action = { platform: "feishu", actor: {platform: "feishu", id: "owner"}, taskId: confirmTaskId(adapter.replies[0]) };
+    const first = rt.onAction({ ...action, action: "doc_write_confirm" });
+    assert.equal((await rt.onAction({ ...action, action: "doc_write_cancel" })).ok, false);
+    await waitFor(() => adapter.writes.length === 1, 2200);
+    await Promise.all([first, job]);
+    assert.equal(rt.docWriteConfirmations.size, 0);
+  } finally {
+    await runtime.stop();
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});

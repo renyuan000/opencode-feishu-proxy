@@ -495,11 +495,11 @@ export class FeishuAdapter {
     inspectOnlineDocument(url) {
         return this.documentReader.inspectDocument(url);
     }
-    readOnlineSheet(url, sheet, range) {
-        return this.documentReader.readSheetRange(url, sheet, range);
+    readOnlineSheet(url, sheet, range, forWrite = false) {
+        return this.documentReader.readSheetRange(url, sheet, range, forWrite);
     }
-    writeOnlineSheet(url, sheet, range, values) {
-        return this.documentReader.writeSheetRange(url, sheet, range, values);
+    writeOnlineSheet(url, sheet, range, values, expected) {
+        return this.documentReader.writeSheetRange(url, sheet, range, values, expected);
     }
     appendOnlineSheetRows(url, sheet, values) {
         return this.documentReader.appendSheetRows(url, sheet, values);

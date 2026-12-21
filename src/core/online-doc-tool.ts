@@ -1,6 +1,6 @@
 import type { PlatformAdapter } from "./ports.js";
 import { parseJsonLoose } from "./relevance.js";
-import type { OnlineDocumentInfo } from "./online-doc.js";
+import type { OnlineDocumentInfo, OnlineSheetReadResult } from "./online-doc.js";
 import { truncate } from "./util.js";
 
 export type OnlineDocToolAction =
@@ -457,8 +457,8 @@ function verificationError(
 ): string {
   const base =
     verification === "unknown"
-      ? "写入请求已发出，但写入后回读校验失败，结果未知；未自动回滚，请先核对表格。"
-      : "写入后回读发现内容与预期不一致，可能被他人同时修改；未自动回滚，请先核对表格。";
+      ? "无法核实目标区域，写入结果未知；未自动回滚，请先核对表格。"
+      : "核对时发现内容与预期不一致，可能被他人同时修改；未自动回滚，请先核对表格。";
   return backupPath ? `${base} 备份：${backupPath}` : base;
 }
 
@@ -468,6 +468,7 @@ export async function executeOnlineDocToolCall(
   input: {
     allowedUrls: string[];
     allowWrite: boolean;
+    expected?: OnlineSheetReadResult;
     beforeWrite?: () => Promise<void>;
   },
 ): Promise<OnlineDocToolResult> {
@@ -642,7 +643,7 @@ export async function executeOnlineDocToolCall(
         }
       }
       await input.beforeWrite?.();
-      const result = await platform.writeOnlineSheet(url, call.sheet, call.range, call.values);
+      const result = await platform.writeOnlineSheet(url, call.sheet, call.range, call.values, input.expected);
       if (!result) {
         return {
           ok: false,

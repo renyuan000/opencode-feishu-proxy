@@ -1,7 +1,7 @@
 # Open Issues
 
-Updated: 2026-12-19
-Baseline: `5e8c9fa`
+Updated: 2026-12-21
+Baseline: `fc80786` + 本轮修复
 Status: current (issues / gaps only)
 
 This file tracks known open issues and current gaps. **Historical issues already
@@ -11,7 +11,7 @@ fixed should not remain as current blockers.** Current behavior reference:
 ## 2026-12-21 复审项处理状态
 
 - F1 共享表格写后校验：fixed —— 回读失败标 `unknown`、内容不一致标 `conflict`，均不自动覆盖；公式读取失败中止写入。
-- F2 重发/公式/首次覆盖确认：fixed —— `formula` 解析时生成 values；首次/重发共用操作 ID，重发重新读取旧值刷新预览；确认后写前再核对。
+- F2 重发/公式/首次覆盖确认：fixed —— `formula` 解析时生成 values；仅超时可重发，同一私聊重发互斥。覆盖/公式使用独立快照，读取失败即中止；写入锁内复核目标、原值和公式。
 - F3 实际追加末行未知：fixed —— 最后数据行读取失败或扫描不完整时拒绝写入。
 - F4 群回复取消/源消息变化：fixed —— 生成前后检查取消信号，限流等待中取消不发；平台调用前核对源消息撤回或 owner 已回复。
 - F5 未决问题置顶召回：fixed —— `open_question` 不置顶且需匹配词召回；重分析清空/任务关闭清理；旧置顶记录加载时降级。

@@ -288,6 +288,7 @@ export class FeishuDocumentReader {
     url: string,
     sheetRef: string | undefined,
     range: string | undefined,
+    forWrite = false,
   ): Promise<OnlineSheetReadResult | undefined> {
     try {
       const target = await this.resolveTarget(url);
@@ -297,27 +298,17 @@ export class FeishuDocumentReader {
       const sheet = this.resolveSheet(meta.sheets, sheetRef);
       if (!sheet) return undefined;
       const fullRange = this.normalizeRange(sheet.id, range);
-      const response = await this.options.client.request({
-        method: "GET",
-        url: `/open-apis/sheets/v2/spreadsheets/${encodeURIComponent(target.token)}/values/${encodeURIComponent(fullRange)}`,
-        params: { valueRenderOption: "ToString", dateTimeRenderOption: "FormattedString" },
-      });
-      if (response?.code !== 0) {
-        this.options.logger.warn("Feishu sheet range read failed", {
-          url,
-          range: fullRange,
-          code: response?.code,
-          msg: response?.msg,
-        });
-        return undefined;
-      }
-      const values = response?.data?.valueRange?.values ?? response?.data?.values ?? [];
+      const values = forWrite
+        ? await this.readValuesForWrite(target.token, fullRange)
+        : await this.readRangeValues(target.token, fullRange);
+      if (!values) return undefined;
       return {
         url,
+        ...(forWrite ? { documentToken: target.token } : {}),
         sheetId: sheet.id,
         sheetTitle: sheet.title,
         range: fullRange,
-        values: Array.isArray(values) ? values : [],
+        values,
       };
     } catch (error) {
       this.options.logger.warn("Feishu sheet range read failed", { url, error: toErrorMessage(error) });
@@ -627,10 +618,11 @@ export class FeishuDocumentReader {
     sheetRef: string | undefined,
     range: string | undefined,
     values: unknown[][],
+    expected?: OnlineSheetReadResult,
   ): Promise<OnlineSheetWriteResult | undefined> {
     const key = this.parseUrl(url)?.token ?? url;
     return this.withWriteLock(key, () =>
-      this.writeSheetRangeUnlocked(url, sheetRef, range, values),
+      this.writeSheetRangeUnlocked(url, sheetRef, range, values, expected),
     );
   }
 
@@ -639,6 +631,7 @@ export class FeishuDocumentReader {
     sheetRef: string | undefined,
     range: string | undefined,
     values: unknown[][],
+    expected?: OnlineSheetReadResult,
   ): Promise<OnlineSheetWriteResult | undefined> {
     try {
       const target = await this.resolveTarget(url);
@@ -685,6 +678,12 @@ export class FeishuDocumentReader {
         });
         return undefined;
       }
+      if (expected && (
+        expected.documentToken !== target.token || expected.sheetId !== sheet.id ||
+        expected.range !== fullRange || JSON.stringify(expected.values) !== JSON.stringify(previous)
+      )) {
+        return { url, sheetId: sheet.id, range: fullRange, verification: "conflict" };
+      }
       const snapshot = await this.rowSnapshot(target.token, sheet, grid.startRow, grid.endRow);
       if (!snapshot) {
         this.options.logger.warn("Feishu sheet write aborted: failed to read row backup", {
@@ -710,6 +709,13 @@ export class FeishuDocumentReader {
           range: fullRange,
         });
         return undefined;
+      }
+      if (expected) {
+        // The backup may take time; recheck under the write lock just before PUT.
+        const current = await this.readValuesForWrite(target.token, fullRange);
+        if (!current || JSON.stringify(current) !== JSON.stringify(expected.values)) {
+          return { url, sheetId: sheet.id, range: fullRange, verification: current ? "conflict" : "unknown", backupPath };
+        }
       }
       const written = await this.writeValues(target.token, fullRange, values);
       if (!written.ok) {

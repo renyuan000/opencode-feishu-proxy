@@ -86,12 +86,14 @@ export interface PlatformAdapter {
     url: string,
     sheet: string | undefined,
     range: string | undefined,
+    forWrite?: boolean,
   ): Promise<import("./online-doc.js").OnlineSheetReadResult | undefined>;
   writeOnlineSheet?(
     url: string,
     sheet: string | undefined,
     range: string | undefined,
     values: unknown[][],
+    expected?: import("./online-doc.js").OnlineSheetReadResult,
   ): Promise<import("./online-doc.js").OnlineSheetWriteResult | undefined>;
   appendOnlineSheetRows?(
     url: string,

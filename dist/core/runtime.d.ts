@@ -134,6 +134,7 @@ export declare class ProxyRuntime {
     private readonly pendingDeleteViews;
     private readonly ownerDocLinks;
     private readonly docWriteConfirmations;
+    private readonly resendingDocWrites;
     private readonly lastDocWriteRequests;
     private docWriteConfirmTimeoutMs;
     private mentionDecisionsLoaded;
@@ -340,9 +341,10 @@ export declare class ProxyRuntime {
     private confirmOnlineDocWrite;
     private prepareDocWritePreview;
     private docWriteTargetChanged;
-    private removeLastDocWriteRequest;
     private isDocWriteResendIntent;
+    private hasPendingDocWrite;
     private handleDocWriteResend;
+    private resendExpiredDocWrite;
     private handleDocWriteConfirmAction;
     private askOpenCode;
     private safeReply;

@@ -254,7 +254,7 @@ export class FeishuDocumentReader {
             return undefined;
         }
     }
-    async readSheetRange(url, sheetRef, range) {
+    async readSheetRange(url, sheetRef, range, forWrite = false) {
         try {
             const target = await this.resolveTarget(url);
             if (!target || target.kind !== "sheets")
@@ -266,27 +266,18 @@ export class FeishuDocumentReader {
             if (!sheet)
                 return undefined;
             const fullRange = this.normalizeRange(sheet.id, range);
-            const response = await this.options.client.request({
-                method: "GET",
-                url: `/open-apis/sheets/v2/spreadsheets/${encodeURIComponent(target.token)}/values/${encodeURIComponent(fullRange)}`,
-                params: { valueRenderOption: "ToString", dateTimeRenderOption: "FormattedString" },
-            });
-            if (response?.code !== 0) {
-                this.options.logger.warn("Feishu sheet range read failed", {
-                    url,
-                    range: fullRange,
-                    code: response?.code,
-                    msg: response?.msg,
-                });
+            const values = forWrite
+                ? await this.readValuesForWrite(target.token, fullRange)
+                : await this.readRangeValues(target.token, fullRange);
+            if (!values)
                 return undefined;
-            }
-            const values = response?.data?.valueRange?.values ?? response?.data?.values ?? [];
             return {
                 url,
+                ...(forWrite ? { documentToken: target.token } : {}),
                 sheetId: sheet.id,
                 sheetTitle: sheet.title,
                 range: fullRange,
-                values: Array.isArray(values) ? values : [],
+                values,
             };
         }
         catch (error) {
@@ -514,11 +505,11 @@ export class FeishuDocumentReader {
             return false;
         return values.every((row) => Array.isArray(row) && row.length === columns);
     }
-    async writeSheetRange(url, sheetRef, range, values) {
+    async writeSheetRange(url, sheetRef, range, values, expected) {
         const key = this.parseUrl(url)?.token ?? url;
-        return this.withWriteLock(key, () => this.writeSheetRangeUnlocked(url, sheetRef, range, values));
+        return this.withWriteLock(key, () => this.writeSheetRangeUnlocked(url, sheetRef, range, values, expected));
     }
-    async writeSheetRangeUnlocked(url, sheetRef, range, values) {
+    async writeSheetRangeUnlocked(url, sheetRef, range, values, expected) {
         try {
             const target = await this.resolveTarget(url);
             if (!target || target.kind !== "sheets")
@@ -566,6 +557,10 @@ export class FeishuDocumentReader {
                 });
                 return undefined;
             }
+            if (expected && (expected.documentToken !== target.token || expected.sheetId !== sheet.id ||
+                expected.range !== fullRange || JSON.stringify(expected.values) !== JSON.stringify(previous))) {
+                return { url, sheetId: sheet.id, range: fullRange, verification: "conflict" };
+            }
             const snapshot = await this.rowSnapshot(target.token, sheet, grid.startRow, grid.endRow);
             if (!snapshot) {
                 this.options.logger.warn("Feishu sheet write aborted: failed to read row backup", {
@@ -591,6 +586,13 @@ export class FeishuDocumentReader {
                     range: fullRange,
                 });
                 return undefined;
+            }
+            if (expected) {
+                // The backup may take time; recheck under the write lock just before PUT.
+                const current = await this.readValuesForWrite(target.token, fullRange);
+                if (!current || JSON.stringify(current) !== JSON.stringify(expected.values)) {
+                    return { url, sheetId: sheet.id, range: fullRange, verification: current ? "conflict" : "unknown", backupPath };
+                }
             }
             const written = await this.writeValues(target.token, fullRange, values);
             if (!written.ok) {

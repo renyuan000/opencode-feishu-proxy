@@ -1,5 +1,5 @@
 import type { PlatformAdapter } from "./ports.js";
-import type { OnlineDocumentInfo } from "./online-doc.js";
+import type { OnlineDocumentInfo, OnlineSheetReadResult } from "./online-doc.js";
 export type OnlineDocToolAction = "inspect" | "structure" | "read" | "write" | "append" | "append_row" | "formula";
 export interface OnlineDocToolCall {
     tool: "feishu_sheet";
@@ -42,6 +42,7 @@ export declare function isSheetWrite(call: OnlineDocToolCall): boolean;
 export declare function executeOnlineDocToolCall(platform: PlatformAdapter, call: OnlineDocToolCall, input: {
     allowedUrls: string[];
     allowWrite: boolean;
+    expected?: OnlineSheetReadResult;
     beforeWrite?: () => Promise<void>;
 }): Promise<OnlineDocToolResult>;
 export declare function formatOnlineDocToolResult(call: OnlineDocToolCall, result: OnlineDocToolResult): string;

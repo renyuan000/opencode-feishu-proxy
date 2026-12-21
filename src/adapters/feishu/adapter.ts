@@ -588,8 +588,8 @@ export class FeishuAdapter implements PlatformAdapter {
     return this.documentReader.inspectDocument(url);
   }
 
-  readOnlineSheet(url: string, sheet: string | undefined, range: string | undefined) {
-    return this.documentReader.readSheetRange(url, sheet, range);
+  readOnlineSheet(url: string, sheet: string | undefined, range: string | undefined, forWrite = false) {
+    return this.documentReader.readSheetRange(url, sheet, range, forWrite);
   }
 
   writeOnlineSheet(
@@ -597,8 +597,9 @@ export class FeishuAdapter implements PlatformAdapter {
     sheet: string | undefined,
     range: string | undefined,
     values: unknown[][],
+    expected?: import("../../core/online-doc.js").OnlineSheetReadResult,
   ) {
-    return this.documentReader.writeSheetRange(url, sheet, range, values);
+    return this.documentReader.writeSheetRange(url, sheet, range, values, expected);
   }
 
   appendOnlineSheetRows(url: string, sheet: string | undefined, values: unknown[][]) {

@@ -117,8 +117,8 @@ export class HybridFeishuAdapter implements PlatformAdapter {
     return this.adapter.inspectOnlineDocument(url);
   }
 
-  readOnlineSheet(url: string, sheet: string | undefined, range: string | undefined) {
-    return this.adapter.readOnlineSheet(url, sheet, range);
+  readOnlineSheet(url: string, sheet: string | undefined, range: string | undefined, forWrite = false) {
+    return this.adapter.readOnlineSheet(url, sheet, range, forWrite);
   }
 
   writeOnlineSheet(
@@ -126,8 +126,9 @@ export class HybridFeishuAdapter implements PlatformAdapter {
     sheet: string | undefined,
     range: string | undefined,
     values: unknown[][],
+    expected?: import("../../core/online-doc.js").OnlineSheetReadResult,
   ) {
-    return this.adapter.writeOnlineSheet(url, sheet, range, values);
+    return this.adapter.writeOnlineSheet(url, sheet, range, values, expected);
   }
 
   appendOnlineSheetRows(url: string, sheet: string | undefined, values: unknown[][]) {

@@ -22,7 +22,7 @@ export declare class FeishuDocumentReader {
     private resolveSheet;
     private normalizeRange;
     inspectDocument(url: string): Promise<OnlineDocumentInfo | undefined>;
-    readSheetRange(url: string, sheetRef: string | undefined, range: string | undefined): Promise<OnlineSheetReadResult | undefined>;
+    readSheetRange(url: string, sheetRef: string | undefined, range: string | undefined, forWrite?: boolean): Promise<OnlineSheetReadResult | undefined>;
     private readRangeValues;
     private readValuesForWrite;
     private parseGrid;
@@ -38,7 +38,7 @@ export declare class FeishuDocumentReader {
     private writeValues;
     private rowSnapshot;
     private validateDimensions;
-    writeSheetRange(url: string, sheetRef: string | undefined, range: string | undefined, values: unknown[][]): Promise<OnlineSheetWriteResult | undefined>;
+    writeSheetRange(url: string, sheetRef: string | undefined, range: string | undefined, values: unknown[][], expected?: OnlineSheetReadResult): Promise<OnlineSheetWriteResult | undefined>;
     private writeSheetRangeUnlocked;
     appendSheetRows(url: string, sheetRef: string | undefined, values: unknown[][]): Promise<OnlineSheetAppendResult | undefined>;
     private appendSheetRowsUnlocked;

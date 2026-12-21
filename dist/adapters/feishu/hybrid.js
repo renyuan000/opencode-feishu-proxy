@@ -68,11 +68,11 @@ export class HybridFeishuAdapter {
     inspectOnlineDocument(url) {
         return this.adapter.inspectOnlineDocument(url);
     }
-    readOnlineSheet(url, sheet, range) {
-        return this.adapter.readOnlineSheet(url, sheet, range);
+    readOnlineSheet(url, sheet, range, forWrite = false) {
+        return this.adapter.readOnlineSheet(url, sheet, range, forWrite);
     }
-    writeOnlineSheet(url, sheet, range, values) {
-        return this.adapter.writeOnlineSheet(url, sheet, range, values);
+    writeOnlineSheet(url, sheet, range, values, expected) {
+        return this.adapter.writeOnlineSheet(url, sheet, range, values, expected);
     }
     appendOnlineSheetRows(url, sheet, values) {
         return this.adapter.appendOnlineSheetRows(url, sheet, values);

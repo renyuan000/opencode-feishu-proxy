@@ -686,3 +686,21 @@ test("concurrent appends to the same sheet are serialized", async () => {
   assert.equal(maxInFlight, 1);
   assert.deepEqual(sheet.slice(2), [["a1", "one"], ["b2", "two"]]);
 });
+
+test("write preview retains formulas and rechecks the approved snapshot inside the write lock", async () => {
+  let puts = 0;
+  let formula = "=1+1";
+  const reader = new FeishuDocumentReader({ logger, client: {async request(req: Record<string, unknown>) {
+    if (String(req.url).endsWith("/metainfo")) return {code: 0, data: {sheets: [{ sheet_id: "s1", title: "tab", column_count: 2, row_count: 10 }]}};
+    if (req.method === "PUT") { puts++; return {code: 0, data: {}}; }
+    const mode = (req.params as Record<string, string>).valueRenderOption;
+    return {code: 0, data: {valueRange: {values: [[mode === "Formula" ? formula : 2]]}}};
+  }}});
+  const url = "https://x.feishu.cn/sheets/Doc";
+  const preview = await reader.readSheetRange(url, "s1", "A2", true);
+  assert.deepEqual(preview?.values, [["=1+1"]]);
+  formula = "=4/2";
+  const result = await reader.writeSheetRange(url, "s1", "A2", [["new"]], preview);
+  assert.equal(result?.verification, "conflict");
+  assert.equal(puts, 0);
+});
