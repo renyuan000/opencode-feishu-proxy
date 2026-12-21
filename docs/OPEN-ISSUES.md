@@ -8,6 +8,18 @@ This file tracks known open issues and current gaps. **Historical issues already
 fixed should not remain as current blockers.** Current behavior reference:
 `README.md`, `docs/FEATURES.md`, `docs/ARCHITECTURE.md`, `docs/CONFIG.md`.
 
+## 2026-12-21 复审项处理状态
+
+- F1 共享表格写后校验：fixed —— 回读失败标 `unknown`、内容不一致标 `conflict`，均不自动覆盖；公式读取失败中止写入。
+- F2 重发/公式/首次覆盖确认：fixed —— `formula` 解析时生成 values；首次/重发共用操作 ID，重发重新读取旧值刷新预览；确认后写前再核对。
+- F3 实际追加末行未知：fixed —— 最后数据行读取失败或扫描不完整时拒绝写入。
+- F4 群回复取消/源消息变化：fixed —— 生成前后检查取消信号，限流等待中取消不发；平台调用前核对源消息撤回或 owner 已回复。
+- F5 未决问题置顶召回：fixed —— `open_question` 不置顶且需匹配词召回；重分析清空/任务关闭清理；旧置顶记录加载时降级。
+- F6 跨群记忆汇总顺序：fixed —— 跨群候选统一评分排序、去重后裁剪；普通群查询不跨群。
+- F7 未发送短答流程卡残留：fixed —— 未真正发卡或最终更新失败立即释放映射。
+- F8 问题卡首发与快速作答竞态：fixed —— `refresh` 等待首发结果再更新或降级新卡。
+- 剩余限制：飞书平台不支持条件写入，无法彻底消除第三人同时编辑窗口；结果未知时需 owner 先核对表格；已交给平台的发送无法本地撤销。
+
 ## P0 Reliability
 
 ### Filter latency / fallback
