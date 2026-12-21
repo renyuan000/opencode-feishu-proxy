@@ -1,7 +1,7 @@
 # 文档索引
 
-Updated: 2026-12-19
-Baseline: `f4dd9ff`
+Updated: 2026-12-21
+Baseline: `9b398a7`（工作区差异见 12 月 21 日复审）
 Status: current
 
 本文是仓库文档总入口。文档分为 **Current / Design / History / Audit** 四类；实现状态以代码和测试为准。
@@ -25,6 +25,7 @@ Status: current
 | [REQUIREMENTS.md](REQUIREMENTS.md) | 需求基线 | 产品目标、状态机、能力矩阵、验收标准 |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | 当前架构 | 飞书优先的插件专用 Agent Harness 架构 |
 | [AUTO-REPLY-DESIGN.md](AUTO-REPLY-DESIGN.md) | 已实现 | 群内自动回复/浅答的触发、安全边界、通知卡与撤回 |
+| [FLOW-CARD-PROJECTS.md](FLOW-CARD-PROJECTS.md) | 部分实现 | 私聊流程卡、目录权限与跨项目工作区发现方案 |
 | [CONTEXT-ASSEMBLY-DESIGN.md](CONTEXT-ASSEMBLY-DESIGN.md) | 部分实现 | 上下文分层、画像、滚动摘要、预算 |
 | [MEMORY-DESIGN.md](MEMORY-DESIGN.md) | 设计/部分实现 | 证据、长期记忆、事件单元、会话设计 |
 | [MESSAGE-STORAGE-DESIGN.md](MESSAGE-STORAGE-DESIGN.md) | 设计/部分实现 | 消息归档、引用链、跨聊天来源、清理 |
@@ -46,9 +47,10 @@ Status: current
 
 | 文档 | 说明 |
 |------|------|
+| [AUDIT-2026-12-21-PLUGIN-REVIEW.md](AUDIT-2026-12-21-PLUGIN-REVIEW.md) | 12 月 21 日复审：表格、群回复、记忆、流程卡的复现与验收清单，附分层记忆方案 |
+| [AUDIT-2026-12-18-PLUGIN-REVIEW.md](AUDIT-2026-12-18-PLUGIN-REVIEW.md) | 历史：插件对比与第二轮审核，处理记录见文末 |
+| [OPENCODE-REVIEW-2026-12-18.md](OPENCODE-REVIEW-2026-12-18.md) | 历史：首轮审核，OpenCode 复核补充见文末 |
 | [PROJECT-AUDIT-2026-12-13.md](PROJECT-AUDIT-2026-12-13.md) | 2026-12-13 项目审计快照（历史基线） |
-| [OPENCODE-REVIEW-2026-12-18.md](OPENCODE-REVIEW-2026-12-18.md) | Rocky 首轮审核清单 + opencode 复核补充 |
-| [AUDIT-2026-12-18-PLUGIN-REVIEW.md](AUDIT-2026-12-18-PLUGIN-REVIEW.md) | Rocky 插件审核简报 + opencode 复核处理 |
 | [OPEN-ISSUES.md](OPEN-ISSUES.md) | 当前未解决风险、限制与后续工作（以文首 Updated 为准） |
 
 ## 文档维护约定

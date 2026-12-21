@@ -1,7 +1,7 @@
 # 流程卡、跨项目工作区与目录权限方案（2026-12-20）
 
 > Updated: 2026-12-21
-> Baseline: `fc80786` + 本轮修复
+> Baseline: `d347db8` + 本轮修复
 > Status: design（流程卡已实现，跨项目发现待实施）
 
 ## 1. 飞书卡片能力确认
@@ -66,6 +66,7 @@
   - `READ_ONLY_PERMISSION`：`edit/bash/联网` 拒绝，`external_directory` 默认拒绝，仅配置/已知项目追加 allow。
   - `OWNER_DM_PERMISSION`：`edit/bash/联网` 允许，`external_directory` 默认 ask，配置/已知项目 allow；owner 消息里的新项目路径在调用前记录并放行。
   - `EXECUTION_PERMISSION`：显式允许 `edit/bash`，`external_directory` 默认 ask，目标与已知项目 allow。
+- 表格确认按解析后的文档 token 互斥；首发或重发遇到同表已有待确认卡时不创建第二张。写前拒绝是 `not_written`，不等同于已发出 PUT 后结果未知。
 - 表格安全写入补充：写前按公式保留方式读取旧值并备份，读取（含公式读取）或备份失败即中止；同一表格写入/追加串行执行；整行快照 + 目标区域原始值/公式备份；追加定位最后数据行时读取失败或扫描不完整即拒绝，目标行非空拒绝；write 校验维度，任何与合并单元格相交的写入/追加都拒绝；确认卡显示旧值→新值差异，重发时重新读取并沿用同一写入操作 ID；确认后写前检测并发修改；写后回读校验（公式按公式校验）：回读失败标记 `unknown`、内容不一致标记 `conflict`，均不自动回滚，保留备份并提示 owner 核对。
 
 - 敏感路径规则（`src/core/safety.ts`）：

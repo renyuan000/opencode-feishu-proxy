@@ -1,7 +1,7 @@
 # Open Issues
 
 Updated: 2026-12-21
-Baseline: `fc80786` + 本轮修复
+Baseline: `d347db8` + 本轮修复
 Status: current (issues / gaps only)
 
 This file tracks known open issues and current gaps. **Historical issues already
@@ -11,10 +11,10 @@ fixed should not remain as current blockers.** Current behavior reference:
 ## 2026-12-21 复审项处理状态
 
 - F1 共享表格写后校验：fixed —— 回读失败标 `unknown`、内容不一致标 `conflict`，均不自动覆盖；公式读取失败中止写入。
-- F2 重发/公式/首次覆盖确认：fixed —— `formula` 解析时生成 values；仅超时可重发，同一私聊重发互斥。覆盖/公式使用独立快照，读取失败即中止；写入锁内复核目标、原值和公式。
+- F2 重发/公式/首次覆盖确认：fixed —— 首发与重发按表格互斥；写前拒绝标 `not_written`，写后未知或冲突保持防重；超时与取消分开反馈。 `formula` 解析时生成 values；仅超时可重发，同一私聊重发互斥。覆盖/公式使用独立快照，读取失败即中止；写入锁内复核目标、原值和公式。
 - F3 实际追加末行未知：fixed —— 最后数据行读取失败或扫描不完整时拒绝写入。
 - F4 群回复取消/源消息变化：fixed —— 生成前后检查取消信号，限流等待中取消不发；限流结束后、调用平台前再次核对源消息撤回与 owner 直接引用回复，不按无关发言判定。
-- F5 未决问题置顶召回：fixed —— `open_question` 不置顶且需匹配词召回；重分析清空/任务关闭清理；旧置顶问题加载时降级；取消、归档、清理和源消息撤回时退出有效召回；自动提取的决策/截止不再默认置顶。
+- F5 未决问题置顶召回：fixed —— `open_question` 不置顶且需匹配词召回；重分析清空/任务关闭清理；旧置顶问题加载时降级；终态、清理、源消息撤回时移除对应记忆并等待落盘；失败、过期和可恢复归档仅暂停。自动提取的决策/截止不再默认置顶，owner 私聊 `/记忆` 管理。
 - F6 跨群记忆汇总顺序：fixed —— 跨群候选统一评分排序、去重后裁剪；普通群查询不跨群。
 - F7 未发送短答流程卡残留：fixed —— 未真正发卡或最终更新失败立即释放映射，完成态按完成顺序保留至多 300 张。
 - F8 问题卡首发与快速作答竞态：fixed —— `refresh` 等待首发结果再更新或降级新卡。
