@@ -1542,13 +1542,20 @@ export class SessionManager {
       }
       return;
     }
-    await this.options.bridge.deleteSession(sessionId);
+    try {
+      await this.options.bridge.deleteSession(sessionId);
+    } catch (error) {
+      this.options.logger.warn("session cleanup deferred", { sessionId, purpose, error: toErrorMessage(error) });
+      return;
+    }
     let removed = false;
     for (const [key, record] of this.options.sessions.list()) {
       if (record.sessionId !== sessionId) continue;
-      this.options.sessions.delete(key);
+      this.options.sessions.delete(key, sessionId);
       removed = true;
     }
-    if (removed) await this.options.sessions.flush();
+    if (removed) await this.options.sessions.flush().catch(error => {
+      this.options.logger.warn("session cleanup flush deferred", { sessionId, purpose, error: toErrorMessage(error) });
+    });
   }
 }

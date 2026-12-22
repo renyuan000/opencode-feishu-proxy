@@ -751,6 +751,19 @@ test("queued requests check the budget on dispatch", async () => {
   await Promise.all([call(), assert.rejects(call(), /budget/)]);
 });
 
+test("worker cleanup errors do not mask a successful prompt", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-cleanup-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { sessions } = await scopedSessions(dir, ["oc_a"]);
+  const bridge = new Bridge();
+  bridge.deleteSession = async () => { throw new Error("unavailable"); };
+  const result = await lifecycleManager(sessions, bridge, false).runWorker({
+    role: "reply", chatId: "oc_a", platform: "feishu", directory: "/tmp/x", title: "worker",
+  }, "ok");
+  assert.equal(result, "{}");
+  assert.equal(sessions.list("child").length, 1);
+});
+
 test("replacing an orphan mapping moves the replacement and never resurrects the missing ID", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "atme-move-replaced-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
