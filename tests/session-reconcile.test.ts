@@ -475,6 +475,10 @@ test("legacy one-off filter sessions are archived or deleted while active ones a
     store.set("filter:keep", "ses_stored", "/repo", { kind: "filter", chatId: "chat" });
     const now = Date.now();
     const sessions = [
+      { id: "ses_core", title: "atme:core:1700000000001", directory: "/repo", time: { updated: now - 2 * 86400_000 } },
+      { id: "ses_filter", title: "atme:filter:1700000000002", directory: "/repo", time: { updated: now - 2 * 86400_000 } },
+      { id: "fixed_core", title: "atme:core:oc_a", directory: "/repo", time: { updated: now - 40 * 86400_000 } },
+      { id: "fixed_filter", title: "atme:filter:oc_a", directory: "/repo", time: { updated: now - 40 * 86400_000 } },
       { id: "ses_old_delete", title: "atme:filter:explore:v3:model:1700000000000", directory: "/repo", time: { created: now - 40 * 86400_000, updated: now - 40 * 86400_000 } },
       { id: "ses_old_archive", title: "atme:filter:explore:v3:model:1700000000001", directory: "/repo", time: { created: now - 2 * 86400_000, updated: now - 2 * 86400_000 } },
       { id: "ses_recent", title: "atme:filter:explore:v3:model:1700000000002", directory: "/repo", time: { created: now, updated: now } },
@@ -520,7 +524,7 @@ test("legacy one-off filter sessions are archived or deleted while active ones a
     });
     await manager.sweepSessions();
     assert.deepEqual(deleted, ["ses_old_delete"]);
-    assert.deepEqual(archived, ["ses_old_archive"]);
+    assert.deepEqual(archived, ["ses_core", "ses_filter", "ses_old_archive"]);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

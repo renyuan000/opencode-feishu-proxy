@@ -4,7 +4,9 @@ process.stdout.on("error", (error) => {
   throw error;
 });
 import { readFile, writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { resolve, join } from "node:path";
+import { homedir } from "node:os";
+import { readFileSync, readdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 
 const args = process.argv.slice(2);
@@ -39,6 +41,7 @@ apply：
 
 选项：
   --directory <目录>             OpenCode 项目目录，默认当前目录
+  --state-dir <目录>             插件状态目录，默认 ATME_STATE_DIR 或 ~/.local/state/opencode-atme-proxy
   --base-url <URL>               默认 http://127.0.0.1:19876
   --min-age-minutes <分钟>       候选最小年龄，默认 60；0 表示全部列出
   --plan-file <文件>             默认 /tmp/opencode/atme-session-cleanup-plan.json
@@ -66,6 +69,36 @@ const minAgeMinutes =
     : Math.max(0, Number(options["min-age-minutes"] ?? 60));
 const maxCount = Math.max(1, Number(options["max-count"] ?? 500));
 const planFile = String(options["plan-file"] ?? "/tmp/opencode/atme-session-cleanup-plan.json");
+const stateDir = resolve(String(options["state-dir"] ?? process.env.ATME_STATE_DIR ??
+  join(homedir(), ".local/state/opencode-atme-proxy")));
+
+function registeredIds() {
+  const root = join(stateDir, "groups");
+  const ids = new Set();
+  let entries;
+  try {
+    entries = readdirSync(root, { withFileTypes: true });
+  } catch (error) {
+    if (error.code === "ENOENT" && !options["include-old-protected"] && !options["state-dir"] &&
+        !options.yes && command !== "interactive") return ids;
+    throw error;
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const file = join(root, entry.name, "sessions.json");
+    try {
+      const { sessions } = JSON.parse(readFileSync(file, "utf8"));
+      for (const record of Object.values(sessions)) {
+        if (!record?.sessionId) throw new Error(`Invalid session registry: ${file}`);
+        ids.add(record.sessionId);
+      }
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+  }
+  return ids;
+}
+
 const persistentPrefixes = [
   "atme:chat:",
   "atme:group:",
@@ -183,6 +216,7 @@ function truncate(value, max) {
 }
 
 async function collectItems() {
+  const registered = registeredIds();
   const sessions = listSessions().filter(atmeTitle);
   const latest = latestByTitle(sessions);
   const now = Date.now();
@@ -211,7 +245,7 @@ async function collectItems() {
     const ageMinutes = (now - Number(session.updated ?? 0)) / 60_000;
     const latestForTitle = latest.get(session.title);
     const isPersistentTitle = isPersistent(session.title);
-    const isLatestPersistent = isPersistentTitle && latestForTitle?.id === session.id;
+    const isLatestPersistent = registered.has(session.id) || (isPersistentTitle && latestForTitle?.id === session.id);
     const allowOldProtected = Boolean(options["include-old-protected"]);
     const protectedRole = isPersistentTitle && (!allowOldProtected || isLatestPersistent);
     const recent = ageMinutes < minAgeMinutes;
@@ -282,7 +316,7 @@ async function createPlan() {
   const candidates = items.filter((item) => item.reason === "candidate");
   await writeFile(
     planFile,
-    `${JSON.stringify({ version: 1, directory, baseUrl, generatedAt: now, minAgeMinutes, candidates }, null, 2)}\n`,
+    `${JSON.stringify({ version: 1, directory, stateDir, baseUrl, generatedAt: now, minAgeMinutes, candidates }, null, 2)}\n`,
     "utf8",
   );
   console.log(`\n计划文件：${planFile}`);
@@ -374,6 +408,14 @@ async function interactive() {
   const deleteSelected = () => {
     const item = selectedItem();
     if (!item || item.reason !== "candidate") return;
+    try {
+      if (registeredIds().has(item.id)) throw new Error("Session is now registered");
+    } catch (error) {
+      status = `Skipped: ${error.message}`;
+      mode = "list";
+      renderList();
+      return;
+    }
     const result = spawnSync("opencode", ["session", "delete", item.id], {
       cwd: directory,
       encoding: "utf8",
@@ -450,6 +492,7 @@ async function applyPlan() {
   if (plan.directory && resolve(plan.directory) !== directory) {
     throw new Error(`计划目录不匹配：${plan.directory} != ${directory}`);
   }
+  if (plan.stateDir && resolve(plan.stateDir) !== stateDir) throw new Error("Session registry directory changed");
   const candidates = Array.isArray(plan.candidates) ? plan.candidates : [];
   const planMinAge = Number(plan.minAgeMinutes ?? minAgeMinutes);
   if (options.yes && planMinAge < 1) {
@@ -473,8 +516,8 @@ async function applyPlan() {
       skipped += 1;
       continue;
     }
-    const latestForTitle = latest.get(session.title);
-    if (isPersistent(session.title) && (!options["include-old-protected"] || latest.get(session.title)?.id === session.id)) {
+    if (registeredIds().has(session.id) || (isPersistent(session.title) &&
+        (!options["include-old-protected"] || latest.get(session.title)?.id === session.id))) {
       console.log(`skip  ${session.id}：持久角色 session 默认不删除`);
       skipped += 1;
       continue;
@@ -499,6 +542,10 @@ async function applyPlan() {
     }
     if (!options.yes) {
       console.log(`would delete ${session.id}  ${session.title}`);
+      continue;
+    }
+    if (registeredIds().has(session.id)) {
+      skipped++;
       continue;
     }
     const result = spawnSync("opencode", ["session", "delete", session.id], {
