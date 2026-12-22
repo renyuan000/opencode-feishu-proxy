@@ -4308,6 +4308,59 @@ export class ProxyRuntime {
         }
         return undefined;
     }
+    async isDmMessageRelatedToTask(message, task, anchorText) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(new Error("dm task relation check timed out")), 20_000);
+        timer.unref?.();
+        try {
+            const completion = await this.llm.complete([
+                {
+                    role: "system",
+                    content: [
+                        "判断 owner 私聊的当前消息是否是在补充、回答、纠正或继续下面这个任务。",
+                        "只有当前消息确实针对该任务（补充信息、回答待确认问题、纠正该任务结论、要求继续处理该任务）时才返回 related=true。",
+                        "如果当前消息是新的问题、新的任务、新的群/项目、写工作日志/在线文档/表格等独立请求，即使文字里出现了任务所属的群名或产品名，也返回 related=false, topic_switch=true。",
+                        "不要根据群名、产品名等关键词匹配；必须按语义判断当前消息与任务是否同一件事。",
+                        "无法确定时返回 related=false。",
+                        '只输出严格 JSON：{"related":true|false,"topic_switch":true|false,"confidence":0-1,"reason":"..."}',
+                    ].join("\n"),
+                },
+                {
+                    role: "user",
+                    content: JSON.stringify({
+                        task: task.title,
+                        group: task.chatName,
+                        excerpt: truncate(task.excerpt ?? "", 300),
+                        previous: anchorText ? truncate(anchorText, 500) : undefined,
+                        current: message.text,
+                    }),
+                },
+            ], controller.signal, { sessionKey: message.chat.id, chatId: message.chat.id });
+            const parsed = parseJsonLoose(completion.text);
+            const related = parsed?.related === true &&
+                parsed?.topic_switch !== true &&
+                Number(parsed?.confidence ?? 0) >= 0.7;
+            if (!related) {
+                this.logger.info("dm task supplement requires llm relation; treating as new request", {
+                    messageId: message.messageId,
+                    taskId: task.id,
+                    reason: String(parsed?.reason ?? ""),
+                });
+            }
+            return related;
+        }
+        catch (error) {
+            this.logger.warn("dm task relation check failed; not binding to task", {
+                messageId: message.messageId,
+                taskId: task.id,
+                error: toErrorMessage(error),
+            });
+            return false;
+        }
+        finally {
+            clearTimeout(timer);
+        }
+    }
     async shouldContinueDmAnchor(message, anchor) {
         if (!anchor.text)
             return true;
@@ -4402,7 +4455,11 @@ export class ProxyRuntime {
             return false;
         }
         let activeTask = !replyTo ? await this.findActiveDmTask(message) : undefined;
-        if (!replyTo && !explicitGroup && !explicitTaskId && activeTask) {
+        if (message.chat.kind !== "direct" &&
+            !replyTo &&
+            !explicitGroup &&
+            !explicitTaskId &&
+            activeTask) {
             const ownerId = this.ownerOpenId();
             const anchor = ownerId ? this.ownerDmAnchor.get(ownerId) : undefined;
             if (anchor && !(await this.shouldContinueDmAnchor(message, anchor))) {
@@ -4450,7 +4507,7 @@ export class ProxyRuntime {
             if (explicit && !explicit.archivedAt)
                 task = explicit;
         }
-        if (explicitGroup) {
+        if (explicitGroup && message.chat.kind !== "direct") {
             if (task && task.chatId !== explicitGroup.chatId) {
                 this.logger.info("owner supplement overrides linked task by explicit group", {
                     linkedTaskId: task.id,
@@ -4469,6 +4526,17 @@ export class ProxyRuntime {
         }
         if (!task)
             return false;
+        if (message.chat.kind === "direct" && !explicitTaskId) {
+            const directCardReply = Boolean(replyTo) &&
+                (task.candidateMessageId === replyTo || task.approvalMessageId === replyTo);
+            if (!directCardReply) {
+                const ownerId = this.ownerOpenId();
+                const anchor = ownerId ? this.ownerDmAnchor.get(ownerId) : undefined;
+                const related = await this.isDmMessageRelatedToTask(message, task, anchor?.taskId === task.id ? anchor.text : undefined);
+                if (!related)
+                    return false;
+            }
+        }
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(new Error("owner instruction timed out")), 8_000);
         timer.unref?.();
