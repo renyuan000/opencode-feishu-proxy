@@ -378,6 +378,60 @@ test("late same-sender followups are collectable for mention grouping", async ()
   }
 });
 
+test("late followups ignore pre-base messages and older unrelated topics", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-appr-"));
+  try {
+    const payloads: Array<{ candidates?: Array<{ message_id?: string }> }> = [];
+    const llm = {
+      async complete(messages: Array<{ role: string; content: string }>) {
+        const user = JSON.parse(messages.find((item) => item.role === "user")?.content ?? "{}");
+        payloads.push(user);
+        return {
+          text: JSON.stringify({
+            results: (user.candidates ?? []).map((item: { message_id?: string }) => ({
+              message_id: item.message_id,
+              same_matter: true,
+              owner_related: true,
+              merge: true,
+              reason: "mock merge",
+            })),
+          }),
+          usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+          model: "test",
+        };
+      },
+    };
+    const runtime = new ProxyRuntime({ platform: new Fake(), bridge: new Bridge(), loaded: cfg(dir), llm: llm as never });
+    await runtime.start();
+    const rt = runtime as any;
+    const baseAt = Date.now();
+    const append = (messageId: string, text: string, at: number, senderId = "u1") => {
+      rt.chatContext.append("feishu:chat", {
+        messageId,
+        senderId,
+        text,
+        at,
+        mentionMe: false,
+        mentionBot: false,
+      }, { platform: "feishu", chatId: "chat" });
+    };
+    append("m-old-topic", "asd-forwarder 服务的问题", baseAt - 60_000, "u2");
+    append("m-followup", "脚本是从135上复制过来的", baseAt + 30_000);
+    append("m-outside-window", "另一个事项", baseAt + 400_000, "u2");
+    const base = mention("m-base", "元哥，118上面变更指纹后调用这个卡死了");
+    base.createdAt = baseAt;
+    const rows = await rt.collectLateFollowups(base, new Set([base.messageId]));
+    assert.deepEqual(rows.map((item: IncomingMessage) => item.messageId), ["m-followup"]);
+    assert.deepEqual(
+      payloads[0]?.candidates?.map((item) => item.message_id),
+      ["m-followup"],
+    );
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("fyi mention does not create a reply approval", async () => {
   const dir = await mkdtemp(join(tmpdir(), "atme-appr-"));
   try {
