@@ -9,6 +9,7 @@ export interface SessionMeta {
     permissionKey?: string;
     agentKey?: string;
     modelKey?: string;
+    contextTokens?: number;
     preserveHistory?: boolean;
     protectedMessageIds?: string[];
     messageSources?: Record<string, string[]>;

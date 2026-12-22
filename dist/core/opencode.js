@@ -222,7 +222,9 @@ class SdkOpenCodeBridge {
                 usage.totalTokens += part.tokens.total ?? part.tokens.input + part.tokens.output + part.tokens.reasoning;
                 usage.cacheRead = (usage.cacheRead ?? 0) + (part.tokens.cache?.read ?? 0);
                 usage.cacheWrite = (usage.cacheWrite ?? 0) + (part.tokens.cache?.write ?? 0);
-                usage.contextTokens = Math.max(usage.contextTokens ?? 0, part.tokens.input);
+                usage.contextTokens = Math.max(usage.contextTokens ?? 0, (part.tokens.input ?? 0) +
+                    (part.tokens.cache?.read ?? 0) +
+                    (part.tokens.cache?.write ?? 0));
             }
             const messageIds = [result.data.info?.parentID, result.data.info?.id].filter(Boolean);
             return { text, usage, messageIds };

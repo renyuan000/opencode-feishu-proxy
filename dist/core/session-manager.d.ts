@@ -112,6 +112,7 @@ export declare class SessionManager {
     private lastLegacyFilterSweepAt;
     constructor(options: SessionManagerOptions);
     requestCompaction(chatId: string, reason: string): void;
+    private findPersistentSession;
     prompt(sessionId: string, input: SessionPromptInput, meta?: {
         role: string;
         chatId?: string;
@@ -135,10 +136,20 @@ export declare class SessionManager {
     private workerKey;
     createWorkerSession(input: WorkerInput): Promise<string>;
     readSessionContext(sessionId: string, directory?: string): Promise<SessionContextMessage[]>;
+    private consolidateMemoryForCompaction;
+    private clearPendingCompactionReason;
+    private resetSessionContext;
     private maybeCompactSession;
+    private projectedContextTokens;
+    private estimateSessionContextTokens;
+    private compactThreshold;
+    private computeKeepRecent;
+    private recoverOverflowingSession;
     private loadProviderContextLimits;
     private resolveSessionModel;
-    private resolveContextLimit;
+    private resolveModelLimit;
+    private compactionModels;
+    private summarizeSessionWithModels;
     private abortOnPromptFailure;
     private waitForSessionIdle;
     runWorker(input: WorkerInput, promptText: WorkerPrompt, signal?: AbortSignal, attachments?: PromptAttachment[]): Promise<string>;
