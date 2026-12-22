@@ -730,3 +730,128 @@ test("non-work group modes ignore non-mentions and silent groups", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+
+test("owner DM mentioning a group name is bound to a task only when the LLM says it continues the task", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-dm-task-relation-"));
+  try {
+    const adapter = new Adapter();
+    const loaded = config(dir);
+    loaded.config.platforms.feishu.groups = [
+      { chatId: "oc_asset", name: "产品-资产测绘", enabled: true } as never,
+    ];
+    let related = false;
+    const relationChecks: Array<{ current?: unknown; task?: unknown }> = [];
+    const llm = {
+      async complete(messages: Array<{ role: string; content: string }>) {
+        const user = JSON.parse(messages.find((item) => item.role === "user")?.content ?? "{}");
+        if (user && typeof user === "object" && "current" in user) {
+          relationChecks.push({ current: user.current, task: user.task });
+        }
+        return {
+          text: JSON.stringify(
+            related
+              ? { related: true, topic_switch: false, confidence: 0.92, reason: "same task" }
+              : { related: false, topic_switch: true, confidence: 0.95, reason: "new work log request" },
+          ),
+          model: "test",
+          usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+        };
+      },
+    };
+    const runtime = new ProxyRuntime({
+      platform: adapter,
+      bridge: new Bridge(),
+      loaded,
+      llm: llm as never,
+    });
+    await runtime.start();
+    const anyRuntime = runtime as any;
+    const task = candidateTask("task_asset");
+    task.chatId = "oc_asset";
+    task.chatName = "产品-资产测绘";
+    task.title = "确认南网漏洞详细参数是否包含截图所列字段";
+    task.state = "awaiting_approval";
+    await anyRuntime.tasks.save(task);
+
+    const workLog = {
+      ...dm("m_worklog", "owner", "2026-12-22 工作日志\n资产测绘（asd-transform / asd-engine）\n今日重点：修复规则热重载卡死"),
+    };
+    const ignored = await anyRuntime.handleTaskSupplement(workLog);
+    assert.equal(ignored, false);
+    assert.equal((await anyRuntime.tasks.get("task_asset"))?.supplements?.length ?? 0, 0);
+    assert.equal(relationChecks.length, 1);
+    assert.match(String(relationChecks[0]?.task), /南网漏洞/);
+
+    related = true;
+    const followup = {
+      ...dm("m_followup", "owner", "资产测绘这个任务的参数再补充一下：截图里的字段是 CVE 和端口"),
+    };
+    const handled = await anyRuntime.handleTaskSupplement(followup);
+    assert.equal(handled, true);
+    assert.equal((await anyRuntime.tasks.get("task_asset"))?.supplements?.length, 1);
+    assert.equal(relationChecks.length, 2);
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+
+test("replying to a bot message linked to a task still requires LLM relation in owner DM", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-dm-reply-task-relation-"));
+  try {
+    const adapter = new Adapter();
+    let related = false;
+    const llm = {
+      async complete(messages: Array<{ role: string; content: string }>) {
+        const user = JSON.parse(messages.find((item) => item.role === "user")?.content ?? "{}");
+        if (user && typeof user === "object" && "current" in user) {
+          return {
+            text: JSON.stringify(
+              related
+                ? { related: true, topic_switch: false, confidence: 0.9, reason: "same task" }
+                : { related: false, topic_switch: true, confidence: 0.9, reason: "new document request" },
+            ),
+            model: "test",
+            usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+          };
+        }
+        return {
+          text: '{"action":"chat","confidence":0.2,"reason":"chat"}',
+          model: "test",
+          usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+        };
+      },
+    };
+    const runtime = new ProxyRuntime({
+      platform: adapter,
+      bridge: new Bridge(),
+      loaded: config(dir),
+      llm: llm as never,
+    });
+    await runtime.start();
+    const anyRuntime = runtime as any;
+    const task = candidateTask("task_reply_linked");
+    await anyRuntime.tasks.save(task);
+    await anyRuntime.taskLinks.linkMessage("p2p", "bot_ack", task.id);
+
+    const ignored = await anyRuntime.handleTaskSupplement({
+      ...dm("m_reply_new", "owner", "我是让你写到工作日志在线文档里"),
+      replyToMessageId: "bot_ack",
+    });
+    assert.equal(ignored, false);
+    assert.equal((await anyRuntime.tasks.get(task.id))?.supplements?.length ?? 0, 0);
+
+    related = true;
+    const handled = await anyRuntime.handleTaskSupplement({
+      ...dm("m_reply_task", "owner", "补充这个任务的字段：CVE 和端口"),
+      replyToMessageId: "bot_ack",
+    });
+    assert.equal(handled, true);
+    assert.equal((await anyRuntime.tasks.get(task.id))?.supplements?.length, 1);
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
