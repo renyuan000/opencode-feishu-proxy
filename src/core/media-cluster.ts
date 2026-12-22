@@ -90,7 +90,7 @@ export async function selectMediaCluster(
     const completion = await llm.complete([
       { role: "system", content: system },
       { role: "user", content: payload(base, candidates, options.windowSeconds) },
-    ]);
+    ], undefined, { sessionKey: base.chat.id, chatId: base.chat.id });
     const parsed = parseJsonLoose(completion.text) as {
       same_matter?: unknown;
       confidence?: unknown;

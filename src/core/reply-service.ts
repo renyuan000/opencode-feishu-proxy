@@ -240,7 +240,7 @@ export class ReplyService {
               recent,
             }),
           },
-        ]),
+        ], undefined, { sessionKey: message.chat.id, chatId: message.chat.id }),
         new Promise<never>((_, reject) => {
           setTimeout(() => reject(new Error("reply intent timed out")), 8000).unref?.();
         }),

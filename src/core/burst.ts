@@ -77,7 +77,7 @@ export async function selectBurstExtensions(
     const completion = await llm.complete([
       { role: "system", content: system },
       { role: "user", content: buildPayload(base, candidates) },
-    ]);
+    ], undefined, { sessionKey: base.chat.id, chatId: base.chat.id });
     const parsed = parseJsonLoose(completion.text) as {
       results?: Array<{ message_id?: unknown; same_matter?: unknown; reason?: unknown }>;
     };
@@ -163,7 +163,7 @@ export async function selectLateFollowups(
     const completion = await llm.complete([
       { role: "system", content: lateSystem },
       { role: "user", content: latePayload(base, candidates, context, options) },
-    ]);
+    ], undefined, { sessionKey: base.chat.id, chatId: base.chat.id });
     const parsed = parseJsonLoose(completion.text) as {
       results?: Array<{
         message_id?: unknown;
@@ -229,7 +229,7 @@ export async function selectMentionContext(
     const completion = await llm.complete([
       { role: "system", content: mentionContextSystem },
       { role: "user", content: latePayload(base, candidates, context, options) },
-    ]);
+    ], undefined, { sessionKey: base.chat.id, chatId: base.chat.id });
     const parsed = parseJsonLoose(completion.text) as {
       results?: Array<{
         message_id?: unknown;

@@ -118,11 +118,13 @@ test("reduce failure falls back to joined partial summaries", async () => {
   assert.equal((summary ?? "").match(/分片要点/g)?.length, 2);
 });
 
-test("map-reduce uses distinct persistent session keys per batch", async () => {
+test("map-reduce uses one shared chat-scoped persistent session key", async () => {
   const keys: Array<string | undefined> = [];
+  const chatIds: Array<string | undefined> = [];
   const llm: LlmClient = {
     async complete(messages, _signal, options) {
       keys.push(options?.sessionKey);
+      chatIds.push(options?.chatId);
       const system = messages.find((message) => message.role === "system")?.content ?? "";
       return {
         text: system.includes("合并成") ? "总摘要" : "分片摘要",
@@ -156,9 +158,6 @@ test("map-reduce uses distinct persistent session keys per batch", async () => {
     maxBatches: 4,
   });
   assert.equal(summary, "总摘要");
-  const unique = new Set(keys);
-  assert.equal(unique.size, keys.length);
-  assert.ok(keys.includes("doc-summary:chat:reduce"));
-  assert.ok(keys.includes("doc-summary:chat:1"));
-  assert.ok(keys.includes("doc-summary:chat:2"));
+  assert.deepEqual([...new Set(keys)], ["chat"]);
+  assert.deepEqual([...new Set(chatIds)], ["chat"]);
 });

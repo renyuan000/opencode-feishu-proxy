@@ -4603,9 +4603,12 @@ export class ProxyRuntime {
     return this.permissionBridge.reply("", decision === "deny" ? "reject" : "once");
   }
 
-  private async handleTaskAdminIntent(text: string): Promise<string | undefined> {
+  private async handleTaskAdminIntent(message: IncomingMessage): Promise<string | undefined> {
     if (!this.taskAdmin) return undefined;
-    const intent = await this.taskAdmin.infer(text);
+    const intent = await this.taskAdmin.infer(message.text, {
+      sessionKey: message.chat.id,
+      chatId: message.chat.id,
+    });
     if (!intent || intent.confidence < 0.5) return undefined;
     if ((intent.action === "reanalyze" || intent.action === "archive") && !intent.group) {
       return "请说明要处理哪个群，例如：把项目群的 needs_info 任务重新分析一下。";
@@ -4899,7 +4902,7 @@ export class ProxyRuntime {
             current: message.text,
           }),
         },
-      ], controller.signal);
+      ], controller.signal, { sessionKey: message.chat.id, chatId: message.chat.id });
       const parsed = parseJsonLoose(completion.text) as Record<string, unknown>;
       return (
         parsed?.related === true &&
@@ -5588,7 +5591,7 @@ export class ProxyRuntime {
       this.activeMessageIds.delete(dedupKey);
       return;
     }
-    const taskAdminReply = await this.handleTaskAdminIntent(message.text);
+    const taskAdminReply = await this.handleTaskAdminIntent(message);
     if (taskAdminReply) {
       await this.safeReply(message, taskAdminReply);
       await this.markProcessed(message);
@@ -6410,7 +6413,7 @@ export class ProxyRuntime {
           },
         ],
         undefined,
-        { sessionKey: `file-gate:${input.message.chat.id}`, chatId: input.message.chat.id },
+        { sessionKey: input.message.chat.id, chatId: input.message.chat.id },
       );
       const parsed = parseJsonLoose(completion.text) as {
         decision?: unknown;
@@ -6492,7 +6495,7 @@ export class ProxyRuntime {
           },
         ],
         undefined,
-        { sessionKey: `doc-select:${input.task.id}` },
+        { sessionKey: input.task.chatId, chatId: input.task.chatId },
       );
       const parsed = parseJsonLoose(completion.text) as {
         documents?: Array<{ messageId?: unknown; chunkIds?: unknown; reason?: unknown }>;

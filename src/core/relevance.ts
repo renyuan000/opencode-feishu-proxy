@@ -579,10 +579,12 @@ export class RelevanceService {
           ]
         : prompt;
       try {
-        const completion = await this.options.llm.complete(activePrompt, signal, {
-          sessionKey: batch[0]?.chat.id ?? "unknown",
-          chatId: batch[0]?.chat.id ?? "unknown",
-        });
+        const chatId = batch[0]?.chat.id;
+        const completion = await this.options.llm.complete(
+          activePrompt,
+          signal,
+          chatId ? { sessionKey: chatId, chatId } : undefined,
+        );
         lastCompletionText = completion.text;
         lastCompletionModel = completion.model;
         const parsed = parseClassification(completion.text, batch, this.options);

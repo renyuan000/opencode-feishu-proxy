@@ -94,7 +94,10 @@ export class RollingContextService {
               ].join("\n"),
             });
           }
-          const completion = await this.options.llm.complete(prompt, controller.signal);
+          const completion = await this.options.llm.complete(prompt, controller.signal, {
+            sessionKey: chatId,
+            chatId,
+          });
           lastText = completion.text;
           parsed = parseJsonLoose(completion.text) as Record<string, unknown>;
           break;

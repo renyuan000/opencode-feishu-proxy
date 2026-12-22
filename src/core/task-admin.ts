@@ -49,7 +49,10 @@ const STATES: TaskState[] = [
 export class TaskAdminService {
   constructor(private readonly options: TaskAdminIntentOptions) {}
 
-  async infer(text: string): Promise<TaskAdminIntent | undefined> {
+  async infer(
+    text: string,
+    context?: { sessionKey?: string; chatId?: string },
+  ): Promise<TaskAdminIntent | undefined> {
     const trimmed = text.trim();
     if (!ADMIN_ACTIONS.test(trimmed) || !/(任务|待办|历史)/.test(trimmed)) return undefined;
     const fallback = this.deterministic(trimmed);
@@ -67,7 +70,7 @@ export class TaskAdminService {
           ].join("\n"),
         },
         { role: "user", content: trimmed },
-      ]);
+      ], undefined, context);
       const parsed = parseJsonLoose(completion.text) as Record<string, unknown>;
       const action = this.action(parsed.action);
       if (!action) return fallback;
