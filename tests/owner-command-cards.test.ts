@@ -237,6 +237,94 @@ test("/回复管理 labels legacy DM sent replies with 私聊 and the resolved s
   }
 });
 
+test("owner DM /会话 lists all groups with session and storage paths", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-sessions-command-"));
+  try {
+    const adapter = new Adapter();
+    const runtime = new ProxyRuntime({ platform: adapter, bridge: new Bridge(), loaded: config(dir) });
+    await runtime.start();
+    const rt = runtime as any;
+    rt.sessions.set("filter:oc_group_a", "ses_filter_a", "/repo/demo", {
+      kind: "filter",
+      chatId: "oc_group_a",
+    });
+    rt.sessions.set("core:oc_group_a", "ses_core_a", "/repo/demo", {
+      kind: "core",
+      chatId: "oc_group_a",
+    });
+    const all = await rt.ownerTaskAdmin.listSessions("");
+    assert.match(all, /Session 共 2 条/);
+    assert.match(all, /filter:oc_group_a → ses_filter_a/);
+    assert.match(all, /core:oc_group_a → ses_core_a/);
+    assert.match(all, /sessions\.json/);
+    const storage = await rt.ownerTaskAdmin.listSessions("存储");
+    assert.match(storage, /Session 存储/);
+    assert.match(storage, /sessions\.json/);
+    const filtered = await rt.ownerTaskAdmin.listSessions("oc_group_a");
+    assert.match(filtered, /ses_filter_a/);
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("periodic memory consolidation sends an owner DM card summarizing pending memory", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-memory-consolidation-card-"));
+  try {
+    const loaded = config(dir);
+    loaded.config.memory.enabled = true;
+    loaded.config.memory.extract = true;
+    loaded.config.platforms.feishu.groups = [
+      { chatId: "oc_1", name: "产品群", enabled: true } as never,
+    ];
+    const adapter = new Adapter();
+    const llm = {
+      async complete() {
+        return {
+          text: JSON.stringify({
+            summary: "群内确认了日报流程",
+            facts: ["日报表在 D3Afs"],
+            decisions: [],
+            preferences: [],
+            deadlines: [],
+            open_questions: [],
+          }),
+          model: "test",
+          usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+        };
+      },
+    };
+    const bridge = new Bridge();
+    (bridge as any).readSessionContext = async () => [
+      { id: "m_card_0", role: "user", text: "今天开始整理日报", at: Date.now() - 3000 },
+      { id: "m_card_1", role: "assistant", text: "日报表已建好", at: Date.now() - 2000 },
+      { id: "m_card_2", role: "user", text: "以后按这个来", at: Date.now() - 1000 },
+    ];
+    const runtime = new ProxyRuntime({
+      platform: adapter,
+      bridge,
+      loaded,
+      llm: llm as never,
+    });
+    const rt = runtime as any;
+    try {
+      await runtime.start();
+      rt.sessions.set("worker:reply:feishu:oc_1", "ses_card", "/tmp/x", {
+        kind: "worker",
+        chatId: "oc_1",
+      });
+      await rt.sweepMemoryConsolidation();
+      assert.ok(adapter.sent.some((message) => JSON.stringify(message).includes("记忆整理情况")));
+      assert.ok(adapter.sent.some((message) => JSON.stringify(message).includes("产品群")));
+      assert.ok(adapter.sent.some((message) => JSON.stringify(message).includes("本次已整理")));
+    } finally {
+      await runtime.stop();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("/重写 slash command is routed to command handler instead of draft correction", async () => {
   const dir = await mkdtemp(join(tmpdir(), "atme-command-rewrite-"));
   try {

@@ -12,6 +12,8 @@ export interface SessionPermission {
   action: "allow" | "deny" | "ask";
 }
 
+const COMPACT_CONTEXT_RATIO = 0.75;
+
 export type WorkerRole = "reply" | "analysis" | "review" | "shallow";
 export type ChildRole = WorkerRole | "execution";
 
@@ -76,6 +78,16 @@ export interface SessionManagerOptions {
     sessionId: string;
   }): void | Promise<void>;
   beforeCompact?(sessionId: string, directory: string): Promise<void>;
+  onSessionMemory?(input: {
+    sessionId: string;
+    directory: string;
+    role: string;
+    chatId?: string;
+    taskId?: string;
+    model?: { providerID: string; modelID: string };
+    signal?: AbortSignal;
+    messages: Array<{ id: string; role: "user" | "assistant" | "other"; text: string; at: number }>;
+  }): Promise<void> | void;
   subscribeSessionText?(sessionId: string, listener: (text: string) => void): () => void;
   canSpendTokens?(): boolean;
   onTokenUsage?(input: {
@@ -92,6 +104,12 @@ export class SessionManager {
   private readonly workerLocks = new Map<string, Promise<void>>();
   private readonly taskChildCounts = new Map<string, number>();
   private readonly promptCounts = new Map<string, number>();
+  private readonly pendingCompactionReasons = new Map<string, string>();
+  private providerContextLimits?: Map<string, number>;
+  private readonly sessionModels = new Map<
+    string,
+    { model?: { providerID: string; modelID: string }; at: number }
+  >();
   private readonly childSlots: Semaphore;
   private readonly visionSlots: Semaphore;
   private lastLegacyFilterSweepAt = 0;
@@ -99,6 +117,11 @@ export class SessionManager {
   constructor(private readonly options: SessionManagerOptions) {
     this.childSlots = new Semaphore(options.config.subagents.maxChildrenGlobal);
     this.visionSlots = new Semaphore(Math.min(2, options.config.subagents.maxChildrenGlobal));
+  }
+
+  requestCompaction(chatId: string, reason: string): void {
+    if (!chatId) return;
+    this.pendingCompactionReasons.set(chatId, reason);
   }
 
   async prompt(
@@ -109,6 +132,25 @@ export class SessionManager {
     if (this.options.canSpendTokens && !this.options.canSpendTokens()) {
       throw new Error("今日 token 预算已用完（budget.maxTokensPerDay），已停止新的模型调用。");
     }
+    const result = await this.promptOnce(sessionId, input, meta);
+    if (this.shouldCompactSession(sessionId)) {
+      await this.maybeCompactSession(sessionId, input.directory, {
+        role: meta.role,
+        ...(meta.chatId ? { chatId: meta.chatId } : {}),
+        ...(meta.taskId ? { taskId: meta.taskId } : {}),
+        ...(input.model ? { model: input.model } : {}),
+        ...(input.signal ? { signal: input.signal } : {}),
+        ...(result.usage ? { usage: result.usage } : {}),
+      });
+    }
+    return result.text;
+  }
+
+  private async promptOnce(
+    sessionId: string,
+    input: SessionPromptInput,
+    meta: { role: string; chatId?: string; taskId?: string },
+  ): Promise<{ text: string; usage?: PromptUsage }> {
     if (this.options.bridge.promptWithUsage) {
       const result = await this.options.bridge.promptWithUsage(sessionId, input);
       this.options.onTokenUsage?.({
@@ -117,9 +159,17 @@ export class SessionManager {
         ...(meta.taskId ? { taskId: meta.taskId } : {}),
         usage: result.usage,
       });
-      return result.text;
+      return result;
     }
-    return this.options.bridge.prompt(sessionId, input);
+    return { text: await this.options.bridge.prompt(sessionId, input) };
+  }
+
+  private shouldCompactSession(sessionId: string): boolean {
+    return this.options.sessions.list().some(
+      ([, record]) =>
+        record.sessionId === sessionId &&
+        (record.kind === "coordinator" || record.kind === "group" || record.kind === "worker"),
+    );
   }
 
   private async probeSession(
@@ -340,8 +390,8 @@ export class SessionManager {
         } else {
           this.options.logger.warn(
             alive
-              ? "group session archived; recreating session"
-              : "group session confirmed missing; recreating session",
+              ? "coordinator session archived; recreating session"
+              : "coordinator session confirmed missing; recreating session",
             {
               sessionId: existing.sessionId,
               reason: alive ? "archived" : "confirmed_missing",
@@ -421,8 +471,8 @@ export class SessionManager {
         } else {
           this.options.logger.warn(
             alive
-              ? "coordinator session archived; recreating session"
-              : "coordinator session confirmed missing; recreating session",
+              ? "group session archived; recreating session"
+              : "group session confirmed missing; recreating session",
             {
               sessionId: existing.sessionId,
               reason: alive ? "archived" : "confirmed_missing",
@@ -644,42 +694,159 @@ export class SessionManager {
     return sessionId;
   }
 
-  private async maybeCompactSession(sessionId: string, input: WorkerInput): Promise<void> {
+  async readSessionContext(
+    sessionId: string,
+    directory?: string,
+  ): Promise<Array<{ id: string; role: "user" | "assistant" | "other"; text: string; at: number }>> {
+    if (!this.options.bridge.readSessionContext) return [];
+    return this.options.bridge.readSessionContext(sessionId, directory);
+  }
+
+  private async maybeCompactSession(
+    sessionId: string,
+    directory: string,
+    input: {
+      role: string;
+      chatId?: string;
+      taskId?: string;
+      model?: { providerID: string; modelID: string };
+      signal?: AbortSignal;
+      usage?: PromptUsage;
+    },
+  ): Promise<void> {
     const count = (this.promptCounts.get(sessionId) ?? 0) + 1;
-    const threshold = this.options.config.opencode.compactEveryPrompts ?? 12;
-    if (count < threshold) {
-      this.promptCounts.set(sessionId, count);
-      return;
+    this.promptCounts.set(sessionId, count);
+    const directionReason =
+      input.chatId && input.role !== "analysis" && input.role !== "review" && input.role !== "session_memory"
+        ? this.pendingCompactionReasons.get(input.chatId)
+        : undefined;
+    const threshold = this.options.config.opencode.compactEveryPrompts;
+    let compactReason: string | undefined;
+    if (directionReason) {
+      compactReason = directionReason;
+    } else if (threshold !== undefined && count >= threshold) {
+      compactReason = `prompts=${count}`;
+    } else {
+      const contextTokens = input.usage?.contextTokens;
+      if (contextTokens !== undefined && contextTokens > 0) {
+        const contextLimit = await this.resolveContextLimit(sessionId, directory, input.model);
+        if (contextLimit && contextTokens >= Math.floor(contextLimit * COMPACT_CONTEXT_RATIO)) {
+          compactReason = `context=${contextTokens}/${contextLimit}`;
+        }
+      }
     }
+    if (!compactReason) return;
     if (!this.options.bridge.summarizeSession) {
       this.options.logger.warn("session compaction unavailable", {
         sessionId,
         role: input.role,
       });
-      this.promptCounts.set(sessionId, count);
+      return;
+    }
+    let consolidated = false;
+    try {
+      if (this.options.onSessionMemory) {
+        // Read the session's persisted active context only; never write memory
+        // back into the OpenCode session context.
+        const messages = await this.readSessionContext(sessionId, directory);
+        await this.options.onSessionMemory({
+          sessionId,
+          directory,
+          role: input.role,
+          ...(input.chatId ? { chatId: input.chatId } : {}),
+          ...(input.taskId ? { taskId: input.taskId } : {}),
+          ...(input.model ? { model: input.model } : {}),
+          ...(input.signal ? { signal: input.signal } : {}),
+          messages,
+        });
+        consolidated = true;
+      }
+    } catch (error) {
+      this.options.logger.warn("pre-compaction memory consolidation failed; skipping compaction", {
+        sessionId,
+        role: input.role,
+        error: toErrorMessage(error),
+      });
       return;
     }
     try {
-      await this.options.beforeCompact?.(sessionId, input.directory);
-      await this.options.bridge.summarizeSession(
-        sessionId,
-        input.model,
-        input.directory,
-      );
+      await this.options.beforeCompact?.(sessionId, directory);
+      await this.options.bridge.summarizeSession(sessionId, input.model, directory);
       this.promptCounts.set(sessionId, 0);
+      if (directionReason && input.chatId) this.pendingCompactionReasons.delete(input.chatId);
       this.options.logger.info("session compacted", {
         sessionId,
         role: input.role,
-        prompts: count,
+        reason: compactReason,
+        memoryConsolidated: consolidated,
       });
     } catch (error) {
-      this.promptCounts.set(sessionId, count);
       this.options.logger.warn("session compaction failed", {
         sessionId,
         role: input.role,
         error: toErrorMessage(error),
       });
     }
+  }
+
+  private async loadProviderContextLimits(): Promise<Map<string, number> | undefined> {
+    if (this.providerContextLimits) return this.providerContextLimits;
+    const client = this.options.bridge.getClient?.() as unknown as {
+      provider?: { list?(input?: Record<string, unknown>): Promise<any> };
+    };
+    if (typeof client?.provider?.list !== "function") return undefined;
+    try {
+      const result = await client.provider.list({});
+      if (result?.error || !result?.data) return undefined;
+      const limits = new Map<string, number>();
+      for (const provider of result.data.all ?? []) {
+        const providerId = typeof provider?.id === "string" ? provider.id : undefined;
+        if (!providerId) continue;
+        for (const [key, model] of Object.entries(provider.models ?? {})) {
+          const raw = model as { id?: unknown; limit?: { context?: unknown } };
+          const modelId = typeof raw?.id === "string" ? raw.id : key;
+          const context = Number(raw?.limit?.context);
+          if (Number.isFinite(context) && context > 0) {
+            limits.set(`${providerId}/${modelId}`, context);
+          }
+        }
+      }
+      this.providerContextLimits = limits;
+      return limits;
+    } catch (error) {
+      this.options.logger.debug("failed to resolve provider context limits", {
+        error: toErrorMessage(error),
+      });
+      return undefined;
+    }
+  }
+
+  private async resolveSessionModel(
+    sessionId: string,
+    directory: string,
+    explicit?: { providerID: string; modelID: string },
+  ): Promise<{ providerID: string; modelID: string } | undefined> {
+    if (explicit) return explicit;
+    const cached = this.sessionModels.get(sessionId);
+    if (cached && Date.now() - cached.at < 5 * 60_000) return cached.model;
+    const probe = await this.probeSession(sessionId, directory);
+    const model =
+      probe && typeof probe === "object" && "model" in probe
+        ? probe.model
+        : undefined;
+    this.sessionModels.set(sessionId, { model, at: Date.now() });
+    return model;
+  }
+
+  private async resolveContextLimit(
+    sessionId: string,
+    directory: string,
+    explicitModel?: { providerID: string; modelID: string },
+  ): Promise<number | undefined> {
+    const model = await this.resolveSessionModel(sessionId, directory, explicitModel);
+    if (!model) return undefined;
+    const limits = await this.loadProviderContextLimits();
+    return limits?.get(`${model.providerID}/${model.modelID}`);
   }
 
   private async abortOnPromptFailure(
@@ -832,7 +999,6 @@ export class SessionManager {
       } finally {
         unsubscribeText?.();
       }
-      await this.maybeCompactSession(sessionId, input);
       if (input.contextKey) {
         this.options.sessions.set(key, sessionId, input.directory, {
           kind: "worker",

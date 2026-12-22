@@ -1,0 +1,676 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { GroupStateLayout, ScopedSessions } from "../src/core/group-state.js";
+import { OpenCodeLlmClient } from "../src/core/opencode-llm.js";
+import { SessionStore } from "../src/core/session-store.js";
+import { SessionManager } from "../src/core/session-manager.js";
+import { selectBurstExtensions, selectLateFollowups, selectMentionContext } from "../src/core/burst.js";
+import { selectMediaCluster } from "../src/core/media-cluster.js";
+import type { LlmClient } from "../src/core/relevance.js";
+import type { IncomingMessage } from "../src/core/types.js";
+import type { OpenCodeBridge } from "../src/core/opencode.js";
+
+const logger = { info() {}, warn() {}, error() {}, debug() {}, child() { return this; } } as never;
+
+class Bridge {
+  created: string[] = [];
+  deleted: string[] = [];
+  cleared: string[] = [];
+  prompts: string[] = [];
+  inflight = 0;
+  maxInflight = 0;
+  promptDelayMs = 0;
+  missing = new Set<string>();
+  archived = new Set<string>();
+  getClient(): any {
+    return {
+      project: { list: async () => ({ data: [] }) },
+      experimental: { session: { list: async () => ({ data: [] }) } },
+      session: { status: async () => ({ data: {} }) },
+    };
+  }
+  async createSession(input: { title?: string }) {
+    const id = `ses_${this.created.length + 1}`;
+    this.created.push(input.title ?? "");
+    return id;
+  }
+  async prompt(id: string) {
+    this.inflight += 1;
+    this.maxInflight = Math.max(this.maxInflight, this.inflight);
+    this.prompts.push(id);
+    if (this.promptDelayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, this.promptDelayMs));
+    }
+    this.inflight -= 1;
+    return "{}";
+  }
+  async deleteSession(id: string) {
+    this.deleted.push(id);
+  }
+  async clearSessionMessages(id: string) {
+    this.cleared.push(id);
+  }
+  async getSession(id: string) {
+    if (this.missing.has(id)) return undefined;
+    if (this.archived.has(id)) {
+      return { id, title: "", directory: "/tmp/x", timeArchived: 1 };
+    }
+    return { id, title: "", directory: "/tmp/x" };
+  }
+  async archiveSession(id: string) {
+    this.archived.add(id);
+  }
+}
+
+async function scopedSessions(dir: string, chats: string[]) {
+  const layout = new GroupStateLayout(join(dir, "groups"), logger);
+  await layout.load();
+  for (const chatId of chats) await layout.ensure(chatId, `群_${chatId}`);
+  const sessions = new ScopedSessions(layout, logger);
+  await sessions.load();
+  return { layout, sessions };
+}
+
+function filterClient(bridge: Bridge, sessions: ScopedSessions, agent = "explore") {
+  return new OpenCodeLlmClient({
+    bridge: bridge as unknown as OpenCodeBridge,
+    directory: "/tmp/x",
+    titlePrefix: "atme",
+    agent,
+    persistentSession: true,
+    sessionStore: sessions,
+  });
+}
+
+test("concurrent filter calls for the same scope create and use one serialized session", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-session-lock-"));
+  try {
+    const { sessions } = await scopedSessions(dir, ["oc_a"]);
+    const bridge = new Bridge();
+    bridge.promptDelayMs = 25;
+    const client = filterClient(bridge, sessions);
+    await Promise.all(
+      Array.from({ length: 10 }, () =>
+        client.complete([{ role: "user", content: "x" }], undefined, {
+          sessionKey: "oc_a",
+          chatId: "oc_a",
+        }),
+      ),
+    );
+    assert.equal(bridge.created.length, 1);
+    assert.equal(bridge.created[0], "atme:filter:oc_a");
+    assert.equal(bridge.maxInflight, 1);
+    assert.deepEqual([...new Set(bridge.prompts)], ["ses_1"]);
+    assert.equal(sessions.list("filter").length, 1);
+    assert.equal(bridge.deleted.length, 0);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("different chats use different filter sessions and run in parallel", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-session-parallel-"));
+  try {
+    const { sessions } = await scopedSessions(dir, ["oc_a", "oc_b"]);
+    const bridge = new Bridge();
+    bridge.promptDelayMs = 40;
+    const client = filterClient(bridge, sessions);
+    await Promise.all([
+      client.complete([{ role: "user", content: "a" }], undefined, {
+        sessionKey: "oc_a",
+        chatId: "oc_a",
+      }),
+      client.complete([{ role: "user", content: "b" }], undefined, {
+        sessionKey: "oc_b",
+        chatId: "oc_b",
+      }),
+    ]);
+    assert.equal(bridge.created.length, 2);
+    assert.equal(bridge.maxInflight, 2);
+    assert.equal(new Set(bridge.prompts).size, 2);
+    assert.equal(sessions.list("filter").length, 2);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("persistent filter without a scope is ephemeral and never shares a default session", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-session-noscope-"));
+  try {
+    const { sessions } = await scopedSessions(dir, ["oc_a"]);
+    const bridge = new Bridge();
+    const client = filterClient(bridge, sessions);
+    await client.complete([{ role: "user", content: "a" }]);
+    await client.complete([{ role: "user", content: "b" }]);
+    assert.equal(bridge.created.length, 2);
+    assert.equal(bridge.deleted.length, 2);
+    assert.equal(sessions.list("filter").length, 0);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("filter session is flushed on create, restored on restart, and touched on reuse", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-session-persist-"));
+  try {
+    const first = await scopedSessions(dir, ["oc_1"]);
+    const bridge = new Bridge();
+    const client = filterClient(bridge, first.sessions);
+    await client.complete([{ role: "user", content: "a" }], undefined, {
+      sessionKey: "oc_1",
+      chatId: "oc_1",
+    });
+    assert.equal(bridge.created.length, 1);
+    const file = join(first.layout.dirFor("oc_1"), "sessions.json");
+    const saved = JSON.parse(await readFile(file, "utf8")) as {
+      sessions: Record<string, { sessionId: string; chatId?: string; updatedAt: number }>;
+    };
+    const key = Object.keys(saved.sessions).find((item) => item.startsWith("filter:"));
+    assert.equal(key, "filter:oc_1");
+    assert.equal(saved.sessions[key!]?.sessionId, "ses_1");
+    assert.equal(saved.sessions[key!]?.chatId, "oc_1");
+
+    const old = Date.now() - 10 * 86_400_000;
+    saved.sessions[key!]!.updatedAt = old;
+    await writeFile(file, JSON.stringify(saved));
+
+    const layout2 = new GroupStateLayout(join(dir, "groups"), logger);
+    await layout2.load();
+    const sessions2 = new ScopedSessions(layout2, logger);
+    await sessions2.load();
+    const client2 = filterClient(bridge, sessions2);
+    await client2.complete([{ role: "user", content: "b" }], undefined, {
+      sessionKey: "oc_1",
+      chatId: "oc_1",
+    });
+    assert.equal(bridge.created.length, 1);
+    assert.equal(bridge.prompts.at(-1), "ses_1");
+    const reloaded = JSON.parse(await readFile(file, "utf8")) as {
+      sessions: Record<string, { updatedAt: number }>;
+    };
+    assert.ok((reloaded.sessions[key!]?.updatedAt ?? 0) > old + 60_000);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("confirmed missing or archived filter session is recreated and remapped", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-session-filter-missing-"));
+  try {
+    const { sessions } = await scopedSessions(dir, ["oc_1"]);
+    const bridge = new Bridge();
+    const client = filterClient(bridge, sessions);
+    const options = { sessionKey: "oc_1", chatId: "oc_1" };
+    await client.complete([{ role: "user", content: "a" }], undefined, options);
+    assert.equal(bridge.created.length, 1);
+
+    bridge.missing.add("ses_1");
+    await client.complete([{ role: "user", content: "b" }], undefined, options);
+    assert.equal(bridge.created.length, 2);
+    assert.equal(bridge.prompts.at(-1), "ses_2");
+    assert.equal(sessions.get("filter:oc_1")?.sessionId, "ses_2");
+
+    bridge.archived.add("ses_2");
+    await client.complete([{ role: "user", content: "c" }], undefined, options);
+    assert.equal(bridge.created.length, 3);
+    assert.equal(bridge.prompts.at(-1), "ses_3");
+    assert.equal(sessions.get("filter:oc_1")?.sessionId, "ses_3");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("legacy per-chat filter mappings with model/role segments are adopted instead of creating new", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-session-legacy-adopt-"));
+  try {
+    const first = await scopedSessions(dir, ["oc_a"]);
+    const store = first.sessions as unknown as {
+      store(chatId: string): SessionStore;
+    };
+    const chatStore = store.store("oc_a");
+    chatStore.set(
+      "filter:explore:v3:old-model:member-profile:oc_a",
+      "ses_legacy",
+      "/tmp/x",
+      { kind: "filter", chatId: "oc_a" },
+    );
+    chatStore.set(
+      "filter:explore:v3:old-model:default",
+      "ses_default",
+      "/tmp/x",
+      { kind: "filter", chatId: "default" },
+    );
+    await chatStore.flush();
+    const bridge = new Bridge();
+    const client = filterClient(bridge, first.sessions);
+    await client.complete([{ role: "user", content: "a" }], undefined, {
+      sessionKey: "oc_a",
+      chatId: "oc_a",
+    });
+    assert.equal(bridge.created.length, 0);
+    assert.equal(bridge.prompts.at(-1), "ses_legacy");
+    assert.equal(first.sessions.get("filter:oc_a")?.sessionId, "ses_legacy");
+    assert.equal(first.sessions.get("filter:explore:v3:old-model:member-profile:oc_a"), undefined);
+    assert.equal(first.sessions.get("filter:explore:v3:old-model:default"), undefined);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("explicit default scope is treated as one-off and never creates a shared session", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-session-default-scope-"));
+  try {
+    const { sessions } = await scopedSessions(dir, ["oc_a"]);
+    const bridge = new Bridge();
+    const client = filterClient(bridge, sessions);
+    await client.complete([{ role: "user", content: "a" }], undefined, { sessionKey: "default" });
+    await client.complete([{ role: "user", content: "b" }], undefined, { chatId: "default" });
+    assert.equal(bridge.created.length, 2);
+    assert.equal(bridge.deleted.length, 2);
+    assert.equal(sessions.list("filter").length, 0);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("legacy global default filter mapping is removed and archived when used or reconciled", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-session-default-cleanup-"));
+  try {
+    const first = await scopedSessions(dir, ["oc_a"]);
+    const store = first.sessions as unknown as { store(chatId: string): SessionStore };
+    const chatStore = store.store("oc_a");
+    chatStore.set("filter:explore:v3:old-model:default", "ses_default_old", "/tmp/x", {
+      kind: "filter",
+      chatId: "default",
+    });
+    chatStore.set("filter:explore:v3:oc_a", "ses_chat", "/tmp/x", {
+      kind: "filter",
+      chatId: "oc_a",
+    });
+    await chatStore.flush();
+
+    const bridge = new Bridge();
+    const client = filterClient(bridge, first.sessions);
+    await client.complete([{ role: "user", content: "a" }], undefined, {
+      sessionKey: "oc_a",
+      chatId: "oc_a",
+    });
+    assert.equal(bridge.created.length, 0);
+    assert.equal(bridge.prompts.at(-1), "ses_chat");
+    assert.ok(bridge.archived.has("ses_default_old"));
+    assert.equal(first.sessions.get("filter:explore:v3:old-model:default"), undefined);
+    assert.equal(first.sessions.get("filter:oc_a")?.sessionId, "ses_chat");
+    const saved = JSON.parse(
+      await readFile(join(first.layout.dirFor("oc_a"), "sessions.json"), "utf8"),
+    ) as { sessions: Record<string, unknown> };
+    assert.equal(saved.sessions["filter:explore:v3:old-model:default"], undefined);
+    assert.ok(saved.sessions["filter:oc_a"]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("core session uses its own clean key and title and adopts legacy compaction mappings", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-session-core-"));
+  try {
+    const { sessions } = await scopedSessions(dir, ["oc_a"]);
+    const bridge = new Bridge();
+    const core = new OpenCodeLlmClient({
+      bridge: bridge as unknown as OpenCodeBridge,
+      directory: "/tmp/x",
+      titlePrefix: "atme",
+      agent: "compaction",
+      sessionRole: "core",
+      persistentSession: true,
+      sessionStore: sessions,
+    });
+    await core.complete([{ role: "user", content: "a" }], undefined, {
+      sessionKey: "oc_a",
+      chatId: "oc_a",
+    });
+    assert.equal(bridge.created[0], "atme:core:oc_a");
+    assert.equal(sessions.get("core:oc_a")?.sessionId, "ses_1");
+    assert.equal(sessions.get("core:oc_a")?.kind, "core");
+    assert.equal(sessions.get("filter:oc_a"), undefined);
+
+    const layout2 = await (async () => {
+      const l = new GroupStateLayout(join(dir, "groups"), logger);
+      await l.load();
+      return l;
+    })();
+    const sessions2 = new ScopedSessions(layout2, logger);
+    await sessions2.load();
+    const chatStore = (sessions2 as unknown as { store(chatId: string): SessionStore }).store("oc_b");
+    chatStore.set("filter:compaction:v3:old-model:oc_b", "ses_old_core", "/tmp/x", {
+      kind: "filter",
+      chatId: "oc_b",
+    });
+    await chatStore.flush();
+    const bridge2 = new Bridge();
+    const core2 = new OpenCodeLlmClient({
+      bridge: bridge2 as unknown as OpenCodeBridge,
+      directory: "/tmp/x",
+      titlePrefix: "atme",
+      agent: "compaction",
+      sessionRole: "core",
+      persistentSession: true,
+      sessionStore: sessions2,
+    });
+    await core2.complete([{ role: "user", content: "b" }], undefined, {
+      sessionKey: "oc_b",
+      chatId: "oc_b",
+    });
+    assert.equal(bridge2.created.length, 0);
+    assert.equal(bridge2.prompts.at(-1), "ses_old_core");
+    assert.equal(sessions2.get("core:oc_b")?.sessionId, "ses_old_core");
+    assert.equal(sessions2.get("core:oc_b")?.kind, "core");
+    assert.equal(sessions2.get("filter:compaction:v3:old-model:oc_b"), undefined);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("persistent group conversation consolidates memory before compacting in place", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-session-compact-"));
+  try {
+    const sessions = new SessionStore(join(dir, "sessions.json"), logger);
+    await sessions.load();
+    let created = 0;
+    const summarized: string[] = [];
+    const prompts: Array<{ id: string; text: string; tools?: Record<string, boolean> }> = [];
+    const order: string[] = [];
+    const memoryInputs: Array<{
+      role: string;
+      chatId?: string;
+      messages: Array<{ id: string; role: string; text: string; at: number }>;
+    }> = [];
+    const bridge = {
+      createSession: async () => {
+        created += 1;
+        return `ses_${created}`;
+      },
+      prompt: async (id: string, input: { text: string; tools?: Record<string, boolean> }) => {
+        prompts.push({ id, text: input.text, ...(input.tools ? { tools: input.tools } : {}) });
+        return "ok";
+      },
+      readSessionContext: async () => [
+        { id: "m1", role: "user", text: "我们决定灰度 10%", at: 1000 },
+        { id: "m2", role: "assistant", text: "已记录", at: 1001 },
+      ],
+      summarizeSession: async (id: string) => {
+        summarized.push(id);
+        order.push("summarize");
+      },
+      getSession: async (id: string) => ({ id, title: "", directory: "/repo" }),
+      deleteSession: async () => {},
+    } as unknown as OpenCodeBridge;
+    const manager = new SessionManager({
+      bridge,
+      sessions,
+      config: {
+        opencode: { sessionTitlePrefix: "atme", compactEveryPrompts: 2 },
+        subagents: {
+          enabled: true,
+          analyst: "a",
+          executor: "e",
+          reviewer: "r",
+          maxChildrenPerTask: 3,
+          maxChildrenGlobal: 8,
+          archiveAfterDays: 7,
+          deleteAfterDays: 30,
+        },
+      } as never,
+      logger,
+      readOnlyPermission: [],
+      onSessionMemory: async (input) => {
+        order.push("memory");
+        memoryInputs.push({
+          role: input.role,
+          ...(input.chatId ? { chatId: input.chatId } : {}),
+          messages: input.messages,
+        });
+      },
+    });
+    const sessionId = await manager.createGroupSession(
+      "feishu",
+      "chat",
+      "/repo",
+      "feishu:chat",
+      "atme:group:chat",
+    );
+    await manager.prompt(
+      sessionId,
+      { directory: "/repo", title: "atme:group:chat", text: "first" },
+      { role: "group", chatId: "chat" },
+    );
+    await manager.prompt(
+      sessionId,
+      { directory: "/repo", title: "atme:group:chat", text: "second" },
+      { role: "group", chatId: "chat" },
+    );
+    assert.equal(created, 1);
+    assert.equal(prompts.length, 2);
+    assert.equal(prompts[0]?.text, "first");
+    assert.equal(prompts[1]?.text, "second");
+    assert.deepEqual(prompts.map((item) => item.id), ["ses_1", "ses_1"]);
+    assert.deepEqual(order, ["memory", "summarize"]);
+    assert.equal(memoryInputs[0]?.role, "group");
+    assert.equal(memoryInputs[0]?.chatId, "chat");
+    assert.deepEqual(
+      memoryInputs[0]?.messages.map((item) => item.id),
+      ["m1", "m2"],
+    );
+    assert.deepEqual(summarized, ["ses_1"]);
+    assert.equal(sessions.get("group:feishu:chat")?.sessionId, "ses_1");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("compaction triggers on context window ratio instead of a hardcoded prompt count", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-session-token-compact-"));
+  try {
+    const sessions = new SessionStore(join(dir, "sessions.json"), logger);
+    await sessions.load();
+    let summarized = 0;
+    const bridge = {
+      createSession: async () => "ses_1",
+      promptWithUsage: async () => ({
+        text: "ok",
+        usage: {
+          promptTokens: 80000,
+          completionTokens: 100,
+          totalTokens: 80100,
+          contextTokens: 80000,
+        },
+      }),
+      summarizeSession: async () => {
+        summarized += 1;
+      },
+      getSession: async (id: string) => ({
+        id,
+        title: "",
+        directory: "/repo",
+        model: { providerID: "p", modelID: "m" },
+      }),
+      getClient: () => ({
+        provider: {
+          list: async () => ({
+            data: {
+              all: [
+                {
+                  id: "p",
+                  models: { m: { id: "m", limit: { context: 100000, output: 10000 } } },
+                },
+              ],
+            },
+          }),
+        },
+      }),
+      deleteSession: async () => {},
+    } as unknown as OpenCodeBridge;
+    const manager = new SessionManager({
+      bridge,
+      sessions,
+      config: {
+        opencode: { sessionTitlePrefix: "atme" },
+        subagents: {
+          enabled: true,
+          analyst: "a",
+          executor: "e",
+          reviewer: "r",
+          maxChildrenPerTask: 3,
+          maxChildrenGlobal: 8,
+          archiveAfterDays: 7,
+          deleteAfterDays: 30,
+        },
+      } as never,
+      logger,
+      readOnlyPermission: [],
+    });
+    const sessionId = await manager.createGroupSession(
+      "feishu",
+      "chat",
+      "/repo",
+      "feishu:chat",
+      "atme:group:chat",
+    );
+    await manager.prompt(
+      sessionId,
+      { directory: "/repo", title: "atme:group:chat", text: "first" },
+      { role: "group", chatId: "chat" },
+    );
+    assert.equal(summarized, 1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("direction change triggers compaction on the next conversation prompt", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-session-direction-"));
+  try {
+    const sessions = new SessionStore(join(dir, "sessions.json"), logger);
+    await sessions.load();
+    const summarized: string[] = [];
+    const bridge = {
+      createSession: async () => "ses_1",
+      prompt: async (id: string, input: { text: string }) =>
+        input.text.includes("整理值得长期保留的记忆") ? '{"summary":"方向调整"}' : "ok",
+      summarizeSession: async (id: string) => {
+        summarized.push(id);
+      },
+      getSession: async (id: string) => ({ id, title: "", directory: "/repo" }),
+      deleteSession: async () => {},
+    } as unknown as OpenCodeBridge;
+    const manager = new SessionManager({
+      bridge,
+      sessions,
+      config: {
+        opencode: { sessionTitlePrefix: "atme" },
+        subagents: {
+          enabled: true,
+          analyst: "a",
+          executor: "e",
+          reviewer: "r",
+          maxChildrenPerTask: 3,
+          maxChildrenGlobal: 8,
+          archiveAfterDays: 7,
+          deleteAfterDays: 30,
+        },
+      } as never,
+      logger,
+      readOnlyPermission: [],
+      onSessionMemory: async () => {},
+    });
+    const sessionId = await manager.createGroupSession(
+      "feishu",
+      "chat",
+      "/repo",
+      "feishu:chat",
+      "atme:group:chat",
+    );
+    manager.requestCompaction("chat", "direction_changed:direction");
+    await manager.prompt(
+      sessionId,
+      { directory: "/repo", title: "atme:group:chat", text: "新方向怎么安排？" },
+      { role: "reply", chatId: "chat" },
+    );
+    assert.deepEqual(summarized, ["ses_1"]);
+    assert.equal(sessions.get("group:feishu:chat")?.sessionId, "ses_1");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("SessionStore flush keeps mappings added while a write is in flight", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-session-flush-"));
+  try {
+    const file = join(dir, "sessions.json");
+    const store = new SessionStore(file, logger);
+    await store.load();
+    store.set("worker:reply:feishu:chat", "ses_1", "/repo", { kind: "worker", chatId: "chat" });
+    const flushing = store.flush();
+    store.set("worker:analysis:feishu:chat", "ses_2", "/repo", { kind: "worker", chatId: "chat" });
+    await flushing;
+    const reloaded = new SessionStore(file, logger);
+    await reloaded.load();
+    assert.equal(reloaded.get("worker:reply:feishu:chat")?.sessionId, "ses_1");
+    assert.equal(reloaded.get("worker:analysis:feishu:chat")?.sessionId, "ses_2");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("burst and media classifiers pass the chat scope to the persistent llm", async () => {
+  const seen: Array<{ sessionKey?: string; chatId?: string }> = [];
+  const llm: LlmClient = {
+    async complete(_messages, _signal, options) {
+      seen.push(options ?? {});
+      return {
+        text: "{}",
+        model: "test",
+        usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+      };
+    },
+  };
+  const base: IncomingMessage = {
+    platform: "feishu",
+    messageId: "m1",
+    chat: { id: "oc_a", kind: "group" },
+    sender: { platform: "feishu", id: "u1" },
+    senderType: "user",
+    text: "问题",
+    mentions: [],
+    createdAt: Date.now(),
+    rawType: "text",
+  };
+  const followup: IncomingMessage = {
+    ...base,
+    messageId: "m2",
+    text: "补充",
+    createdAt: base.createdAt + 1000,
+  };
+  await selectBurstExtensions(llm, base, [followup]);
+  await selectLateFollowups(llm, base, [followup], []);
+  await selectMentionContext(llm, base, [followup], []);
+  await selectMediaCluster(
+    llm,
+    base,
+    [
+      {
+        messageId: "m2",
+        senderId: "u1",
+        text: "图",
+        at: base.createdAt,
+        attachments: [{ kind: "image" }],
+        interleavedSenders: [],
+      },
+    ],
+    { windowSeconds: 60, maxCandidates: 4 },
+  );
+  assert.equal(seen.length, 4);
+  assert.ok(seen.every((item) => item.sessionKey === "oc_a" && item.chatId === "oc_a"));
+});

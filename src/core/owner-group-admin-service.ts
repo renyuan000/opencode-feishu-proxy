@@ -27,6 +27,7 @@ export interface OwnerGroupAdminServiceOptions {
   ): Promise<void>;
   matchGroups(key: string): AppConfig["platforms"]["feishu"]["groups"];
   ownerOpenId(): string | undefined;
+  onDirectionChanged?(chatId: string, reason: string): Promise<void> | void;
   logger: Logger;
 }
 
@@ -122,7 +123,8 @@ export class OwnerGroupAdminService {
     }
     await this.options.ensureWorkspace(group.chatId, group.name, group.project, group.workspace);
     await this.options.groupKnowledgeService.refreshAll();
-    return `已设置「${group.name ?? group.chatId}」职责：${description}\n下次回复会自动刷新会话上下文。`;
+    await this.options.onDirectionChanged?.(group.chatId, "responsibility");
+    return `已设置「${group.name ?? group.chatId}」职责：${description}\n下次回复会自动刷新上下文并触发 compact。`;
   }
 
   async queryGroupMessages(arg: string): Promise<string> {
@@ -160,9 +162,10 @@ export class OwnerGroupAdminService {
           };
     await this.persistGroupOwnerFocus(group);
     await this.options.groupKnowledgeService.refreshAll();
+    await this.options.onDirectionChanged?.(group.chatId, kind);
     return `已设置「${group.name ?? group.chatId}」${kind === "direction" ? "研发方向" : "研发关键词"}：${
       kind === "direction" ? group.ownerFocus.summary : group.ownerFocus.keywords.join("、")
-    }\n下次回复会自动刷新会话上下文。`;
+    }\n下次回复会自动刷新上下文并触发 compact。`;
   }
 
   private async persistGroupOwnerFocus(

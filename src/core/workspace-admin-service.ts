@@ -11,6 +11,7 @@ export interface WorkspaceAdminServiceOptions {
   configPath?: string;
   groupWorkspace: GroupWorkspaceManager;
   groupKnowledge: ScopedGroupKnowledge;
+  onDirectionChanged?(chatId: string, reason: string): Promise<void> | void;
   ensureWorkspace(
     chatId: string,
     name?: string,
@@ -142,7 +143,8 @@ export class WorkspaceAdminService {
       delete group.workspace;
       await this.persistGroupWorkspace(group);
       await this.options.ensureWorkspace(group.chatId, group.name, group.project);
-      return `已清空「${group.name ?? group.chatId}」工作空间配置。下次回复会自动刷新会话上下文。`;
+      await this.options.onDirectionChanged?.(group.chatId, "workspace");
+      return `已清空「${group.name ?? group.chatId}」工作空间配置。下次回复会自动刷新上下文并触发 compact。`;
     }
 
     const existing: GroupWorkspaceLayout = group.workspace ?? { projects: [], docs: [] };
@@ -209,7 +211,8 @@ export class WorkspaceAdminService {
     group.workspace = workspace;
     await this.persistGroupWorkspace(group);
     await this.options.ensureWorkspace(group.chatId, group.name, group.project, group.workspace);
-    return `${this.describeWorkspace(group)}\n下次回复会自动刷新会话上下文。`;
+    await this.options.onDirectionChanged?.(group.chatId, "workspace");
+    return `${this.describeWorkspace(group)}\n下次回复会自动刷新上下文并触发 compact。`;
   }
 
   private describeWorkspace(group: AppConfig["platforms"]["feishu"]["groups"][number]): string {
