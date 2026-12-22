@@ -52,10 +52,7 @@ export class OpenCodeLlmClient implements LlmClient {
     signal?: AbortSignal,
     options?: { sessionKey?: string; chatId?: string },
   ): Promise<LlmCompletion> {
-    if (this.options.canSpendTokens && !this.options.canSpendTokens()) {
-      throw new Error("今日 token 预算已用完（budget.maxTokensPerDay），已停止新的模型调用。");
-    }
-    const requestedScope = options?.sessionKey ?? options?.chatId;
+    const requestedScope = options?.sessionKey === "default" ? "default" : options?.chatId ?? options?.sessionKey;
     const persistentKey =
       this.options.persistentSession && requestedScope && requestedScope !== "default"
         ? requestedScope
@@ -70,7 +67,7 @@ export class OpenCodeLlmClient implements LlmClient {
       return this.runComplete(messages, signal, options, undefined);
     }
     const role = this.sessionRole();
-    const lockKey = `${this.options.directory}\u0000${role}:${persistentKey}`;
+    const lockKey = `${role}:${persistentKey}`;
     return this.withKeyLock(lockKey, signal, () =>
       this.runComplete(messages, signal, options, persistentKey),
     );
@@ -111,7 +108,11 @@ export class OpenCodeLlmClient implements LlmClient {
       return await run();
     } finally {
       release();
-      if (locks.get(key) === tail) locks.delete(key);
+      // A cancelled waiter can finish before its predecessor. Keep the chain
+      // reachable until both the predecessor and this gate have settled.
+      void tail.then(() => {
+        if (locks.get(key) === tail) locks.delete(key);
+      });
     }
   }
 
@@ -173,9 +174,13 @@ export class OpenCodeLlmClient implements LlmClient {
     if (signal?.aborted) {
       throw signal.reason instanceof Error ? signal.reason : new Error("aborted");
     }
+    if (this.options.canSpendTokens && !this.options.canSpendTokens()) {
+      throw new Error("今日 token 预算已用完（budget.maxTokensPerDay），已停止新的模型调用。");
+    }
     const system = messages.find((message) => message.role === "system")?.content ?? "";
     const user = messages.find((message) => message.role === "user")?.content ?? "";
     const model = this.options.model ?? (await this.resolveModel());
+    signal?.throwIfAborted();
     const modelLabel = model ? `${model.providerID}/${model.modelID}` : "opencode/default";
     const modelKey = model ? `${model.providerID}-${model.modelID}` : "default";
     const role = this.sessionRole();
@@ -194,7 +199,7 @@ export class OpenCodeLlmClient implements LlmClient {
     const onAbort = (): void => controller.abort(signal?.reason);
     signal?.addEventListener("abort", onAbort, { once: true });
     let sessionId: string | undefined;
-    let createdSession = false;
+    let sent = false;
     let timedOut = false;
     let sessionBusy = false;
     let staleSessionId: string | undefined;
@@ -366,7 +371,6 @@ export class OpenCodeLlmClient implements LlmClient {
         }
       }
       if (!sessionId) {
-        createdSession = true;
         sessionId = await this.options.bridge.createSession({
           directory: this.options.directory,
           title,
@@ -412,6 +416,10 @@ export class OpenCodeLlmClient implements LlmClient {
             });
         }
       }
+      controller.signal.throwIfAborted();
+      if (this.options.canSpendTokens && !this.options.canSpendTokens()) {
+        throw new Error("Token budget exhausted before dispatch (budget.maxTokensPerDay)");
+      }
       const input = {
         directory: this.options.directory,
         title,
@@ -422,6 +430,7 @@ export class OpenCodeLlmClient implements LlmClient {
         ...(this.options.tools ? { tools: this.options.tools } : {}),
         signal: controller.signal,
       };
+      sent = true;
       const result = this.options.bridge.promptWithUsage
         ? await this.options.bridge.promptWithUsage(sessionId, input)
         : {
@@ -475,9 +484,10 @@ export class OpenCodeLlmClient implements LlmClient {
             ? rawKind
             : "model_error";
       timedOut = kind === "model_timeout";
-      if (sessionId) {
+      if (sent && sessionId) {
         await this.abortFilterSession(sessionId);
       }
+      signal?.throwIfAborted();
       try {
         this.options.onCriticalError?.(error, {
           model: modelLabel,

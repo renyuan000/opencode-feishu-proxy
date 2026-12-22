@@ -214,8 +214,8 @@ export class ReplyService {
           .recent(`${message.platform}:${message.chat.id}`, 6, message.messageId)
           .map((item) => `${item.senderName ?? item.senderId}: ${truncate(item.text, 160)}`)
       : [];
-    const timer = setTimeout(() => {}, 8000);
-    timer.unref?.();
+    const controller = new AbortController();
+    let timer: NodeJS.Timeout | undefined;
     try {
       const completion = await Promise.race([
         this.options.llm.complete([
@@ -240,9 +240,14 @@ export class ReplyService {
               recent,
             }),
           },
-        ], undefined, { sessionKey: message.chat.id, chatId: message.chat.id }),
+        ], controller.signal, { sessionKey: message.chat.id, chatId: message.chat.id }),
         new Promise<never>((_, reject) => {
-          setTimeout(() => reject(new Error("reply intent timed out")), 8000).unref?.();
+          timer = setTimeout(() => {
+            const error = new Error("reply intent timed out");
+            controller.abort(error);
+            reject(error);
+          }, 8000);
+          timer.unref?.();
         }),
       ]);
       const parsed = parseJsonLoose(completion.text);

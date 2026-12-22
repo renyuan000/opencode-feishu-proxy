@@ -674,3 +674,47 @@ test("burst and media classifiers pass the chat scope to the persistent llm", as
   assert.equal(seen.length, 4);
   assert.ok(seen.every((item) => item.sessionKey === "oc_a" && item.chatId === "oc_a"));
 });
+
+test("a cancelled queue tail cannot unlock another client while a prompt is running", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-queue-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { sessions } = await scopedSessions(dir, ["oc_a"]);
+  const bridge = new Bridge();
+  sessions.flush = async () => {};
+  let start!: () => void;
+  let release!: () => void;
+  const started = new Promise<void>(resolve => { start = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const calls: string[] = [];
+  bridge.prompt = async () => {
+    calls.push("begin");
+    start();
+    await gate;
+    calls.push("end");
+    return "{}";
+  };
+  const call = (signal?: AbortSignal) => filterClient(bridge, sessions).complete([], signal, { chatId: "oc_a" });
+  const a = call();
+  await started;
+  const controller = new AbortController();
+  const b = call(controller.signal);
+  controller.abort();
+  await assert.rejects(b);
+  const c = call();
+  await new Promise(resolve => setImmediate(resolve));
+  const cleared = bridge.cleared.length;
+  release();
+  await Promise.all([a, c]);
+  assert.equal(cleared, 0);
+  assert.deepEqual(calls, ["begin", "end", "begin", "end"]);
+});
+
+test("queued requests check the budget on dispatch", async () => {
+  let allowed = true;
+  const bridge = new Bridge();
+  bridge.prompt = async () => { allowed = false; return "{}"; };
+  const client = new OpenCodeLlmClient({ bridge: bridge as never, directory: "/repo", titlePrefix: "atme",
+    persistentSession: true, canSpendTokens: () => allowed, logger });
+  const call = () => client.complete([], undefined, { chatId: "oc_a" });
+  await Promise.all([call(), assert.rejects(call(), /budget/)]);
+});

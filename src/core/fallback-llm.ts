@@ -36,6 +36,7 @@ export class FallbackLlmClient implements LlmClient {
     label: string,
     parentSignal?: AbortSignal,
   ): Promise<T> {
+    parentSignal?.throwIfAborted();
     const controller = new AbortController();
     const onAbort = (): void => controller.abort(parentSignal?.reason);
     parentSignal?.addEventListener("abort", onAbort, { once: true });
@@ -77,6 +78,7 @@ export class FallbackLlmClient implements LlmClient {
         this.blockedUntil = 0;
         return completion;
       } catch (error) {
+        signal?.throwIfAborted();
         this.failures += 1;
         if (this.failures >= this.blockAfter) {
           this.blockedUntil = now + this.cooldownMs;

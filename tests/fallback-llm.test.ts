@@ -106,3 +106,15 @@ test("primary success resets the failure counter", async () => {
   assert.equal(primaryCalls, 2);
   assert.equal(fallbackCalls, 1);
 });
+
+test("caller cancellation never starts a fallback", async () => {
+  const controller = new AbortController();
+  let calls = 0;
+  const client = new FallbackLlmClient({
+    logger: logger as never,
+    primary: { async complete() { controller.abort(new Error("cancelled")); throw new Error("stopped"); } },
+    fallback: { async complete() { calls++; return completion; } },
+  });
+  await assert.rejects(client.complete([], controller.signal), /cancelled/);
+  assert.equal(calls, 0);
+});
