@@ -127,9 +127,11 @@ export class SessionStore {
         }
       }
     } catch (error) {
-      this.logger.error("failed to load sessions; starting empty", {
+      this.logger.error("failed to load session registry", {
+        file: this.file,
         error: toErrorMessage(error),
       });
+      throw error;
     }
   }
 
@@ -181,7 +183,8 @@ export class SessionStore {
     return kind ? entries.filter(([, record]) => record.kind === kind) : entries;
   }
 
-  delete(key: string): void {
+  delete(key: string, expectedId?: string): void {
+    if (expectedId !== undefined && this.sessions.get(key)?.sessionId !== expectedId) return;
     if (this.sessions.delete(key)) this.dirty = true;
   }
 

@@ -1380,7 +1380,7 @@ export class SessionManager {
     for (const [key, record] of this.options.sessions.list()) {
       const probe = await this.probeSession(record.sessionId, record.directory);
       if (probe !== undefined) continue;
-      this.options.sessions.delete(key);
+      this.options.sessions.delete(key, record.sessionId);
       removed += 1;
       this.options.logger.info("removed stale session mapping", {
         key,
@@ -1503,7 +1503,7 @@ export class SessionManager {
       try {
         if (age >= deleteMs) {
           await this.options.bridge.deleteSession(record.sessionId);
-          this.options.sessions.delete(key);
+          this.options.sessions.delete(key, record.sessionId);
         } else if (!record.archivedAt) {
           await this.options.bridge.archiveSession?.(record.sessionId, record.directory);
           this.options.sessions.set(key, record.sessionId, record.directory, {

@@ -675,6 +675,38 @@ test("burst and media classifiers pass the chat scope to the persistent llm", as
   assert.ok(seen.every((item) => item.sessionKey === "oc_a" && item.chatId === "oc_a"));
 });
 
+function lifecycleManager(sessions: ScopedSessions, bridge: object, keepSessions = true) {
+  return new SessionManager({
+    sessions: sessions as unknown as SessionStore,
+    bridge: bridge as OpenCodeBridge,
+    logger,
+    config: {
+      project: { worktree: "/tmp/x" },
+      opencode: { keepSessions, compactEveryPrompts: 2 },
+      subagents: { enabled: keepSessions, maxChildrenGlobal: 2 },
+    } as never,
+    readOnlyPermission: [],
+  });
+}
+
+test("removing a missing duplicate in _unassigned preserves the live group mapping after restart", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-duplicate-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { layout, sessions } = await scopedSessions(dir, ["oc_a"]);
+  const key = "worker:reply:feishu:oc_a";
+  sessions.set(key, "good", "/tmp/x", { kind: "worker", chatId: "oc_a" });
+  await sessions.flush();
+  const other = new SessionStore(join(layout.unassignedPath(), "sessions.json"), logger);
+  other.set(key, "missing", "/tmp/x", { kind: "worker", chatId: "oc_a" });
+  await other.flush();
+  const bridge = new Bridge();
+  bridge.missing.add("missing");
+  const second = await scopedSessions(dir, ["oc_a"]);
+  await lifecycleManager(second.sessions, bridge).reconcileSessions();
+  const third = await scopedSessions(dir, ["oc_a"]);
+  assert.deepEqual(third.sessions.list().map(([, item]) => item.sessionId), ["good"]);
+});
+
 test("a cancelled queue tail cannot unlock another client while a prompt is running", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "atme-queue-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -717,4 +749,22 @@ test("queued requests check the budget on dispatch", async () => {
     persistentSession: true, canSpendTokens: () => allowed, logger });
   const call = () => client.complete([], undefined, { chatId: "oc_a" });
   await Promise.all([call(), assert.rejects(call(), /budget/)]);
+});
+
+test("replacing an orphan mapping moves the replacement and never resurrects the missing ID", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-move-replaced-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { sessions, layout } = await scopedSessions(dir, []);
+  const source = new SessionStore(join(layout.unassignedPath(), "sessions.json"), logger);
+  source.set("filter:oc_a", "missing", "/tmp/x", { kind: "filter", chatId: "oc_a" });
+  await source.flush();
+  await sessions.load();
+  await layout.ensure("oc_a");
+  const bridge = new Bridge();
+  bridge.missing.add("missing");
+  const client = filterClient(bridge, sessions);
+  await client.complete([], undefined, { chatId: "oc_a" });
+  await client.complete([], undefined, { chatId: "oc_a" });
+  assert.equal(bridge.created.length, 1);
+  assert.deepEqual(sessions.list().map(([, record]) => record.sessionId), ["ses_1"]);
 });

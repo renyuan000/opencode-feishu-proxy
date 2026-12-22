@@ -17,7 +17,7 @@ import { ProjectStore, type BoundProject } from "./project-store.js";
 import { ApprovalStore, type ApprovalSqlite } from "./approval-store.js";
 import { DedupStore } from "./dedup.js";
 import { AuditLog } from "./audit.js";
-import { readJsonFile } from "./util.js";
+import { isMissingFile, readJsonFile } from "./util.js";
 
 const UNSAFE = /[/\\:*?"<>|]/g;
 
@@ -670,6 +670,11 @@ export class ScopedPending {
 
 export class ScopedSessions {
   private readonly stores = new Map<string, SessionStore>();
+  private readonly moves = new Map<string, {
+    target: SessionStore;
+    sessionId: string;
+    sources: Map<SessionStore, string>;
+  }>();
 
   constructor(
     private readonly layout: GroupStateLayout,
@@ -684,8 +689,8 @@ export class ScopedSessions {
       for (const entry of await readdir(this.layout.rootPath(), { withFileTypes: true })) {
         if (entry.isDirectory()) dirs.add(join(this.layout.rootPath(), entry.name));
       }
-    } catch {
-      // The root may not exist yet; group directories are still loaded above.
+    } catch (error) {
+      if (!isMissingFile(error)) throw error;
     }
     for (const dir of dirs) await this.storeForDir(dir).load();
   }
@@ -707,11 +712,16 @@ export class ScopedSessions {
   }
 
   get(key: string): SessionRecord | undefined {
-    for (const store of this.stores.values()) {
+    const pending = this.moves.get(key)?.target.get(key);
+    if (pending) return pending;
+    let fallback: SessionRecord | undefined;
+    for (const [dir, store] of this.stores) {
       const found = store.get(key);
-      if (found) return found;
+      if (!found) continue;
+      if (found.chatId && dir === this.dirForChat(found.chatId)) return found;
+      if (!fallback || found.updatedAt > fallback.updatedAt) fallback = found;
     }
-    return undefined;
+    return fallback;
   }
 
   set(
@@ -720,15 +730,26 @@ export class ScopedSessions {
     directory: string,
     meta?: SessionMeta,
   ): void {
-    const existingChatId = this.get(key)?.chatId;
+    const previous = this.get(key);
+    const existingChatId = previous?.chatId;
     const chatId =
       meta?.chatId ?? existingChatId ?? (key.includes("feishu:") ? chatIdOf(key) : "");
     const dir = this.dirForChat(chatId);
     const store = this.storeForDir(dir);
-    for (const [storeDir, other] of this.stores) {
-      if (storeDir !== dir) other.delete(key);
+    store.set(key, sessionId, directory, {
+      ...(previous?.sessionId === sessionId ? previous : {}),
+      ...meta,
+      ...(chatId ? { chatId } : {}),
+    });
+    const sources = new Map<SessionStore, string>();
+    for (const other of this.stores.values()) {
+      if (other === store) continue;
+      const source = other.get(key);
+      if (source && (source === previous || source.sessionId === sessionId)) {
+        sources.set(other, source.sessionId);
+      }
     }
-    store.set(key, sessionId, directory, { ...meta, ...(chatId ? { chatId } : {}) });
+    if (sources.size) this.moves.set(key, { target: store, sessionId, sources });
   }
 
   list(kind?: SessionKind): Array<[string, SessionRecord]> {
@@ -755,8 +776,8 @@ export class ScopedSessions {
     }));
   }
 
-  delete(key: string): void {
-    for (const store of this.stores.values()) store.delete(key);
+  delete(key: string, expectedId?: string): void {
+    for (const store of this.stores.values()) store.delete(key, expectedId);
   }
 
   findByTask(taskId: string, kind: SessionKind = "child"): Array<[string, SessionRecord]> {
@@ -779,7 +800,20 @@ export class ScopedSessions {
   }
 
   async flush(): Promise<void> {
+    // A failed destination write must never erase the only on-disk copy.
+    const moves = [...this.moves];
     await Promise.all([...this.stores.values()].map((store) => store.flush()));
+    const changed = new Set<SessionStore>();
+    for (const [key, move] of moves) {
+      if (this.moves.get(key) !== move) continue;
+      this.moves.delete(key);
+      if (move.target.get(key)?.sessionId !== move.sessionId) continue;
+      for (const [source, expectedId] of move.sources) {
+        source.delete(key, expectedId);
+        changed.add(source);
+      }
+    }
+    await Promise.all([...changed].map(store => store.flush()));
   }
 }
 
