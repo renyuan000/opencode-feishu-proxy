@@ -18,7 +18,7 @@ import type { Logger } from "./logger.js";
 import { createLogger } from "./logger.js";
 import type { OpenCodeBridge, SessionContextMessage } from "./opencode.js";
 import {
-  ConsolidatedMemory, memorySources,
+  advanceCursor, ConsolidatedMemory, ConsolidationProgress, memorySources, pendingContext,
 } from "./memory-consolidation.js";
 import type { HistoryMessage, LlmClient, Profile } from "./relevance.js";
 import {
@@ -474,10 +474,9 @@ export class ProxyRuntime {
   private readonly mentionDecisions = new Map<string, MentionDecision>();
   private readonly pendingDeleteViews = new Map<string, NotificationView>();
   private readonly ownerDocLinks = new Map<string, Array<{ url: string; at: number }>>();
-  private readonly memoryConsolidationState = new Map<
-    string,
-    { lastConsolidatedAt: number; lastMessageAt: number }
-  >();
+  private readonly memoryConsolidationState = new Map<string, ConsolidationProgress>();
+  private readonly memoryRetry = new Map<string, { failures: number; after: number }>();
+  private consolidating = false;
   private lastMemoryConsolidationSweepAt = 0;
   private readonly docWriteConfirmations = new Map<
     string,
@@ -7627,17 +7626,8 @@ export class ProxyRuntime {
     }));
     this.memoryConsolidationState.clear();
     for (const [chatId, item] of Object.entries(data.chats ?? {})) {
-      if (!item || typeof item !== "object") continue;
-      this.memoryConsolidationState.set(chatId, {
-        lastConsolidatedAt:
-          typeof item.lastConsolidatedAt === "number" && Number.isFinite(item.lastConsolidatedAt)
-            ? item.lastConsolidatedAt
-            : 0,
-        lastMessageAt:
-          typeof item.lastMessageAt === "number" && Number.isFinite(item.lastMessageAt)
-            ? item.lastMessageAt
-            : 0,
-      });
+      const parsed = ConsolidationProgress.safeParse(item);
+      if (parsed.success) this.memoryConsolidationState.set(chatId, parsed.data);
     }
   }
 
@@ -7799,12 +7789,22 @@ export class ProxyRuntime {
 
   private async sweepMemoryConsolidation(): Promise<void> {
     const now = Date.now();
-    if (now - this.lastMemoryConsolidationSweepAt < 60 * 60_000) return;
+    if (this.consolidating || now - this.lastMemoryConsolidationSweepAt < 60 * 60_000) return;
     this.lastMemoryConsolidationSweepAt = now;
     if (!this.config.memory.enabled || !this.config.memory.extract) return;
     const everyHours = this.config.memory.consolidateEveryHours ?? 24;
     if (!Number.isFinite(everyHours) || everyHours <= 0) return;
-    const intervalMs = everyHours * 3600_000;
+    this.consolidating = true;
+    try {
+      await this.consolidateDueChats(now, everyHours * 3600_000);
+    } catch (error) {
+      this.logger.warn("periodic memory sweep failed", { error: toErrorMessage(error) });
+    } finally {
+      this.consolidating = false;
+    }
+  }
+
+  private async consolidateDueChats(now: number, intervalMs: number): Promise<void> {
     const names = new Map<string, string>();
     for (const group of this.config.platforms.feishu.groups) {
       names.set(group.chatId, group.name ?? group.chatId);
@@ -7837,86 +7837,70 @@ export class ProxyRuntime {
     }> = [];
     for (const [chatId, entries] of sessionsByChat) {
       const name = names.get(chatId) ?? chatId;
-      const state = this.memoryConsolidationState.get(chatId);
-      const since = state?.lastMessageAt ?? 0;
-      const pendingMessages: Array<{ id: string; role: "user" | "assistant" | "other"; text: string; at: number }> = [];
-      let readError: string | undefined;
+      const previous = this.memoryConsolidationState.get(chatId);
+      if (previous && !previous.pending && now - previous.lastConsolidatedAt < intervalMs) continue;
+      const state: ConsolidationProgress = previous ?? { lastConsolidatedAt: 0, lastMessageAt: 0 };
+      const queues = new Map<string, SessionContextMessage[]>();
+      let failure: string | undefined;
+      let deferred = false;
+      const retryLater = (sessionId: string, error: unknown) => {
+        const failures = (this.memoryRetry.get(sessionId)?.failures ?? 0) + 1;
+        const delay = Math.min(24, 2 ** (failures - 1)) * 3600_000;
+        this.memoryRetry.set(sessionId, { failures, after: now + delay });
+        deferred = true;
+        if (failures === 1) failure = toErrorMessage(error);
+        this.logger.warn("periodic session memory deferred", { chatId, sessionId, failures });
+      };
       for (const [, record] of entries) {
-        let context: Array<{ id: string; role: "user" | "assistant" | "other"; text: string; at: number }>;
+        const { sessionId, directory } = record;
+        const retry = this.memoryRetry.get(sessionId);
+        if (retry && now < retry.after) {
+          deferred = true;
+          continue;
+        }
         try {
-          context = await this.sessionManager.readSessionContext(record.sessionId, record.directory);
+          const context = await this.sessionManager.readSessionContext(sessionId, directory);
+          const queue = pendingContext(context, previous, sessionId);
+          if (queue.length) queues.set(sessionId, queue);
+          else this.memoryRetry.delete(sessionId);
         } catch (error) {
-          readError = toErrorMessage(error);
-          break;
-        }
-        for (const message of context) {
-          if (!message.text.trim()) continue;
-          if (message.role === "other" || (since > 0 && message.at > 0 && message.at <= since)) continue;
-          pendingMessages.push(message);
+          retryLater(sessionId, error);
         }
       }
-      if (readError) {
-        this.logger.warn("periodic memory consolidation context read failed", {
-          chatId,
-          error: readError,
-        });
-        touched.push({ chatId, name, pending: 0, consolidated: 0, error: readError });
-        continue;
+      let pending = [...queues.values()].reduce((sum, queue) => sum + queue.length, 0);
+      let consolidated = 0;
+      if (!previous && pending < 3 && !deferred) continue;
+      // Bound each sweep. Leave a backlog due next hour, not next day.
+      const ready = [...queues.entries()];
+      for (let pages = 0; pages < 4 && ready.length; pages++) {
+        const [sessionId, queue] = ready.shift()!;
+        const messages = queue.splice(0, 60);
+        try {
+          const text = await this.extractMemoryJson({ chatId, chatLabel: name, messages });
+          await this.consolidateSessionMemory({
+            sessionId, role: "periodic", chatId, text, sourceMessageIds: memorySources(messages),
+          });
+          advanceCursor(state, sessionId, messages);
+          consolidated += messages.length;
+          pending -= messages.length;
+          state.lastConsolidatedAt = now;
+          state.pending = pending > 0 || deferred;
+          this.memoryConsolidationState.set(chatId, state);
+          await this.persistMemoryConsolidationState();
+        } catch (error) {
+          retryLater(sessionId, error);
+          continue;
+        }
+        this.memoryRetry.delete(sessionId);
+        if (queue.length) ready.push([sessionId, queue]);
       }
-      const deduped = [...new Map(pendingMessages.map((item) => [item.id || `${item.at}:${item.text}`, item])).values()]
-        .sort((a, b) => a.at - b.at);
-      if (deduped.length === 0) continue;
-      if (state && now - state.lastConsolidatedAt < intervalMs) {
-        touched.push({ chatId, name, pending: deduped.length, consolidated: 0 });
-        continue;
-      }
-      if (!state && deduped.length < 3) continue;
-      const messages = deduped.slice(0, 60);
-      try {
-        const text = await this.extractMemoryJson({
-          chatId,
-          chatLabel: name,
-          messages,
-        });
-        await this.consolidateSessionMemory({
-          sessionId: `periodic:${chatId}`,
-          role: "periodic",
-          chatId,
-          text,
-          sourceMessageIds: memorySources(messages),
-        });
-        const lastMessageAt = messages.reduce(
-          (max, item) => Math.max(max, item.at > 0 ? item.at : 0),
-          state?.lastMessageAt ?? 0,
-        );
-        this.memoryConsolidationState.set(chatId, {
-          lastConsolidatedAt: now,
-          lastMessageAt: lastMessageAt > 0 ? lastMessageAt : now,
-        });
+      if (!pending && previous?.pending && !deferred && !consolidated) {
+        previous.pending = false;
         await this.persistMemoryConsolidationState();
-        touched.push({
-          chatId,
-          name,
-          pending: deduped.length - messages.length,
-          consolidated: messages.length,
-        });
-      } catch (error) {
-        const message = toErrorMessage(error);
-        this.logger.warn("periodic memory consolidation failed", {
-          chatId,
-          error: message,
-        });
-        touched.push({
-          chatId,
-          name,
-          pending: deduped.length,
-          consolidated: 0,
-          error: message,
-        });
       }
+      if (consolidated || failure) touched.push({ chatId, name, pending, consolidated, error: failure });
     }
     if (touched.length === 0) return;
-    if (!touched.some((item) => item.consolidated > 0 || item.error)) return;
     const sections = touched
       .sort((a, b) => {
         const aPending = a.pending + (a.error ? 1 : 0);

@@ -356,6 +356,42 @@ const validMemory = {
   summary: "summary", facts: ["durable fact"], decisions: [], preferences: [], deadlines: [], open_questions: [],
 };
 
+test("periodic consolidation rejects foreign JSON and processes all same-time messages exactly once", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-cursor-"));
+  const loaded = config(dir);
+  Object.assign(loaded.config.memory, { enabled: true, extract: true });
+  const context = Array.from({ length: 61 }, (_, i) => ({ id: `msg_${i}`, role: "user", text: "note", at: 123 }));
+  let reads = 0;
+  const bridge = Object.assign(new Bridge(), { readSessionContext: async () => { reads++; return context; } });
+  const seen: string[] = [];
+  let invalid = true;
+  const llm = { async complete(messages: { content: string }[]) {
+    if (!invalid) seen.push(...JSON.parse(messages[1]!.content).messages.map((m: { id: string }) => m.id));
+    return { text: JSON.stringify(invalid ? { unexpected: true } : validMemory) };
+  } };
+  const rt = new ProxyRuntime({ platform: adapter(), bridge: bridge as never, loaded, llm: llm as never }) as any;
+  await rt.start();
+  t.after(async () => { await rt.stop(); await rm(dir, { recursive: true, force: true }); });
+  rt.sessions.set("worker:reply:feishu:oc_1", "ses_a", "/tmp/x", { kind: "worker", chatId: "oc_1" });
+  await rt.sweepMemoryConsolidation();
+  assert.equal(rt.memoryConsolidationState.get("oc_1")?.lastMessageAt ?? 0, 0);
+  invalid = false;
+  rt.memoryRetry.get("ses_a").after = 0;
+  rt.lastMemoryConsolidationSweepAt = 0;
+  await rt.sweepMemoryConsolidation();
+  assert.equal(seen.length, 61);
+  assert.equal(new Set(seen).size, 61);
+  rt.lastMemoryConsolidationSweepAt = 0;
+  await rt.sweepMemoryConsolidation();
+  assert.equal(reads, 2);
+  await rt.loadMemoryConsolidationState();
+  rt.memoryConsolidationState.get("oc_1").lastConsolidatedAt = 0;
+  rt.lastMemoryConsolidationSweepAt = 0;
+  context.push({ id: "msg_new", role: "assistant", text: "more", at: 124 });
+  await rt.sweepMemoryConsolidation();
+  assert.equal(seen.length, 62);
+});
+
 test("prompt provenance survives reload, invalidates derived memory and excludes recalled turns", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "atme-recall-memory-"));
   const loaded = config(dir);
