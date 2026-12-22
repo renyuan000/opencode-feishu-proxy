@@ -39,23 +39,54 @@ fixed should not remain as current blockers.** Current behavior reference:
   - filter prompts use `tools:{}`
   - filter system prompt now overrides OpenCode base prompt instead of merging it
   - probe input dropped from ~35.7k to ~6.4k tokens
-  - each filter model now keeps one persistent session per chat/model;
-    session IDs are stored in the existing per-chat `sessions.json`
-    (`kind=filter`) instead of a new file
+  - each chat scope keeps one persistent filter session shared by the filter
+    chain and the lighter filter roles (scan/burst/media/reply-intent/file-gate/
+    doc-select/doc-summary/member-profile); session IDs are stored in the
+    per-chat `sessions.json` (`kind=filter`); no global `default` session is
+    created, and legacy default mappings are archived/removed on startup or first use
+  - all persistent session operations are serialized per chat scope with a
+    lock shared across fallback/scan clients (create, reuse, clear, model
+    switch, prompt); different chats still run in parallel
+  - new or changed mappings are flushed immediately and touched on every reuse;
+    startup loads group, unassigned and orphan session directories
+  - confirmed missing/archived sessions are recreated once at runtime; transient
+    probe failures keep the existing mapping
+  - fixed per-chat sessions (coordinator/group/worker/filter/core) are never
+    retired by idle sweep; only task children and legacy one-off timestamp
+    filter sessions are cleaned
+  - before compaction the plugin reads the OpenCode session context (v2
+    session context) and extracts durable memory into plugin chat `memory.json`;
+    no memory or extra prompt is written back into the session context; compaction
+    is skipped if consolidation fails
+  - compaction is triggered by actual context size (75% of model context limit),
+    explicit `compactEveryPrompts`, or direction/workspace changes; the old
+    hardcoded 12 is removed
+  - independent daily memory consolidation (`memory.consolidateEveryHours`,
+    default 24h) reads persistent OpenCode session context for chats with new
+    context and sends the owner a "记忆整理情况" card with pending/consolidated
+    counts and last run time
   - primary timeouts are kept for recovery; the final filter session is also
     kept by default so provider/session cache is not destroyed on a transient
-    timeout. Cleanup only deletes a session when it cannot be prepared/reused
-  - non-timeout cleanup failures still delete the session to avoid
+    timeout
+  - non-timeout cleanup failures still delete ephemeral sessions to avoid
     cross-topic contamination
   - filter sessions are reused after restart through `ScopedSessions`
-  - filter session keys include the agent and a version token, so old
-    summarizer/file-search sessions are not reused
+  - persistent core (compaction) sessions use the same per-chat scoping and
+    locking as filter sessions
+  - registry keys are plain role+chat (`filter:<chatId>`, `core:<chatId>`),
+    titles are `atme:filter:<chatId>` / `atme:core:<chatId>`; model is stored in
+    `modelKey` metadata and switched in place, not encoded in the name
+  - legacy per-chat mappings with model/role/version segments are recognized and
+    migrated to the new keys at startup reconcile (newest per role+chat kept;
+    duplicates and legacy `default` mappings archived); first-use adoption stays
+    as a fallback
 - Still needed:
   - observe real poll latency and provider cache usage after the prompt override
   - avoid concurrent free-provider calls with member/summary jobs
-- Legacy one-off `atme:filter:<timestamp>` sessions are now cleaned in the
-  session sweep (every 6h, skipping stored/active/busy/recent/archived and
-  other-prefix sessions: older than `deleteAfterDays` deleted, otherwise archived).
+- Legacy one-off `atme:filter:<timestamp>` / `atme:core:<timestamp>` sessions are
+  cleaned in the session sweep (every 6h, skipping stored/active/busy/recent/
+  archived and other-prefix sessions: older than `deleteAfterDays` deleted,
+  otherwise archived).
 
 ### Candidate card actions
 
@@ -102,8 +133,9 @@ fixed should not remain as current blockers.** Current behavior reference:
   summarizer and can return a context summary instead of classification JSON.
 - Filter now uses the native `explore` agent with a strong system override and
   `tools:{}`; the explicit system tells it to ignore its default file-search role.
-  The agent/version token in the session key invalidates old contaminated
-  sessions. A custom `atme-filter` agent exists but carries ~40k base context,
+  Old contaminated sessions from the `compaction`-agent era are migrated by
+  role-aware legacy key adoption; the fixed per-chat filter session is separate
+  from the core (compaction) session. A custom `atme-filter` agent exists but carries ~40k base context,
   so it is not used for the latency-sensitive filter path.
 - The `compaction` agent remains for summary/core jobs only.
 - Messages whose only mentions are other members are suppressed for
@@ -155,9 +187,12 @@ fixed should not remain as current blockers.** Current behavior reference:
 
 ### Session busy guard
 
-- Before reusing a filter session, the client checks OpenCode session status.
-- `busy`/`retry` sessions are skipped without sending another prompt; the
-  session and its cache are kept for the next attempt.
+- Persistent session operations are serialized per chat scope; another request
+  for the same scope waits instead of sending a concurrent prompt.
+- Before reusing a filter session, the client checks OpenCode session status
+  and existence; `busy`/`retry` sessions are aborted and waited idle, confirmed
+  missing/archived sessions are recreated once, and transient probe failures
+  keep the existing mapping.
 
 ### Filter attempt observability
 
