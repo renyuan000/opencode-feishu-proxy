@@ -209,7 +209,7 @@ export async function selectLateFollowups(
 
 const mentionContextSystem = [
   "你是群聊上下文块选择器。base 是一条 @owner 或 @机器人 的消息。",
-  "candidates 是 base 之后相邻、同线程或回复链上的消息，context 是 base 前后的群聊上下文。",
+  "candidates 是 base 前后的近期群聊消息、同线程或回复链上的消息，context 是更宽的群聊上下文。",
   "群聊里可能同时存在多个不同事项；candidates 可能分别属于不同事项。逐条判断每个 candidate 是否与 base 指向同一个具体事项；只有同一具体事项才可选。",
   "选择标准：",
   "1. base 与 candidate 必须在讨论同一个具体问题/同一项工作/同一个线程；",

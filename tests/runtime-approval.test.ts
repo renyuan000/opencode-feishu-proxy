@@ -378,10 +378,16 @@ test("late same-sender followups are collectable for mention grouping", async ()
   }
 });
 
-test("late followups ignore pre-base messages and older unrelated topics", async () => {
+test("late followups let the LLM classify surrounding messages by matter", async () => {
   const dir = await mkdtemp(join(tmpdir(), "atme-appr-"));
   try {
     const payloads: Array<{ candidates?: Array<{ message_id?: string }> }> = [];
+    const merges: Record<string, boolean> = {
+      "m-related-before": true,
+      "m-after": true,
+      "m-old-topic": false,
+      "m-unrelated-after": false,
+    };
     const llm = {
       async complete(messages: Array<{ role: string; content: string }>) {
         const user = JSON.parse(messages.find((item) => item.role === "user")?.content ?? "{}");
@@ -390,10 +396,10 @@ test("late followups ignore pre-base messages and older unrelated topics", async
           text: JSON.stringify({
             results: (user.candidates ?? []).map((item: { message_id?: string }) => ({
               message_id: item.message_id,
-              same_matter: true,
-              owner_related: true,
-              merge: true,
-              reason: "mock merge",
+              same_matter: merges[item.message_id ?? ""] === true,
+              owner_related: merges[item.message_id ?? ""] === true,
+              merge: merges[item.message_id ?? ""] === true,
+              reason: "mock decision",
             })),
           }),
           usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
@@ -416,15 +422,19 @@ test("late followups ignore pre-base messages and older unrelated topics", async
       }, { platform: "feishu", chatId: "chat" });
     };
     append("m-old-topic", "asd-forwarder 服务的问题", baseAt - 60_000, "u2");
-    append("m-followup", "脚本是从135上复制过来的", baseAt + 30_000);
-    append("m-outside-window", "另一个事项", baseAt + 400_000, "u2");
+    append("m-related-before", "脚本是从135上复制过来的", baseAt - 20_000, "u1");
+    append("m-unrelated-after", "另一个事项", baseAt + 300_000, "u2");
+    append("m-after", "对，先看 loader 的回调", baseAt + 30_000, "u1");
     const base = mention("m-base", "元哥，118上面变更指纹后调用这个卡死了");
     base.createdAt = baseAt;
     const rows = await rt.collectLateFollowups(base, new Set([base.messageId]));
-    assert.deepEqual(rows.map((item: IncomingMessage) => item.messageId), ["m-followup"]);
     assert.deepEqual(
-      payloads[0]?.candidates?.map((item) => item.message_id),
-      ["m-followup"],
+      rows.map((item: IncomingMessage) => item.messageId),
+      ["m-related-before", "m-after"],
+    );
+    assert.deepEqual(
+      payloads[0]?.candidates?.map((item) => item.message_id)?.sort(),
+      ["m-after", "m-old-topic", "m-related-before", "m-unrelated-after"],
     );
     await runtime.stop();
   } finally {

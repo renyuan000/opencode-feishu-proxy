@@ -2146,7 +2146,26 @@ export class ProxyRuntime {
       lastAt = item.at;
       i += 1;
     }
-    return block.sort((a, b) => a.createdAt - b.createdAt);
+    const sorted = block.sort((a, b) => a.createdAt - b.createdAt);
+    const extras = sorted.filter(
+      (item) =>
+        item.messageId !== message.messageId &&
+        !(message.messageIds ?? []).includes(item.messageId),
+    );
+    if (extras.length === 0) return sorted;
+    const decision = await selectBurstExtensions(this.llm, message, extras);
+    if (decision.usedFallback) {
+      this.logger.warn("related message grouping fell back; keeping same-sender block", {
+        base: message.messageId,
+        candidates: extras.length,
+      });
+    } else if (decision.rejected.length > 0) {
+      this.logger.info("related message grouping rejected unrelated messages", {
+        base: message.messageId,
+        rejected: decision.rejected.map((item) => item.messageId),
+      });
+    }
+    return [message, ...decision.selected].sort((a, b) => a.createdAt - b.createdAt);
   }
 
   private async clearAnalysisProgressCard(taskId: string, recall = true): Promise<void> {
@@ -5935,36 +5954,46 @@ export class ProxyRuntime {
       createdAt: item.at,
       rawType: "text",
     });
-    const windowMs = (this.config.context.taskMergeWindowSeconds ?? 300) * 1000;
     const linkedToBase = (item: ContextMessage): boolean =>
       (message.threadId && item.threadId === message.threadId) ||
       (item.replyToMessageId ? baseIds.has(item.replyToMessageId) : false);
-    // Late followups are messages that arrived after the base mention. Pre-base
-    // messages are context, never followups; mixing them attaches earlier
-    // unrelated topics to the new mention.
-    const afterBase = recent.filter((item) => item.at > message.createdAt);
-    const nearby = afterBase.filter((item) => {
-      if (knownIds.has(item.messageId)) return false;
-      if (linkedToBase(item)) return true;
-      return item.at - message.createdAt <= windowMs;
-    });
-    const hard = nearby.filter((item) => linkedToBase(item));
-    const soft = nearby.filter((item) => !hard.includes(item));
-    const candidates: IncomingMessage[] = [];
+    // Messages before and after the base mention are equally valid context;
+    // whether they belong to the same matter is decided semantically by the LLM,
+    // not by their position or a time window. Position only bounds the payload.
+    const near = recent.filter(
+      (item) => !knownIds.has(item.messageId) && !baseIds.has(item.messageId),
+    );
+    const hard = near.filter(linkedToBase);
+    const hardIds = new Set(hard.map((item) => item.messageId));
+    const others = near.filter((item) => !hardIds.has(item.messageId));
+    const maxCandidates = Math.max(maxMessages, this.config.context.taskMergeMaxMessages ?? 8);
+    const maxCandidateChars = Math.max(maxChars, 12_000);
+    const byDistance = [...others].sort(
+      (a, b) =>
+        Math.abs(a.at - message.createdAt) - Math.abs(b.at - message.createdAt) ||
+        a.at - b.at,
+    );
+    const chosen: ContextMessage[] = [];
     let chars = 0;
-    for (const item of soft) {
-      if (candidates.length >= maxMessages) break;
+    for (const item of byDistance) {
+      if (chosen.length >= maxCandidates) break;
+      if (chosen.length > 0 && chars + item.text.length > maxCandidateChars) continue;
+      chosen.push(item);
       chars += item.text.length;
-      if (chars > maxChars) break;
-      candidates.push(toMessage(item));
     }
+    chosen.sort((a, b) => a.at - b.at);
+    const candidates = chosen.map(toMessage);
     const hardMessages = hard.slice(0, maxMessages).map(toMessage);
     if (candidates.length === 0) return hardMessages;
-    const candidateIds = new Set([...hard, ...soft.slice(0, candidates.length)].map((item) => item.messageId));
-    const surrounding = recent.filter((item) => !candidateIds.has(item.messageId));
-    const basePos = surrounding.findIndex((item) => item.at > message.createdAt);
-    const anchor = basePos === -1 ? surrounding.length : basePos;
-    const context = surrounding.slice(Math.max(0, anchor - 6), Math.max(0, anchor - 6) + 12);
+    const candidateIds = new Set([...hard, ...chosen].map((item) => item.messageId));
+    const surrounding = recent.filter(
+      (item) => !candidateIds.has(item.messageId) && !baseIds.has(item.messageId),
+    );
+    const context = [...surrounding].sort(
+      (a, b) =>
+        Math.abs(a.at - message.createdAt) - Math.abs(b.at - message.createdAt) ||
+        a.at - b.at,
+    ).slice(0, 12).sort((a, b) => a.at - b.at);
     const decision = await selectMentionContext(
       this.llm,
       message,
