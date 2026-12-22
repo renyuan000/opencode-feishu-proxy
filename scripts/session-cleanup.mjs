@@ -72,6 +72,8 @@ const persistentPrefixes = [
   "atme:worker:",
   "atme:dm-summary:",
   "atme:analysis-check:",
+  "atme:filter:",
+  "atme:core:",
   "atme:exec:",
 ];
 
@@ -80,6 +82,9 @@ function atmeTitle(session) {
 }
 
 function isPersistent(title) {
+  if ((title.startsWith("atme:filter:") || title.startsWith("atme:core:")) && /:\d{10,}$/.test(title)) {
+    return false;
+  }
   return persistentPrefixes.some((prefix) => title.startsWith(prefix));
 }
 

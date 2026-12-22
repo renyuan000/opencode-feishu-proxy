@@ -344,7 +344,7 @@ test("persistent filter client aborts a busy session and reuses it instead of re
   assert.equal(bridge.deleted.length, 0);
 });
 
-test("persistent filter client keeps its session when clearing messages fails", async () => {
+test("persistent filter client replaces the session when clearing messages fails", async () => {
   const bridge = new Bridge();
   let failClear = false;
   const originalClear = bridge.clearSessionMessages.bind(bridge);
@@ -361,6 +361,8 @@ test("persistent filter client keeps its session when clearing messages fails", 
   await client.complete([{ role: "user", content: "a" }], undefined, { sessionKey: "oc_1" });
   failClear = true;
   await client.complete([{ role: "user", content: "b" }], undefined, { sessionKey: "oc_1" });
-  assert.equal(bridge.created.length, 1);
+  assert.equal(bridge.created.length, 2);
+  assert.deepEqual(bridge.archived, ["ses_1"]);
   assert.equal(bridge.deleted.length, 0);
+  assert.equal(bridge.prompts.at(-1), "ses_2");
 });

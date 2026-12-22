@@ -15,12 +15,20 @@ export interface SessionCreateInput {
   signal?: AbortSignal;
 }
 
+export interface SessionContextMessage {
+  id: string;
+  role: "user" | "assistant" | "other";
+  text: string;
+  at: number;
+}
+
 export interface SessionInfo {
   id: string;
   title: string;
   directory: string;
   parentID?: string;
   timeArchived?: number;
+  model?: { providerID: string; modelID: string };
 }
 
 export interface AssistantMessageResult {
@@ -49,6 +57,7 @@ export interface PromptUsage {
   totalTokens: number;
   cacheRead?: number;
   cacheWrite?: number;
+  contextTokens?: number;
 }
 
 export interface PromptResult {
@@ -70,7 +79,9 @@ export interface OpenCodeBridge {
   healthCheck?(): Promise<{ ok: boolean; detail?: string }>;
   getSession?(sessionId: string, directory?: string): Promise<SessionInfo | undefined>;
   archiveSession?(sessionId: string, directory?: string): Promise<void>;
+  renameSession?(sessionId: string, title: string, directory?: string): Promise<void>;
   summarizeSession?(sessionId: string, model?: { providerID: string; modelID: string }, directory?: string): Promise<void>;
+  readSessionContext?(sessionId: string, directory?: string): Promise<SessionContextMessage[]>;
   listChildren?(sessionId: string, directory?: string): Promise<SessionInfo[]>;
   abort?(sessionId: string, directory?: string): Promise<void>;
   readLastAssistantMessage?(sessionId: string, directory?: string): Promise<AssistantMessageResult>;
@@ -364,6 +375,7 @@ export class HttpOpenCodeBridge implements OpenCodeBridge {
         usage.totalTokens += part.tokens.total ?? part.tokens.input + part.tokens.output + part.tokens.reasoning;
         usage.cacheRead = (usage.cacheRead ?? 0) + (part.tokens.cache?.read ?? 0);
         usage.cacheWrite = (usage.cacheWrite ?? 0) + (part.tokens.cache?.write ?? 0);
+        usage.contextTokens = Math.max(usage.contextTokens ?? 0, part.tokens.input);
       }
       return { text, usage };
     } finally {
@@ -386,6 +398,17 @@ export class HttpOpenCodeBridge implements OpenCodeBridge {
     });
     if (result.error) throw new Error(`summarizeSession failed: ${formatError(result.error)}`);
   }
+
+  async readSessionContext(sessionId: string, _directory?: string): Promise<SessionContextMessage[]> {
+    const v2 = (this.client as unknown as {
+      v2?: { session?: { context?(input: { sessionID: string }): Promise<any> } };
+    }).v2?.session;
+    if (typeof v2?.context !== "function") return [];
+    const result = await v2.context({ sessionID: sessionId });
+    if (result?.error) throw new Error(`readSessionContext failed: ${formatError(result.error)}`);
+    return decodeSessionContextMessages(result?.data ?? result);
+  }
+
 
   async updatePermission(
     sessionId: string,
@@ -434,6 +457,17 @@ export class HttpOpenCodeBridge implements OpenCodeBridge {
     });
   }
 
+  async renameSession(sessionId: string, title: string, directory?: string): Promise<void> {
+    const result = await this.client.session.update({
+      sessionID: sessionId,
+      ...(directory ? { directory } : {}),
+      title,
+    });
+    if ((result as { error?: unknown } | undefined)?.error) {
+      throw new Error(`renameSession failed: ${formatError((result as { error?: unknown }).error)}`);
+    }
+  }
+
   async listChildren(sessionId: string, directory?: string): Promise<SessionInfo[]> {
     const result = await this.client.session.children({
       sessionID: sessionId,
@@ -445,12 +479,16 @@ export class HttpOpenCodeBridge implements OpenCodeBridge {
 
   async deleteSession(sessionId: string): Promise<void> {
     try {
-      await this.client.session.delete({ sessionID: sessionId });
+      const result = await this.client.session.delete({ sessionID: sessionId });
+      if ((result as { error?: unknown } | undefined)?.error) {
+        throw new Error(`deleteSession failed: ${formatError((result as { error?: unknown }).error)}`);
+      }
     } catch (error) {
       this.logger.warn("failed to delete OpenCode session", {
         sessionId,
         error: toErrorMessage(error),
       });
+      throw error;
     }
   }
 
@@ -557,9 +595,12 @@ export class InjectedOpenCodeBridge implements OpenCodeBridge {
       const result = await this.client.session.prompt({
         sessionID: sessionId,
         directory: input.directory,
+        ...(input.agent ? { agent: input.agent } : {}),
         ...(input.model
           ? { model: { providerID: input.model.providerID, modelID: input.model.modelID } }
           : {}),
+        ...(input.tools ? { tools: input.tools } : {}),
+        ...(input.system ? { system: input.system } : {}),
         parts: [
           { type: "text", text: input.text },
           ...(input.attachments ?? []).map((attachment) => ({
@@ -594,9 +635,12 @@ export class InjectedOpenCodeBridge implements OpenCodeBridge {
       const result = await this.client.session.prompt({
         sessionID: sessionId,
         directory: input.directory,
+        ...(input.agent ? { agent: input.agent } : {}),
         ...(input.model
           ? { model: { providerID: input.model.providerID, modelID: input.model.modelID } }
           : {}),
+        ...(input.tools ? { tools: input.tools } : {}),
+        ...(input.system ? { system: input.system } : {}),
         parts: [
           { type: "text", text: input.text },
           ...(input.attachments ?? []).map((attachment) => ({
@@ -632,6 +676,7 @@ export class InjectedOpenCodeBridge implements OpenCodeBridge {
         usage.totalTokens += part.tokens.total ?? part.tokens.input + part.tokens.output + part.tokens.reasoning;
         usage.cacheRead = (usage.cacheRead ?? 0) + (part.tokens.cache?.read ?? 0);
         usage.cacheWrite = (usage.cacheWrite ?? 0) + (part.tokens.cache?.write ?? 0);
+        usage.contextTokens = Math.max(usage.contextTokens ?? 0, part.tokens.input);
       }
       return { text, usage };
     } finally {
@@ -639,6 +684,16 @@ export class InjectedOpenCodeBridge implements OpenCodeBridge {
     }
   }
 
+
+  async readSessionContext(sessionId: string, _directory?: string): Promise<SessionContextMessage[]> {
+    const v2 = (this.client as unknown as {
+      v2?: { session?: { context?(input: { sessionID: string }): Promise<any> } };
+    }).v2?.session;
+    if (typeof v2?.context !== "function") return [];
+    const result = await v2.context({ sessionID: sessionId });
+    if (result?.error) throw new Error(`readSessionContext failed: ${formatError(result.error)}`);
+    return decodeSessionContextMessages(result?.data ?? result);
+  }
 
   async updatePermission(
     sessionId: string,
@@ -687,6 +742,17 @@ export class InjectedOpenCodeBridge implements OpenCodeBridge {
     });
   }
 
+  async renameSession(sessionId: string, title: string, directory?: string): Promise<void> {
+    const result = await this.client.session.update({
+      sessionID: sessionId,
+      ...(directory ? { directory } : {}),
+      title,
+    });
+    if ((result as { error?: unknown } | undefined)?.error) {
+      throw new Error(`renameSession failed: ${formatError((result as { error?: unknown }).error)}`);
+    }
+  }
+
   async listChildren(sessionId: string, directory?: string): Promise<SessionInfo[]> {
     const result = await this.client.session.children({
       sessionID: sessionId,
@@ -698,12 +764,16 @@ export class InjectedOpenCodeBridge implements OpenCodeBridge {
 
   async deleteSession(sessionId: string): Promise<void> {
     try {
-      await this.client.session.delete({ sessionID: sessionId });
+      const result = await this.client.session.delete({ sessionID: sessionId });
+      if ((result as { error?: unknown } | undefined)?.error) {
+        throw new Error(`deleteSession failed: ${formatError((result as { error?: unknown }).error)}`);
+      }
     } catch (error) {
       this.logger.warn("failed to delete OpenCode session", {
         sessionId,
         error: toErrorMessage(error),
       });
+      throw error;
     }
   }
 
@@ -795,14 +865,64 @@ function toSessionInfo(session: {
   directory: string;
   parentID?: string;
   time?: { archived?: number };
+  model?: { id?: unknown; providerID?: unknown };
 }): SessionInfo {
+  const model =
+    typeof session.model?.id === "string" && typeof session.model?.providerID === "string"
+      ? { providerID: session.model.providerID, modelID: session.model.id }
+      : undefined;
   return {
     id: session.id,
     title: session.title,
     directory: session.directory,
     ...(session.parentID ? { parentID: session.parentID } : {}),
     ...(session.time?.archived ? { timeArchived: session.time.archived } : {}),
+    ...(model ? { model } : {}),
   };
+}
+
+function decodeSessionContextMessages(raw: unknown): SessionContextMessage[] {
+  const list = Array.isArray(raw)
+    ? raw
+    : Array.isArray((raw as { data?: unknown } | undefined)?.data)
+      ? ((raw as { data: unknown[] }).data)
+      : Array.isArray((raw as { data?: { data?: unknown } } | undefined)?.data?.data)
+        ? ((raw as { data: { data: unknown[] } }).data.data)
+        : [];
+  const messages: SessionContextMessage[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const record = item as Record<string, unknown>;
+    const id = typeof record.id === "string" ? record.id : "";
+    const time = record.time as { created?: unknown } | undefined;
+    const at = typeof time?.created === "number" ? time.created : 0;
+    const type = record.type;
+    if (type === "user") {
+      const text = typeof record.text === "string" ? record.text.trim() : "";
+      if (!text) continue;
+      messages.push({ id, role: "user", text, at });
+      continue;
+    }
+    if (type === "assistant") {
+      const content = Array.isArray(record.content) ? record.content : [];
+      const text = content
+        .filter((part): part is { type: "text"; text: string } =>
+          Boolean(part) && (part as { type?: unknown }).type === "text" &&
+          typeof (part as { text?: unknown }).text === "string",
+        )
+        .map((part) => part.text)
+        .join("\n")
+        .trim();
+      if (!text) continue;
+      messages.push({ id, role: "assistant", text, at });
+      continue;
+    }
+    if (type === "compaction") {
+      const text = typeof record.summary === "string" ? record.summary.trim() : "";
+      if (text) messages.push({ id, role: "other", text: `[compaction] ${text}`, at });
+    }
+  }
+  return messages;
 }
 
 function isNotFoundError(error: unknown): boolean {

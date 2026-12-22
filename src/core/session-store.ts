@@ -2,7 +2,7 @@ import { createLogger } from "./logger.js";
 import type { Logger } from "./logger.js";
 import { readJsonFile, writeJsonAtomic, toErrorMessage } from "./util.js";
 
-export type SessionKind = "coordinator" | "group" | "worker" | "child" | "filter";
+export type SessionKind = "coordinator" | "group" | "worker" | "child" | "filter" | "core";
 
 export interface SessionMeta {
   kind?: SessionKind;
@@ -36,9 +36,42 @@ function normalizeSessionKey(key: string): string {
     .replace(/:e\d+(?=(?::web(?::fetch)?|:active)?$)/gi, "");
 }
 
+export interface LegacyLlmSessionKey {
+  role: "filter" | "core";
+  chatId: string;
+  defaultScoped: boolean;
+  targetKey: string;
+}
+
+export function parseLegacyLlmSessionKey(key: string): LegacyLlmSessionKey | undefined {
+  if (!key.startsWith("filter:")) return undefined;
+  const marker = ":v3:";
+  const index = key.lastIndexOf(marker);
+  if (index < 0) return undefined;
+  const head = key.slice("filter:".length, index);
+  if (!head) return undefined;
+  const role: "filter" | "core" = head === "compaction" ? "core" : "filter";
+  if (role === "filter" && head !== "explore" && !head.startsWith("explore:")) {
+    // Unknown legacy role namespace: keep it out of automatic migration.
+    return undefined;
+  }
+  const tail = key.slice(index + marker.length);
+  if (!tail) return undefined;
+  const chatId = tail.slice(tail.lastIndexOf(":") + 1);
+  if (!chatId) return undefined;
+  const defaultScoped = chatId === "default";
+  return {
+    role,
+    chatId,
+    defaultScoped,
+    targetKey: defaultScoped ? "" : `${role}:${chatId}`,
+  };
+}
+
 export class SessionStore {
   private sessions = new Map<string, SessionRecord>();
   private dirty = false;
+  private flushing?: Promise<void>;
   private readonly logger: Logger;
 
   constructor(
@@ -68,7 +101,8 @@ export class SessionStore {
               value.kind === "group" ||
               value.kind === "worker" ||
               value.kind === "child" ||
-              value.kind === "filter"
+              value.kind === "filter" ||
+              value.kind === "core"
                 ? value.kind
                 : "coordinator",
             ...(typeof value.taskId === "string" ? { taskId: value.taskId } : {}),
@@ -180,11 +214,23 @@ export class SessionStore {
   }
 
   async flush(): Promise<void> {
-    if (!this.dirty) return;
-    await writeJsonAtomic(this.file, {
-      version: 1,
-      sessions: Object.fromEntries(this.sessions),
-    } satisfies SessionFile);
-    this.dirty = false;
+    while (this.flushing || this.dirty) {
+      if (!this.flushing) {
+        const snapshot = new Map(this.sessions);
+        this.dirty = false;
+        this.flushing = writeJsonAtomic(this.file, {
+          version: 1,
+          sessions: Object.fromEntries(snapshot),
+        } satisfies SessionFile)
+          .catch((error) => {
+            this.dirty = true;
+            throw error;
+          })
+          .finally(() => {
+            this.flushing = undefined;
+          });
+      }
+      await this.flushing;
+    }
   }
 }

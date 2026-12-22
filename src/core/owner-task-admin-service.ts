@@ -254,26 +254,77 @@ export class OwnerTaskAdminService {
   }
 
   async listSessions(arg: string): Promise<string> {
-    const query = arg.trim().toLowerCase();
+    const value = arg.trim();
+    const query = value.toLowerCase();
     const groups = this.options.config.platforms.feishu.groups;
     const names = new Map(groups.map((group) => [group.chatId, group.name ?? group.chatId]));
+    const labelFor = (chatId: string | undefined) =>
+      chatId ? names.get(chatId) ?? chatId : "私聊";
+    const storageEntries = this.options.sessions.storageEntries();
+    const storageFor = (chatId: string | undefined) =>
+      this.options.sessions.directoryFor(chatId);
+
+    if (/^(存储|storage|存储位置|目录)$/i.test(value)) {
+      if (storageEntries.length === 0) return "还没有会话存储。";
+      const lines = [`Session 存储（${storageEntries.length} 个目录）`];
+      for (const entry of [...storageEntries].sort((a, b) => a.dir.localeCompare(b.dir))) {
+        const chatId = entry.chatId ?? entry.sessions[0]?.[1].chatId;
+        const label = chatId ? labelFor(chatId) : entry.dir.split("/").pop() ?? entry.dir;
+        const counts = new Map<string, number>();
+        for (const [, record] of entry.sessions) {
+          counts.set(record.kind, (counts.get(record.kind) ?? 0) + 1);
+        }
+        const kinds = [...counts.entries()]
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([kind, count]) => `${kind}=${count}`)
+          .join(", ");
+        lines.push(
+          `【${label}${chatId ? ` (${chatId})` : ""}】${entry.sessions.length} 条${kinds ? `（${kinds}）` : ""}\n  文件：${entry.file}`,
+        );
+      }
+      return lines.join("\n");
+    }
+
     const rows = this.options.sessions
       .list()
-      .filter(([, record]) => {
+      .filter(([key, record]) => {
         if (!query) return true;
-        const label = record.chatId ? names.get(record.chatId) ?? record.chatId : "私聊";
-        return label.toLowerCase().includes(query) || record.chatId?.toLowerCase().includes(query) || record.sessionId.toLowerCase().includes(query);
+        const label = labelFor(record.chatId);
+        return (
+          label.toLowerCase().includes(query) ||
+          record.chatId?.toLowerCase().includes(query) ||
+          record.sessionId.toLowerCase().includes(query) ||
+          key.toLowerCase().includes(query) ||
+          record.kind.toLowerCase().includes(query)
+        );
       })
       .sort((a, b) => b[1].updatedAt - a[1].updatedAt)
-      .slice(0, 100);
-    if (rows.length === 0) return `没有找到会话${query ? `：${arg.trim()}` : ""}`;
-    return [
-      `Session 共 ${rows.length} 条（最多显示 100 条）`,
-      ...rows.map(([, record]) => {
-        const label = record.chatId ? names.get(record.chatId) ?? record.chatId : "私聊";
-        return `${record.kind.padEnd(11)} ${record.sessionId}${record.taskId ? ` task=${record.taskId}` : ""}${record.archivedAt ? " [archived]" : ""}\n  ${label}\n  ${record.directory}`;
-      }),
-    ].join("\n");
+      .slice(0, 200);
+    if (rows.length === 0) return `没有找到会话${value ? `：${value}` : ""}`;
+
+    const byGroup = new Map<string, Array<[string, (typeof rows)[number][1]]>>();
+    for (const [key, record] of rows) {
+      const groupKey = record.chatId ?? "";
+      const list = byGroup.get(groupKey) ?? [];
+      list.push([key, record]);
+      byGroup.set(groupKey, list);
+    }
+    const lines = [`Session 共 ${rows.length} 条（最多显示 200 条）`];
+    for (const [groupKey, entries] of [...byGroup.entries()].sort((a, b) =>
+      labelFor(a[0] || undefined).localeCompare(labelFor(b[0] || undefined)),
+    )) {
+      const label = labelFor(groupKey || undefined);
+      lines.push(
+        `【${label}${groupKey ? ` (${groupKey})` : ""}】${entries.length} 条\n  存储：${storageFor(groupKey || undefined)}/sessions.json`,
+      );
+      for (const [key, record] of entries.slice(0, 30)) {
+        lines.push(
+          `  ${record.kind.padEnd(11)} ${key} → ${record.sessionId}${record.taskId ? ` task=${record.taskId}` : ""}${record.archivedAt ? " [archived]" : ""}`,
+        );
+      }
+      if (entries.length > 30) lines.push(`  …另有 ${entries.length - 30} 条`);
+    }
+    return lines.join("\n");
   }
 
   async taskSessions(arg: string): Promise<string> {

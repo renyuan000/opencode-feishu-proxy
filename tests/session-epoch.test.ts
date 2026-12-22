@@ -286,7 +286,7 @@ test("transient session probe failure keeps the existing worker session", async 
   }
 });
 
-test("not-found probe result keeps the existing worker mapping", async () => {
+test("confirmed missing worker session is recreated once", async () => {
   const dir = await mkdtemp(join(tmpdir(), "atme-session-404-"));
   try {
     const sessions = new SessionStore(join(dir, "sessions.json"));
@@ -307,7 +307,8 @@ test("not-found probe result keeps the existing worker mapping", async () => {
     };
     const manager = new SessionManager({
       bridge: {
-        createSession: async () => {
+        createSession: async (input: { title?: string }) => {
+          if (input.title !== "worker") return "new-coordinator";
           created += 1;
           return "new-worker";
         },
@@ -332,9 +333,64 @@ test("not-found probe result keeps the existing worker mapping", async () => {
       role: "reply",
     });
 
-    assert.equal(sessionId, "existing-worker");
-    assert.equal(created, 0);
-    assert.equal(sessions.get("worker:reply:feishu:chat")?.sessionId, "existing-worker");
+    assert.equal(sessionId, "new-worker");
+    assert.equal(created, 1);
+    assert.equal(sessions.get("worker:reply:feishu:chat")?.sessionId, "new-worker");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("archived worker session is recreated", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-session-archived-"));
+  try {
+    const sessions = new SessionStore(join(dir, "sessions.json"));
+    await sessions.load();
+    sessions.set("worker:reply:feishu:chat", "archived-worker", "/repo", {
+      kind: "worker",
+      chatId: "chat",
+    });
+    await sessions.flush();
+    let created = 0;
+    const logger = {
+      info() {},
+      warn() {},
+      error() {},
+      child() {
+        return this;
+      },
+    };
+    const manager = new SessionManager({
+      bridge: {
+        createSession: async (input: { title?: string }) => {
+          if (input.title !== "worker") return "new-coordinator";
+          created += 1;
+          return "new-worker";
+        },
+        prompt: async () => "ok",
+        deleteSession: async () => {},
+        getSession: async () => ({ id: "archived-worker", title: "", directory: "/repo", timeArchived: 1 }),
+      } as never,
+      sessions,
+      config: {
+        opencode: { sessionTitlePrefix: "atme", keepSessions: true },
+        subagents: { enabled: true, analyst: "analyst", reviewer: "reviewer" },
+      } as never,
+      logger: logger as never,
+      readOnlyPermission: [],
+    });
+
+    const sessionId = await manager.createWorkerSession({
+      platform: "feishu",
+      chatId: "chat",
+      directory: "/repo",
+      title: "worker",
+      role: "reply",
+    });
+
+    assert.equal(sessionId, "new-worker");
+    assert.equal(created, 1);
+    assert.equal(sessions.get("worker:reply:feishu:chat")?.sessionId, "new-worker");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

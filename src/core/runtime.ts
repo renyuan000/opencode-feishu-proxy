@@ -954,7 +954,13 @@ export class ProxyRuntime {
       );
     const coreLlm =
       options.llm ??
-      createCoreClient(options, this.logger, reportLlmError, recordAttemptFor("core"));
+      createCoreClient(
+        options,
+        this.logger,
+        reportLlmError,
+        recordAttemptFor("core"),
+        this.sessions,
+      );
     this.llm = filterLlm;
     this.coreLlm = coreLlm;
     this.rollingService = new RollingContextService({
@@ -9935,6 +9941,7 @@ function createCoreClient(
   logger: Logger,
   onCriticalError?: (error: unknown, context: LlmErrorContext) => void,
   onAttempt?: (input: ModelAttempt) => void,
+  sessions?: ScopedSessions,
 ): LlmClient {
   if (options.llm) return options.llm;
   const { config } = options.loaded;
@@ -9944,8 +9951,10 @@ function createCoreClient(
     directory,
     titlePrefix: config.opencode.sessionTitlePrefix,
     agent: "compaction",
+    sessionRole: "core",
     ...(config.analysis.model ? { model: config.analysis.model } : {}),
     timeoutMs: Math.min(config.analysis.timeoutMs ?? 180_000, 60_000),
+    ...(sessions ? { persistentSession: true, sessionStore: sessions } : {}),
     ...(onCriticalError ? { onCriticalError } : {}),
     ...(onAttempt ? { onAttempt } : {}),
     ...(options.canSpendTokens ? { canSpendTokens: options.canSpendTokens } : {}),
@@ -9977,6 +9986,7 @@ function createFilterClient(
         directory,
         titlePrefix: config.opencode.sessionTitlePrefix,
         agent: "explore",
+        sessionRole: "filter",
         ...(model ? { model } : {}),
         tools: {},
         systemMode: "override",

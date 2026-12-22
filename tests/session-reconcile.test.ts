@@ -80,7 +80,7 @@ test("child session sweep runs even when subagents are disabled", async () => {
   }
 });
 
-test("idle filter sessions are retired while busy or recent ones are kept", async () => {
+test("fixed per-chat filter sessions are never retired by idle sweep", async () => {
   const dir = await mkdtemp(join(tmpdir(), "atme-filter-sweep-"));
   try {
     const store = new SessionStore(join(dir, "sessions.json"), logger);
@@ -94,13 +94,16 @@ test("idle filter sessions are retired while busy or recent ones are kept", asyn
     map.get("filter:busy").updatedAt = old;
     await store.flush();
     const archived: string[] = [];
+    const deleted: string[] = [];
     const bridge = {
       sessionStatus: async (sessionId: string) =>
         sessionId === "ses_busy" ? "busy" : "idle",
       archiveSession: async (sessionId: string) => {
         archived.push(sessionId);
       },
-      deleteSession: async () => {},
+      deleteSession: async (sessionId: string) => {
+        deleted.push(sessionId);
+      },
     } as unknown as OpenCodeBridge;
     const manager = new SessionManager({
       bridge,
@@ -122,8 +125,9 @@ test("idle filter sessions are retired while busy or recent ones are kept", asyn
       readOnlyPermission: [],
     });
     await manager.sweepSessions();
-    assert.ok(archived.includes("ses_old"));
-    assert.equal(store.get("filter:old"), undefined);
+    assert.deepEqual(archived, []);
+    assert.deepEqual(deleted, []);
+    assert.equal(store.get("filter:old")?.sessionId, "ses_old");
     assert.equal(store.get("filter:busy")?.sessionId, "ses_busy");
     assert.equal(store.get("filter:new")?.sessionId, "ses_new");
   } finally {
@@ -249,7 +253,7 @@ test("disabled subagents still track and clean up child sessions", async () => {
   }
 });
 
-test("persistent coordinator/group/worker sessions are never retired by idle sweep", async () => {
+test("persistent coordinator/group/worker/filter sessions are never retired by idle sweep", async () => {
   const dir = await mkdtemp(join(tmpdir(), "atme-persistent-sweep-"));
   try {
     const store = new SessionStore(join(dir, "sessions.json"), logger);
@@ -291,11 +295,159 @@ test("persistent coordinator/group/worker sessions are never retired by idle swe
       readOnlyPermission: [],
     });
     await manager.sweepSessions();
-    assert.deepEqual(archived, ["ses_filter"]);
+    assert.deepEqual(archived, []);
     assert.equal(store.get("worker:old")?.sessionId, "ses_old");
     assert.equal(store.get("coordinator:old")?.sessionId, "ses_coord");
     assert.equal(store.get("group:old")?.sessionId, "ses_group");
-    assert.equal(store.get("filter:old"), undefined);
+    assert.equal(store.get("filter:old")?.sessionId, "ses_filter");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("startup migration adopts the newest legacy per-chat mapping and archives duplicates", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-legacy-migrate-"));
+  try {
+    const store = new SessionStore(join(dir, "sessions.json"), logger);
+    await store.load();
+    const now = Date.now();
+    const map: Map<string, any> = (store as any).sessions;
+    store.set(
+      "filter:explore:v3:old-model:member-profile:oc_chat",
+      "ses_old_member",
+      "/repo",
+      { kind: "filter", chatId: "member-profile:oc_chat" },
+    );
+    store.set(
+      "filter:explore:v3:new-model:file-gate:oc_chat",
+      "ses_new_file",
+      "/repo",
+      { kind: "filter", chatId: "oc_chat" },
+    );
+    store.set(
+      "filter:explore:v3:old-model:default",
+      "ses_default",
+      "/repo",
+      { kind: "filter", chatId: "default" },
+    );
+    store.set(
+      "filter:compaction:v3:old-model:oc_chat",
+      "ses_old_core",
+      "/repo",
+      { kind: "filter", chatId: "oc_chat" },
+    );
+    map.get("filter:explore:v3:old-model:member-profile:oc_chat").updatedAt = now - 1000;
+    map.get("filter:explore:v3:new-model:file-gate:oc_chat").updatedAt = now - 100;
+    map.get("filter:compaction:v3:old-model:oc_chat").updatedAt = now - 50;
+    await store.flush();
+    const archived: string[] = [];
+    const renamed: Array<{ id: string; title: string }> = [];
+    const bridge = {
+      getSession: async (sessionId: string) => ({ id: sessionId, title: "", directory: "/repo" }),
+      archiveSession: async (sessionId: string) => {
+        archived.push(sessionId);
+      },
+      renameSession: async (sessionId: string, title: string) => {
+        renamed.push({ id: sessionId, title });
+      },
+    } as unknown as OpenCodeBridge;
+    const manager = new SessionManager({
+      bridge,
+      sessions: store,
+      config: {
+        subagents: {
+          enabled: false,
+          analyst: "a",
+          executor: "e",
+          reviewer: "r",
+          maxChildrenPerTask: 3,
+          maxChildrenGlobal: 8,
+          archiveAfterDays: 7,
+          deleteAfterDays: 30,
+        },
+        opencode: {},
+      } as never,
+      logger,
+      readOnlyPermission: [],
+    });
+    await manager.reconcileSessions();
+    assert.equal(store.get("filter:oc_chat")?.sessionId, "ses_new_file");
+    assert.equal(store.get("filter:oc_chat")?.chatId, "oc_chat");
+    assert.equal(store.get("filter:oc_chat")?.kind, "filter");
+    assert.equal(store.get("core:oc_chat")?.sessionId, "ses_old_core");
+    assert.equal(store.get("core:oc_chat")?.chatId, "oc_chat");
+    assert.equal(store.get("core:oc_chat")?.kind, "core");
+    assert.equal(store.get("filter:explore:v3:old-model:member-profile:oc_chat"), undefined);
+    assert.equal(store.get("filter:explore:v3:new-model:file-gate:oc_chat"), undefined);
+    assert.equal(store.get("filter:explore:v3:old-model:default"), undefined);
+    assert.equal(store.get("filter:compaction:v3:old-model:oc_chat"), undefined);
+    assert.deepEqual(new Set(archived), new Set(["ses_old_member", "ses_default"]));
+    assert.deepEqual(
+      new Set(renamed.map((item) => `${item.id}:${item.title}`)),
+      new Set(["ses_new_file:atme:filter:oc_chat", "ses_old_core:atme:core:oc_chat"]),
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("startup migration flushes removal of legacy duplicates when clean mapping is newer", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-legacy-migrate-flush-"));
+  try {
+    const file = join(dir, "sessions.json");
+    const store = new SessionStore(file, logger);
+    await store.load();
+    const own = (store as any).sessions as Map<string, any>;
+    store.set("filter:oc_chat", "ses_clean", "/repo", {
+      kind: "filter",
+      chatId: "oc_chat",
+    });
+    const now = Date.now();
+    own.get("filter:oc_chat").updatedAt = now;
+    store.set("filter:explore:v3:old-model:oc_chat", "ses_legacy", "/repo", {
+      kind: "filter",
+      chatId: "oc_chat",
+    });
+    own.get("filter:explore:v3:old-model:oc_chat").updatedAt = now - 1000;
+    await store.flush();
+    const archived: string[] = [];
+    const manager = new SessionManager({
+      bridge: {
+        getSession: async (sessionId: string) => ({
+          id: sessionId,
+          title: "",
+          directory: "/repo",
+        }),
+        archiveSession: async (sessionId: string) => {
+          archived.push(sessionId);
+        },
+      } as unknown as OpenCodeBridge,
+      sessions: store,
+      config: {
+        subagents: {
+          enabled: false,
+          analyst: "a",
+          executor: "e",
+          reviewer: "r",
+          maxChildrenPerTask: 3,
+          maxChildrenGlobal: 8,
+          archiveAfterDays: 7,
+          deleteAfterDays: 30,
+        },
+        opencode: {},
+      } as never,
+      logger,
+      readOnlyPermission: [],
+    });
+    await manager.reconcileSessions();
+    assert.equal(store.get("filter:oc_chat")?.sessionId, "ses_clean");
+    assert.equal(store.get("filter:explore:v3:old-model:oc_chat"), undefined);
+    assert.deepEqual(archived, ["ses_legacy"]);
+    const saved = JSON.parse(await (await import("node:fs/promises")).readFile(file, "utf8")) as {
+      sessions: Record<string, unknown>;
+    };
+    assert.equal(saved.sessions["filter:explore:v3:old-model:oc_chat"], undefined);
+    assert.ok(saved.sessions["filter:oc_chat"]);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
