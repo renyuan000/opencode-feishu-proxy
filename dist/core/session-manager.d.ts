@@ -1,6 +1,6 @@
 import type { AppConfig } from "./config.js";
 import type { Logger } from "./logger.js";
-import type { AssistantMessageResult, OpenCodeBridge, PromptAttachment, PromptUsage, SessionPromptInput } from "./opencode.js";
+import type { AssistantMessageResult, OpenCodeBridge, PromptAttachment, PromptUsage, SessionContextMessage, SessionPromptInput } from "./opencode.js";
 import type { SessionRecord, SessionStore } from "./session-store.js";
 export interface SessionPermission {
     permission: string;
@@ -26,6 +26,7 @@ export interface WorkerInput {
     conversationId?: string;
     taskId?: string;
     contextKey?: string;
+    sourceMessageIds?: string[];
     onSession?: (sessionId: string) => void | Promise<void>;
     onTextDelta?: (text: string) => void;
 }
@@ -53,6 +54,8 @@ export interface ChildInput {
 export interface SessionManagerOptions {
     bridge: OpenCodeBridge;
     sessions: SessionStore;
+    recalled?(messageId: string): boolean;
+    taskChatId?(taskId: string): Promise<string | undefined>;
     config: AppConfig;
     logger: Logger;
     readOnlyPermission: SessionPermission[];
@@ -83,12 +86,7 @@ export interface SessionManagerOptions {
             modelID: string;
         };
         signal?: AbortSignal;
-        messages: Array<{
-            id: string;
-            role: "user" | "assistant" | "other";
-            text: string;
-            at: number;
-        }>;
+        messages: SessionContextMessage[];
     }): Promise<void> | void;
     subscribeSessionText?(sessionId: string, listener: (text: string) => void): () => void;
     canSpendTokens?(): boolean;
@@ -118,9 +116,11 @@ export declare class SessionManager {
         role: string;
         chatId?: string;
         taskId?: string;
+        worker?: WorkerInput;
+        sourceMessageIds?: string[];
     }): Promise<string>;
     private promptOnce;
-    private shouldCompactSession;
+    invalidateMemorySource(chatId: string, messageId: string): Promise<void>;
     private probeSession;
     private sessionKey;
     private permissionKey;
@@ -134,12 +134,7 @@ export declare class SessionManager {
     createGroupSession(platform: string, chatId: string, directory: string, conversationId?: string, title?: string): Promise<string>;
     private workerKey;
     createWorkerSession(input: WorkerInput): Promise<string>;
-    readSessionContext(sessionId: string, directory?: string): Promise<Array<{
-        id: string;
-        role: "user" | "assistant" | "other";
-        text: string;
-        at: number;
-    }>>;
+    readSessionContext(sessionId: string, directory?: string): Promise<SessionContextMessage[]>;
     private maybeCompactSession;
     private loadProviderContextLimits;
     private resolveSessionModel;
@@ -162,10 +157,8 @@ export declare class SessionManager {
         release: () => void;
     }>;
     archiveTaskChildren(taskId: string): Promise<void>;
-    private archiveRemoteSession;
-    private renameLegacySession;
     migrateLegacySessions(): Promise<number>;
-    reconcileSessions(): Promise<number>;
+    reconcileSessions(legacyOnly?: boolean): Promise<number>;
     private sweepLegacyFilterSessions;
     sweepSessions(): Promise<void>;
     finishSession(sessionId: string, title: string, directory: string, purpose: string): Promise<void>;

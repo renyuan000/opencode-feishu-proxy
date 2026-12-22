@@ -40,8 +40,7 @@ const plugin = {
                 logger: logger.child("feishu.events"),
             });
             const hybrid = new HybridFeishuAdapter(adapter, events);
-            const client = input.client ??
-                createOpencodeClient({ baseUrl: loaded.config.opencode.baseUrl });
+            const client = input.client ?? createOpencodeClient({ baseUrl: loaded.config.opencode.baseUrl });
             const bridge = new InjectedOpenCodeBridge(client, logger.child("opencode"));
             runtime = new ProxyRuntime({
                 platform: hybrid,

@@ -44,7 +44,7 @@ export class DmSummaryService {
                     }),
                 ].join("\n"),
                 signal: controller.signal,
-            }, { role: "dm_summary", chatId });
+            }, { role: "dm_summary", chatId, sourceMessageIds: messages.map(item => item.messageId) });
         }
         finally {
             clearTimeout(timer);

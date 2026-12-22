@@ -134,6 +134,8 @@ export declare class ProxyRuntime {
     private readonly pendingDeleteViews;
     private readonly ownerDocLinks;
     private readonly memoryConsolidationState;
+    private readonly memoryRetry;
+    private consolidating;
     private lastMemoryConsolidationSweepAt;
     private readonly docWriteConfirmations;
     private readonly resendingDocWrites;
@@ -315,6 +317,7 @@ export declare class ProxyRuntime {
     private consolidateSessionFromContext;
     private consolidateSessionMemory;
     private sweepMemoryConsolidation;
+    private consolidateDueChats;
     private rememberFromMention;
     private createGroupSession;
     private updateGroupSummary;

@@ -7,7 +7,8 @@ import type { ModelAttempt } from "./model-health.js";
 export interface FilterSessionStore {
     get(key: string): SessionRecord | undefined;
     set(key: string, sessionId: string, directory: string, meta?: SessionMeta): void;
-    delete(key: string): void;
+    delete(key: string, expectedId?: string): void;
+    taskChatId?(taskId: string): Promise<string | undefined>;
     list?(kind?: string): Array<[string, SessionRecord]>;
     touch?(sessionId: string): boolean;
     flush?(): Promise<void>;

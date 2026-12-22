@@ -9,6 +9,9 @@ export interface SessionMeta {
     permissionKey?: string;
     agentKey?: string;
     modelKey?: string;
+    preserveHistory?: boolean;
+    protectedMessageIds?: string[];
+    messageSources?: Record<string, string[]>;
     createdAt?: number;
     archivedAt?: number;
 }
@@ -25,7 +28,8 @@ export interface LegacyLlmSessionKey {
     defaultScoped: boolean;
     targetKey: string;
 }
-export declare function parseLegacyLlmSessionKey(key: string): LegacyLlmSessionKey | undefined;
+export declare function parseLegacyLlmSessionKey(key: string, taskChatId?: string): LegacyLlmSessionKey | undefined;
+export declare function legacySessionOwner(key: string, record: SessionRecord, lookup?: (taskId: string) => Promise<string | undefined>): Promise<LegacyLlmSessionKey | undefined>;
 export declare class SessionStore {
     private readonly file;
     private sessions;
@@ -37,7 +41,7 @@ export declare class SessionStore {
     get(key: string): SessionRecord | undefined;
     set(key: string, sessionId: string, directory: string, meta?: SessionMeta): void;
     list(kind?: SessionKind): Array<[string, SessionRecord]>;
-    delete(key: string): void;
+    delete(key: string, expectedId?: string): void;
     touch(sessionId: string): boolean;
     markContextDirty(sessionId: string): boolean;
     findByTask(taskId: string, kind?: SessionKind): Array<[string, SessionRecord]>;

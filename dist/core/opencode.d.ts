@@ -1,3 +1,4 @@
+import type { OpencodeClient as LegacyClient } from "@opencode-ai/sdk";
 import type { OpencodeClient } from "@opencode-ai/sdk/v2/client";
 import type { Logger } from "./logger.js";
 import type { RepoConfig } from "./config.js";
@@ -18,6 +19,7 @@ export interface SessionCreateInput {
     signal?: AbortSignal;
 }
 export interface SessionContextMessage {
+    sourceMessageIds?: string[];
     id: string;
     role: "user" | "assistant" | "other";
     text: string;
@@ -60,6 +62,7 @@ export interface PromptUsage {
     contextTokens?: number;
 }
 export interface PromptResult {
+    messageIds?: string[];
     text: string;
     usage: PromptUsage;
 }
@@ -78,7 +81,8 @@ export interface OpenCodeBridge {
     }>, directory?: string): Promise<void>;
     promptWithUsage?(sessionId: string, input: SessionPromptInput): Promise<PromptResult>;
     deleteSession(sessionId: string): Promise<void>;
-    clearSessionMessages?(sessionId: string, directory?: string, keepRecent?: number): Promise<void>;
+    sessionMessageIds?(sessionId: string, directory?: string): Promise<string[]>;
+    clearSessionMessages?(sessionId: string, directory?: string, keepRecent?: number, protectedIds?: string[]): Promise<void>;
     getClient(): OpencodeClient;
     getInfo?(): {
         baseUrl: string;
@@ -106,25 +110,12 @@ export interface OpenCodeBridge {
         startedAt: number;
     }>;
 }
-export declare class HttpOpenCodeBridge implements OpenCodeBridge {
-    private readonly options;
+declare abstract class SdkOpenCodeBridge implements OpenCodeBridge {
+    protected readonly client: OpencodeClient;
     private readonly logger;
-    private readonly client;
     private readonly promptTracker;
-    constructor(options: {
-        baseUrl: string;
-        password?: string;
-        logger?: Logger;
-    });
+    constructor(client: OpencodeClient, logger?: Logger);
     getClient(): OpencodeClient;
-    getInfo(): {
-        baseUrl: string;
-        mode: "http" | "injected";
-    };
-    healthCheck(): Promise<{
-        ok: boolean;
-        detail?: string;
-    }>;
     createSession(input: SessionCreateInput): Promise<string>;
     prompt(sessionId: string, input: SessionPromptInput): Promise<string>;
     promptWithUsage(sessionId: string, input: SessionPromptInput): Promise<PromptResult>;
@@ -156,13 +147,16 @@ export declare class HttpOpenCodeBridge implements OpenCodeBridge {
     abort(sessionId: string, directory?: string): Promise<void>;
     readLastAssistantMessage(sessionId: string, directory?: string): Promise<AssistantMessageResult>;
     sessionStatus(sessionId: string, directory?: string): Promise<"idle" | "busy" | "retry" | "unknown">;
-    clearSessionMessages(sessionId: string, directory?: string, keepRecent?: number): Promise<void>;
+    sessionMessageIds(sessionId: string, directory?: string): Promise<string[]>;
+    clearSessionMessages(sessionId: string, directory?: string, keepRecent?: number, protectedIds?: string[]): Promise<void>;
 }
-export declare class InjectedOpenCodeBridge implements OpenCodeBridge {
-    private readonly client;
-    private readonly logger;
-    private readonly promptTracker;
-    constructor(client: OpencodeClient, logger?: Logger);
+export declare class HttpOpenCodeBridge extends SdkOpenCodeBridge {
+    private readonly options;
+    constructor(options: {
+        baseUrl: string;
+        password?: string;
+        logger?: Logger;
+    });
     getInfo(): {
         baseUrl: string;
         mode: "http" | "injected";
@@ -171,35 +165,17 @@ export declare class InjectedOpenCodeBridge implements OpenCodeBridge {
         ok: boolean;
         detail?: string;
     }>;
-    getClient(): OpencodeClient;
-    createSession(input: SessionCreateInput): Promise<string>;
-    prompt(sessionId: string, input: SessionPromptInput): Promise<string>;
-    promptWithUsage(sessionId: string, input: SessionPromptInput): Promise<PromptResult>;
-    readSessionContext(sessionId: string, _directory?: string): Promise<SessionContextMessage[]>;
-    updatePermission(sessionId: string, permission: Array<{
-        permission: string;
-        pattern: string;
-        action: "allow" | "deny" | "ask";
-    }>, directory?: string): Promise<void>;
-    switchAgent(sessionId: string, agent: string): Promise<void>;
-    switchModel(sessionId: string, model: {
-        providerID: string;
-        modelID: string;
-    }): Promise<void>;
-    getSession(sessionId: string, directory?: string): Promise<SessionInfo | undefined>;
-    archiveSession(sessionId: string, directory?: string): Promise<void>;
-    renameSession(sessionId: string, title: string, directory?: string): Promise<void>;
-    listChildren(sessionId: string, directory?: string): Promise<SessionInfo[]>;
-    deleteSession(sessionId: string): Promise<void>;
-    sessionStatuses(): Promise<Record<string, "idle" | "busy" | "retry" | "unknown">>;
-    activePrompts(): Array<{
-        sessionId: string;
-        startedAt: number;
+}
+export declare class InjectedOpenCodeBridge extends SdkOpenCodeBridge {
+    constructor(client: OpencodeClient | LegacyClient, logger?: Logger);
+    getInfo(): {
+        baseUrl: string;
+        mode: "http" | "injected";
+    };
+    healthCheck(): Promise<{
+        ok: boolean;
+        detail?: string;
     }>;
-    abort(sessionId: string, directory?: string): Promise<void>;
-    readLastAssistantMessage(sessionId: string, directory?: string): Promise<AssistantMessageResult>;
-    sessionStatus(sessionId: string, directory?: string): Promise<"idle" | "busy" | "retry" | "unknown">;
-    clearSessionMessages(sessionId: string, directory?: string, keepRecent?: number): Promise<void>;
 }
 export interface ExecutorOptions {
     bridge: OpenCodeBridge;
@@ -217,3 +193,4 @@ export interface ExecutionResult {
     error?: string;
 }
 export declare function repoById(repos: RepoConfig[], id: string): RepoConfig | undefined;
+export {};

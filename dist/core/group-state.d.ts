@@ -166,8 +166,10 @@ export declare class ScopedPending {
 export declare class ScopedSessions {
     private readonly layout;
     private readonly logger?;
+    readonly taskChatId?: ((taskId: string) => Promise<string | undefined>) | undefined;
     private readonly stores;
-    constructor(layout: GroupStateLayout, logger?: Logger | undefined);
+    private readonly moves;
+    constructor(layout: GroupStateLayout, logger?: Logger | undefined, taskChatId?: ((taskId: string) => Promise<string | undefined>) | undefined);
     load(): Promise<void>;
     private storeForDir;
     private dirForChat;
@@ -182,7 +184,7 @@ export declare class ScopedSessions {
         chatId?: string;
         sessions: Array<[string, SessionRecord]>;
     }>;
-    delete(key: string): void;
+    delete(key: string, expectedId?: string): void;
     findByTask(taskId: string, kind?: SessionKind): Array<[string, SessionRecord]>;
     touch(sessionId: string): boolean;
     markContextDirty(sessionId: string): boolean;

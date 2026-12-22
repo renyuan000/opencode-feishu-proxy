@@ -17,6 +17,7 @@ export class FallbackLlmClient {
         this.label = options.label ?? "filter";
     }
     async runWithTimeout(factory, timeoutMs, label, parentSignal) {
+        parentSignal?.throwIfAborted();
         const controller = new AbortController();
         const onAbort = () => controller.abort(parentSignal?.reason);
         parentSignal?.addEventListener("abort", onAbort, { once: true });
@@ -51,6 +52,7 @@ export class FallbackLlmClient {
                 return completion;
             }
             catch (error) {
+                signal?.throwIfAborted();
                 this.failures += 1;
                 if (this.failures >= this.blockAfter) {
                     this.blockedUntil = now + this.cooldownMs;

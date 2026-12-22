@@ -3,6 +3,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { mkdir, readdir, stat } from "node:fs/promises";
 import { resolveLogFile } from "./config.js";
 import { createLogger } from "./logger.js";
+import { advanceCursor, ConsolidatedMemory, ConsolidationProgress, memorySources, pendingContext, } from "./memory-consolidation.js";
 import { OpenAiCompatibleClient, RelevanceService, parseJsonLoose, } from "./relevance.js";
 import { detectReplyStyle, enforceReplyLength, } from "./reply-style.js";
 import { ConcurrentDispatcher } from "./dispatcher.js";
@@ -325,6 +326,8 @@ export class ProxyRuntime {
     pendingDeleteViews = new Map();
     ownerDocLinks = new Map();
     memoryConsolidationState = new Map();
+    memoryRetry = new Map();
+    consolidating = false;
     lastMemoryConsolidationSweepAt = 0;
     docWriteConfirmations = new Map();
     resendingDocWrites = new Set();
@@ -380,7 +383,7 @@ export class ProxyRuntime {
         this.outbound = new ScopedDedup(this.groupState, "outbound.json", 7 * 24 * 3600 * 1000, 50_000, this.logger.child("outbound"));
         this.cursors = new ScopedCursors(this.groupState, this.logger.child("cursor"));
         this.documentStore = new DocumentStore((chatId) => join(this.groupState.dirFor(chatId), "documents"), this.logger.child("documents"));
-        this.sessions = new ScopedSessions(this.groupState, this.logger.child("sessions"));
+        this.sessions = new ScopedSessions(this.groupState, this.logger.child("sessions"), async (id) => (await this.tasks.get(id))?.chatId);
         this.taskLinks = new ScopedTaskLinks(this.groupState, this.logger.child("task-links"));
         this.taskEvents = new ScopedTaskEvents(this.groupState, this.logger.child("task-events"), (chatId) => this.taskLinks.database(chatId));
         this.dmContext = new ScopedDmContext(this.groupState, this.logger.child("dm-context"));
@@ -394,6 +397,8 @@ export class ProxyRuntime {
             config: this.config,
             logger: this.logger.child("sessions"),
             readOnlyPermission: this.readOnlyPermission,
+            recalled: id => this.recalledMessageIds.has(`feishu:${id}`),
+            taskChatId: this.sessions.taskChatId,
             subscribeSessionText: (sessionId, listener) => this.streamHub.subscribe(sessionId, listener),
             linkTaskSession: ({ chatId, taskId, role, sessionId }) => this.taskLinks.linkSession(chatId, sessionId, taskId, role),
             replaceTaskSession: ({ chatId, oldSessionId, newSessionId }) => this.taskLinks.replaceSession(chatId, oldSessionId, newSessionId),
@@ -2504,7 +2509,10 @@ export class ProxyRuntime {
             await this.rollingService.invalidateSource(event.chatId, event.messageId);
             await this.evidence.redact(event.chatId, event.messageId);
             await this.tasks.redactMessage(event.chatId, event.messageId);
-            await this.memory.invalidateSource(event.chatId, event.messageId);
+            await Promise.all([
+                this.memory.invalidateSource(event.chatId, event.messageId),
+                this.sessionManager.invalidateMemorySource(event.chatId, event.messageId),
+            ]);
         }
         this.dedup.add(key, event.chatId);
         await this.dedup.flush();
@@ -2640,16 +2648,16 @@ export class ProxyRuntime {
         await this.outbound.load();
         await this.sentReplies.load();
         await this.cursors.load();
+        await this.taskLinks.load();
+        await this.memory.load();
+        await this.memory.migrateShards();
+        await this.tasks.load();
         await this.sessions.load();
         await this.sessionManager.reconcileSessions().catch((error) => {
             this.logger.warn("session mapping reconcile failed", { error: toErrorMessage(error) });
             return 0;
         });
         await this.sessions.flush();
-        await this.taskLinks.load();
-        await this.memory.load();
-        await this.memory.migrateShards();
-        await this.tasks.load();
         await this.pending.load();
         await this.approvalService.pruneStalePending();
         await this.loadPendingDeleteViews();
@@ -6885,16 +6893,9 @@ export class ProxyRuntime {
         }));
         this.memoryConsolidationState.clear();
         for (const [chatId, item] of Object.entries(data.chats ?? {})) {
-            if (!item || typeof item !== "object")
-                continue;
-            this.memoryConsolidationState.set(chatId, {
-                lastConsolidatedAt: typeof item.lastConsolidatedAt === "number" && Number.isFinite(item.lastConsolidatedAt)
-                    ? item.lastConsolidatedAt
-                    : 0,
-                lastMessageAt: typeof item.lastMessageAt === "number" && Number.isFinite(item.lastMessageAt)
-                    ? item.lastMessageAt
-                    : 0,
-            });
+            const parsed = ConsolidationProgress.safeParse(item);
+            if (parsed.success)
+                this.memoryConsolidationState.set(chatId, parsed.data);
         }
     }
     async persistMemoryConsolidationState() {
@@ -6947,30 +6948,27 @@ export class ProxyRuntime {
             return;
         const chatLabel = this.config.platforms.feishu.groups.find((group) => group.chatId === input.chatId)?.name ??
             input.chatId;
-        const messages = input.messages.slice(-60);
-        const text = await this.extractMemoryJson({
-            chatId: input.chatId,
-            chatLabel,
-            messages,
-            ...(input.signal ? { signal: input.signal } : {}),
-        });
-        await this.consolidateSessionMemory({
-            sessionId: input.sessionId,
-            role: input.role,
-            chatId: input.chatId,
-            ...(input.taskId ? { taskId: input.taskId } : {}),
-            text,
-            sourceMessageIds: messages.map((item) => item.id).filter(Boolean),
-        });
+        for (let offset = 0; offset < input.messages.length; offset += 60) {
+            input.signal?.throwIfAborted();
+            const messages = input.messages.slice(offset, offset + 60);
+            const text = await this.extractMemoryJson({
+                chatId: input.chatId, chatLabel, messages, signal: input.signal,
+            });
+            await this.consolidateSessionMemory({
+                sessionId: input.sessionId, role: input.role, chatId: input.chatId,
+                taskId: input.taskId, text, sourceMessageIds: memorySources(messages),
+            });
+        }
     }
     async consolidateSessionMemory(input) {
         if (!this.config.memory.enabled || !this.config.memory.extract)
             return;
         if (!input.chatId)
             return;
-        const parsed = parseJsonLoose(input.text);
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-            throw new Error("invalid compaction memory JSON");
+        const parsed = ConsolidatedMemory.parse(parseJsonLoose(input.text));
+        // A recall can arrive while the extraction request is in flight.
+        if (input.sourceMessageIds?.some(id => this.recalledMessageIds.has(`feishu:${id}`))) {
+            throw new Error("Session memory source was recalled");
         }
         const sourceMessageIds = [...new Set((input.sourceMessageIds ?? []).filter(Boolean))];
         const sources = sourceMessageIds.length > 0 ? sourceMessageIds : [`session:${input.sessionId}`];
@@ -6993,7 +6991,7 @@ export class ProxyRuntime {
                 confidence: 0.75,
             });
         };
-        const summary = typeof parsed.summary === "string" ? parsed.summary : "";
+        const summary = parsed.summary;
         if (summary.trim())
             add("outcome", `session-memory:summary:${input.role}`, summary);
         const lists = [
@@ -7004,15 +7002,7 @@ export class ProxyRuntime {
             ["open_questions", "decision", "open", ["open_question"]],
         ];
         for (const [field, kind, label, tags] of lists) {
-            const alt = field === "open_questions" ? "openQuestions" : field;
-            const raw = Array.isArray(parsed[field])
-                ? parsed[field]
-                : Array.isArray(parsed[alt])
-                    ? parsed[alt]
-                    : [];
-            for (const item of raw) {
-                if (typeof item !== "string")
-                    continue;
+            for (const item of parsed[field]) {
                 const value = item.trim();
                 if (!value)
                     continue;
@@ -7039,7 +7029,7 @@ export class ProxyRuntime {
     }
     async sweepMemoryConsolidation() {
         const now = Date.now();
-        if (now - this.lastMemoryConsolidationSweepAt < 60 * 60_000)
+        if (this.consolidating || now - this.lastMemoryConsolidationSweepAt < 60 * 60_000)
             return;
         this.lastMemoryConsolidationSweepAt = now;
         if (!this.config.memory.enabled || !this.config.memory.extract)
@@ -7047,7 +7037,18 @@ export class ProxyRuntime {
         const everyHours = this.config.memory.consolidateEveryHours ?? 24;
         if (!Number.isFinite(everyHours) || everyHours <= 0)
             return;
-        const intervalMs = everyHours * 3600_000;
+        this.consolidating = true;
+        try {
+            await this.consolidateDueChats(now, everyHours * 3600_000);
+        }
+        catch (error) {
+            this.logger.warn("periodic memory sweep failed", { error: toErrorMessage(error) });
+        }
+        finally {
+            this.consolidating = false;
+        }
+    }
+    async consolidateDueChats(now, intervalMs) {
         const names = new Map();
         for (const group of this.config.platforms.feishu.groups) {
             names.set(group.chatId, group.name ?? group.chatId);
@@ -7078,90 +7079,79 @@ export class ProxyRuntime {
         const touched = [];
         for (const [chatId, entries] of sessionsByChat) {
             const name = names.get(chatId) ?? chatId;
-            const state = this.memoryConsolidationState.get(chatId);
-            const since = state?.lastMessageAt ?? 0;
-            const pendingMessages = [];
-            let readError;
+            const previous = this.memoryConsolidationState.get(chatId);
+            if (previous && !previous.pending && now - previous.lastConsolidatedAt < intervalMs)
+                continue;
+            const state = previous ?? { lastConsolidatedAt: 0, lastMessageAt: 0 };
+            const queues = new Map();
+            let failure;
+            let deferred = false;
+            const retryLater = (sessionId, error) => {
+                const failures = (this.memoryRetry.get(sessionId)?.failures ?? 0) + 1;
+                const delay = Math.min(24, 2 ** (failures - 1)) * 3600_000;
+                this.memoryRetry.set(sessionId, { failures, after: now + delay });
+                deferred = true;
+                if (failures === 1)
+                    failure = toErrorMessage(error);
+                this.logger.warn("periodic session memory deferred", { chatId, sessionId, failures });
+            };
             for (const [, record] of entries) {
-                let context;
+                const { sessionId, directory } = record;
+                const retry = this.memoryRetry.get(sessionId);
+                if (retry && now < retry.after) {
+                    deferred = true;
+                    continue;
+                }
                 try {
-                    context = await this.sessionManager.readSessionContext(record.sessionId, record.directory);
+                    const context = await this.sessionManager.readSessionContext(sessionId, directory);
+                    const queue = pendingContext(context, previous, sessionId);
+                    if (queue.length)
+                        queues.set(sessionId, queue);
+                    else
+                        this.memoryRetry.delete(sessionId);
                 }
                 catch (error) {
-                    readError = toErrorMessage(error);
-                    break;
-                }
-                for (const message of context) {
-                    if (!message.text.trim())
-                        continue;
-                    if (message.role === "other" || (since > 0 && message.at > 0 && message.at <= since))
-                        continue;
-                    pendingMessages.push(message);
+                    retryLater(sessionId, error);
                 }
             }
-            if (readError) {
-                this.logger.warn("periodic memory consolidation context read failed", {
-                    chatId,
-                    error: readError,
-                });
-                touched.push({ chatId, name, pending: 0, consolidated: 0, error: readError });
+            let pending = [...queues.values()].reduce((sum, queue) => sum + queue.length, 0);
+            let consolidated = 0;
+            if (!previous && pending < 3 && !deferred)
                 continue;
+            // Bound each sweep. Leave a backlog due next hour, not next day.
+            const ready = [...queues.entries()];
+            for (let pages = 0; pages < 4 && ready.length; pages++) {
+                const [sessionId, queue] = ready.shift();
+                const messages = queue.splice(0, 60);
+                try {
+                    const text = await this.extractMemoryJson({ chatId, chatLabel: name, messages });
+                    await this.consolidateSessionMemory({
+                        sessionId, role: "periodic", chatId, text, sourceMessageIds: memorySources(messages),
+                    });
+                    advanceCursor(state, sessionId, messages);
+                    consolidated += messages.length;
+                    pending -= messages.length;
+                    state.lastConsolidatedAt = now;
+                    state.pending = pending > 0 || deferred;
+                    this.memoryConsolidationState.set(chatId, state);
+                    await this.persistMemoryConsolidationState();
+                }
+                catch (error) {
+                    retryLater(sessionId, error);
+                    continue;
+                }
+                this.memoryRetry.delete(sessionId);
+                if (queue.length)
+                    ready.push([sessionId, queue]);
             }
-            const deduped = [...new Map(pendingMessages.map((item) => [item.id || `${item.at}:${item.text}`, item])).values()]
-                .sort((a, b) => a.at - b.at);
-            if (deduped.length === 0)
-                continue;
-            if (state && now - state.lastConsolidatedAt < intervalMs) {
-                touched.push({ chatId, name, pending: deduped.length, consolidated: 0 });
-                continue;
-            }
-            if (!state && deduped.length < 3)
-                continue;
-            const messages = deduped.slice(0, 60);
-            try {
-                const text = await this.extractMemoryJson({
-                    chatId,
-                    chatLabel: name,
-                    messages,
-                });
-                await this.consolidateSessionMemory({
-                    sessionId: `periodic:${chatId}`,
-                    role: "periodic",
-                    chatId,
-                    text,
-                    sourceMessageIds: messages.map((item) => item.id).filter(Boolean),
-                });
-                const lastMessageAt = messages.reduce((max, item) => Math.max(max, item.at > 0 ? item.at : 0), state?.lastMessageAt ?? 0);
-                this.memoryConsolidationState.set(chatId, {
-                    lastConsolidatedAt: now,
-                    lastMessageAt: lastMessageAt > 0 ? lastMessageAt : now,
-                });
+            if (!pending && previous?.pending && !deferred && !consolidated) {
+                previous.pending = false;
                 await this.persistMemoryConsolidationState();
-                touched.push({
-                    chatId,
-                    name,
-                    pending: deduped.length - messages.length,
-                    consolidated: messages.length,
-                });
             }
-            catch (error) {
-                const message = toErrorMessage(error);
-                this.logger.warn("periodic memory consolidation failed", {
-                    chatId,
-                    error: message,
-                });
-                touched.push({
-                    chatId,
-                    name,
-                    pending: deduped.length,
-                    consolidated: 0,
-                    error: message,
-                });
-            }
+            if (consolidated || failure)
+                touched.push({ chatId, name, pending, consolidated, error: failure });
         }
         if (touched.length === 0)
-            return;
-        if (!touched.some((item) => item.consolidated > 0 || item.error))
             return;
         const sections = touched
             .sort((a, b) => {
@@ -9355,7 +9345,7 @@ function createFilterClient(options, logger, sessions, onCriticalError, primaryO
             model.enabled !== false));
         const unique = models.filter((model, index, all) => all.findIndex((item) => item.providerID === model.providerID && item.modelID === model.modelID) === index);
         if (unique.length === 0) {
-            return makeClient(undefined, config.filter.timeoutMs, "filter", false);
+            return makeClient(undefined, config.filter.timeoutMs, "filter");
         }
         logger.info("filter model chain", {
             models: unique.map((model) => `${model.providerID}/${model.modelID}`),

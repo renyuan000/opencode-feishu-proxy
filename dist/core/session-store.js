@@ -1,38 +1,52 @@
 import { createLogger } from "./logger.js";
 import { readJsonFile, writeJsonAtomic, toErrorMessage } from "./util.js";
 function normalizeSessionKey(key) {
+    if (/^(?:filter|core):/.test(key))
+        return key;
     return key
         .replace(/:p[0-9a-f]+(?=(?::|$))/gi, "")
         .replace(/:e\d+(?=(?::web(?::fetch)?|:active)?$)/gi, "");
 }
-export function parseLegacyLlmSessionKey(key) {
-    if (!key.startsWith("filter:"))
+export function parseLegacyLlmSessionKey(key, taskChatId) {
+    const match = /^filter:(explore|compaction):v3:(.+)$/.exec(key);
+    if (!match)
         return undefined;
-    const marker = ":v3:";
-    const index = key.lastIndexOf(marker);
-    if (index < 0)
-        return undefined;
-    const head = key.slice("filter:".length, index);
-    if (!head)
-        return undefined;
-    const role = head === "compaction" ? "core" : "filter";
-    if (role === "filter" && head !== "explore" && !head.startsWith("explore:")) {
-        // Unknown legacy role namespace: keep it out of automatic migration.
-        return undefined;
+    const role = match[1] === "compaction" ? "core" : "filter";
+    const parts = match[2].split(":");
+    const scope = parts.at(-2);
+    let chatId = parts.at(-1);
+    // Old map/reduce keys end in a batch number or 'reduce', not a chat ID.
+    if (parts.includes("doc-summary")) {
+        if (parts.at(-3) !== "doc-summary" || !/^(?:[0-9]+|reduce)$/.test(chatId ?? ""))
+            return;
+        chatId = scope;
     }
-    const tail = key.slice(index + marker.length);
-    if (!tail)
-        return undefined;
-    const chatId = tail.slice(tail.lastIndexOf(":") + 1);
+    else if (scope === "doc-select") {
+        chatId = taskChatId;
+    }
+    else if (parts.length > 2 && scope !== "member-profile" && scope !== "file-gate") {
+        return;
+    }
     if (!chatId)
-        return undefined;
+        return;
     const defaultScoped = chatId === "default";
-    return {
-        role,
-        chatId,
-        defaultScoped,
-        targetKey: defaultScoped ? "" : `${role}:${chatId}`,
-    };
+    return { role, chatId, defaultScoped, targetKey: defaultScoped ? "" : `${role}:${chatId}` };
+}
+export async function legacySessionOwner(key, record, lookup) {
+    if (record.kind !== "filter" && record.kind !== "core")
+        return;
+    const task = /:doc-select:([^:]+)$/.exec(key);
+    const info = parseLegacyLlmSessionKey(key, task ? await lookup?.(task[1]) : undefined);
+    if (!info)
+        return;
+    const owner = record.chatId;
+    if (!owner || owner === info.chatId)
+        return info;
+    // Some previous versions stored the whole scoped suffix as the chat ID.
+    if (key.endsWith(`:${owner}`) && /^(?:doc-select|doc-summary|member-profile|file-gate):/.test(owner)) {
+        return info;
+    }
+    return;
 }
 export class SessionStore {
     file;
@@ -76,6 +90,12 @@ export class SessionStore {
                             ? { permissionKey: value.permissionKey }
                             : {}),
                         ...(typeof value.agentKey === "string" ? { agentKey: value.agentKey } : {}),
+                        ...(value.messageSources && typeof value.messageSources === "object"
+                            ? { messageSources: Object.fromEntries(Object.entries(value.messageSources).filter(([, ids]) => Array.isArray(ids) && ids.every(id => typeof id === "string"))) }
+                            : {}),
+                        ...(Array.isArray(value.protectedMessageIds) && value.protectedMessageIds.every(id => typeof id === "string")
+                            ? { protectedMessageIds: value.protectedMessageIds } : {}),
+                        ...(value.preserveHistory === true ? { preserveHistory: true } : {}),
                         ...(typeof value.modelKey === "string" ? { modelKey: value.modelKey } : {}),
                         ...(typeof value.archivedAt === "number" ? { archivedAt: value.archivedAt } : {}),
                     };
@@ -90,9 +110,11 @@ export class SessionStore {
             }
         }
         catch (error) {
-            this.logger.error("failed to load sessions; starting empty", {
+            this.logger.error("failed to load session registry", {
+                file: this.file,
                 error: toErrorMessage(error),
             });
+            throw error;
         }
     }
     get(key) {
@@ -122,6 +144,12 @@ export class SessionStore {
             ...(meta?.agentKey ?? previous?.agentKey
                 ? { agentKey: meta?.agentKey ?? previous?.agentKey }
                 : {}),
+            ...(meta?.messageSources ?? previous?.messageSources
+                ? { messageSources: meta?.messageSources ?? previous?.messageSources }
+                : {}),
+            ...(meta?.protectedMessageIds ?? previous?.protectedMessageIds
+                ? { protectedMessageIds: meta?.protectedMessageIds ?? previous?.protectedMessageIds } : {}),
+            ...(meta?.preserveHistory ?? previous?.preserveHistory ? { preserveHistory: true } : {}),
             ...(meta?.modelKey ?? previous?.modelKey
                 ? { modelKey: meta?.modelKey ?? previous?.modelKey }
                 : {}),
@@ -135,7 +163,9 @@ export class SessionStore {
         const entries = [...this.sessions.entries()];
         return kind ? entries.filter(([, record]) => record.kind === kind) : entries;
     }
-    delete(key) {
+    delete(key, expectedId) {
+        if (expectedId !== undefined && this.sessions.get(key)?.sessionId !== expectedId)
+            return;
         if (this.sessions.delete(key))
             this.dirty = true;
     }
