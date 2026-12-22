@@ -922,3 +922,497 @@ test("replacing an orphan mapping moves the replacement and never resurrects the
   assert.equal(bridge.created.length, 1);
   assert.deepEqual(sessions.list().map(([, record]) => record.sessionId), ["ses_1"]);
 });
+
+
+function compactionConfig(overrides: Record<string, unknown> = {}) {
+  return {
+    opencode: { sessionTitlePrefix: "atme", ...((overrides.opencode as object) ?? {}) },
+    analysis: overrides.analysis ?? { model: { providerID: "p", modelID: "small" } },
+    subagents: {
+      enabled: true,
+      analyst: "a",
+      executor: "e",
+      reviewer: "r",
+      maxChildrenPerTask: 3,
+      maxChildrenGlobal: 8,
+      archiveAfterDays: 7,
+      deleteAfterDays: 30,
+    },
+    ...overrides,
+  } as never;
+}
+
+test("pre-prompt compaction uses recorded context usage before the window fills", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-precompact-"));
+  try {
+    const sessions = new SessionStore(join(dir, "sessions.json"), logger);
+    await sessions.load();
+    const order: string[] = [];
+    let prompts = 0;
+    const bridge = {
+      createSession: async () => "ses_1",
+      promptWithUsage: async () => {
+        prompts += 1;
+        order.push("prompt");
+        return {
+          text: "ok",
+          usage: {
+            promptTokens: 100,
+            completionTokens: 10,
+            totalTokens: 110,
+            contextTokens: prompts === 1 ? 140000 : 1000,
+          },
+        };
+      },
+      readSessionContext: async () => [],
+      summarizeSession: async () => {
+        order.push("summarize");
+      },
+      getSession: async (id: string) => ({
+        id,
+        title: "",
+        directory: "/repo",
+        model: { providerID: "p", modelID: "m" },
+      }),
+      getClient: () => ({
+        provider: {
+          list: async () => ({
+            data: {
+              all: [
+                {
+                  id: "p",
+                  models: { m: { id: "m", limit: { context: 200000, output: 32000 } } },
+                },
+              ],
+            },
+          }),
+        },
+      }),
+      deleteSession: async () => {},
+    } as unknown as OpenCodeBridge;
+    const manager = new SessionManager({
+      bridge,
+      sessions,
+      config: compactionConfig(),
+      logger,
+      readOnlyPermission: [],
+      onSessionMemory: async () => {
+        order.push("memory");
+      },
+    });
+    const sessionId = await manager.createGroupSession(
+      "feishu",
+      "chat",
+      "/repo",
+      "feishu:chat",
+      "atme:group:chat",
+    );
+    await manager.prompt(
+      sessionId,
+      { directory: "/repo", title: "atme:group:chat", text: "first" },
+      { role: "group", chatId: "chat" },
+    );
+    assert.equal(sessions.get("group:feishu:chat")?.contextTokens, 140000);
+    order.length = 0;
+    await manager.prompt(
+      sessionId,
+      { directory: "/repo", title: "atme:group:chat", text: "字".repeat(12000) },
+      { role: "group", chatId: "chat" },
+    );
+    assert.deepEqual(order, ["memory", "summarize", "prompt"]);
+    assert.equal(sessions.get("group:feishu:chat")?.sessionId, "ses_1");
+    assert.equal(sessions.get("group:feishu:chat")?.contextTokens, 1000);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("pre-prompt compaction estimates legacy session context when usage was never recorded", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-precompact-estimate-"));
+  try {
+    const sessions = new SessionStore(join(dir, "sessions.json"), logger);
+    await sessions.load();
+    const order: string[] = [];
+    const bridge = {
+      createSession: async () => "ses_1",
+      promptWithUsage: async () => {
+        order.push("prompt");
+        return {
+          text: "ok",
+          usage: {
+            promptTokens: 100,
+            completionTokens: 10,
+            totalTokens: 110,
+            contextTokens: 1000,
+          },
+        };
+      },
+      readSessionContext: async () => [
+        { id: "m1", role: "user", text: "字".repeat(120000), at: 1 },
+      ],
+      summarizeSession: async () => {
+        order.push("summarize");
+      },
+      getSession: async (id: string) => ({
+        id,
+        title: "",
+        directory: "/repo",
+        model: { providerID: "p", modelID: "m" },
+      }),
+      getClient: () => ({
+        provider: {
+          list: async () => ({
+            data: {
+              all: [
+                {
+                  id: "p",
+                  models: { m: { id: "m", limit: { context: 100000, output: 10000 } } },
+                },
+              ],
+            },
+          }),
+        },
+      }),
+      deleteSession: async () => {},
+    } as unknown as OpenCodeBridge;
+    const manager = new SessionManager({
+      bridge,
+      sessions,
+      config: compactionConfig(),
+      logger,
+      readOnlyPermission: [],
+      onSessionMemory: async () => {
+        order.push("memory");
+      },
+    });
+    const sessionId = await manager.createGroupSession(
+      "feishu",
+      "chat",
+      "/repo",
+      "feishu:chat",
+      "atme:group:chat",
+    );
+    await manager.prompt(
+      sessionId,
+      { directory: "/repo", title: "atme:group:chat", text: "hello" },
+      { role: "group", chatId: "chat" },
+    );
+    assert.deepEqual(order, ["memory", "summarize", "prompt"]);
+    assert.equal(sessions.get("group:feishu:chat")?.contextTokens, 1000);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("context overflow remembers memory, compacts with a larger configured model and retries once", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-overflow-compact-"));
+  try {
+    const sessions = new SessionStore(join(dir, "sessions.json"), logger);
+    await sessions.load();
+    sessions.set("worker:reply:feishu:chat", "ses_reply", "/repo", {
+      kind: "worker",
+      chatId: "chat",
+      contextTokens: 0,
+    });
+    await sessions.flush();
+    const order: string[] = [];
+    let prompts = 0;
+    const bridge = {
+      createSession: async () => "ses_other",
+      promptWithUsage: async () => {
+        prompts += 1;
+        order.push(`prompt:${prompts}`);
+        if (prompts === 1) {
+          throw new Error(
+            "OpenCode provider error: Conversation history too large to compact - exceeds model context limit",
+          );
+        }
+        return {
+          text: "ok",
+          usage: {
+            promptTokens: 10,
+            completionTokens: 2,
+            totalTokens: 12,
+            contextTokens: 4000,
+          },
+        };
+      },
+      readSessionContext: async () => [
+        { id: "m1", role: "user", text: "需要记住的事实", at: 1 },
+      ],
+      summarizeSession: async (_id: string, model?: { providerID: string; modelID: string }) => {
+        order.push(`summarize:${model?.modelID ?? "none"}`);
+        if (model?.modelID === "small") {
+          throw new Error(
+            "OpenCode provider error: Conversation history too large to compact - exceeds model context limit",
+          );
+        }
+      },
+      getSession: async (id: string) => ({
+        id,
+        title: "",
+        directory: "/repo",
+        model: { providerID: "p", modelID: "small" },
+      }),
+      getClient: () => ({
+        provider: {
+          list: async () => ({
+            data: {
+              all: [
+                {
+                  id: "p",
+                  models: {
+                    small: { id: "small", limit: { context: 200000, output: 32000 } },
+                    big: { id: "big", limit: { context: 1000000, output: 384000 } },
+                  },
+                },
+              ],
+            },
+          }),
+        },
+      }),
+      deleteSession: async () => {
+        order.push("delete");
+      },
+      archiveSession: async () => {
+        order.push("archive");
+      },
+      clearSessionMessages: async () => {
+        order.push("clear");
+      },
+    } as unknown as OpenCodeBridge;
+    const memoryMessages: unknown[] = [];
+    const manager = new SessionManager({
+      bridge,
+      sessions,
+      config: compactionConfig({
+        opencode: {
+          replyModel: { providerID: "p", modelID: "small" },
+          filterFallbackModels: [{ providerID: "p", modelID: "big", enabled: true }],
+        },
+      }),
+      logger,
+      readOnlyPermission: [],
+      onSessionMemory: async (input) => {
+        order.push("memory");
+        memoryMessages.push(...input.messages);
+      },
+    });
+    await manager.prompt(
+      "ses_reply",
+      { directory: "/repo", title: "worker", text: "hi" },
+      { role: "reply", chatId: "chat" },
+    );
+    assert.deepEqual(order, [
+      "prompt:1",
+      "memory",
+      "summarize:small",
+      "summarize:big",
+      "prompt:2",
+    ]);
+    assert.equal(memoryMessages.length, 1);
+    assert.equal(sessions.get("worker:reply:feishu:chat")?.sessionId, "ses_reply");
+    assert.equal(sessions.get("worker:reply:feishu:chat")?.contextTokens, 4000);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("context overflow trims old messages in place when compaction also fails", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-overflow-trim-"));
+  try {
+    const sessions = new SessionStore(join(dir, "sessions.json"), logger);
+    await sessions.load();
+    sessions.set("worker:reply:feishu:chat", "ses_reply", "/repo", {
+      kind: "worker",
+      chatId: "chat",
+      contextTokens: 0,
+    });
+    await sessions.flush();
+    const order: string[] = [];
+    const clearedKeep: number[] = [];
+    let prompts = 0;
+    const context = Array.from({ length: 8 }, (_, index) => ({
+      id: `m${index + 1}`,
+      role: index % 2 === 0 ? ("user" as const) : ("assistant" as const),
+      text: "字".repeat(20000),
+      at: index + 1,
+    }));
+    const bridge = {
+      createSession: async () => "ses_other",
+      promptWithUsage: async () => {
+        prompts += 1;
+        order.push(`prompt:${prompts}`);
+        if (prompts === 1) {
+          throw new Error(
+            "OpenCode provider error: Session too large to compact - context exceeds model limit even after stripping media",
+          );
+        }
+        return {
+          text: "ok",
+          usage: {
+            promptTokens: 10,
+            completionTokens: 2,
+            totalTokens: 12,
+            contextTokens: 2000,
+          },
+        };
+      },
+      readSessionContext: async () => context,
+      summarizeSession: async (_id: string, model?: { modelID: string }) => {
+        order.push(`summarize:${model?.modelID ?? "none"}`);
+        throw new Error("provider unavailable");
+      },
+      clearSessionMessages: async (
+        _id: string,
+        _directory?: string,
+        keepRecent = 0,
+      ) => {
+        order.push(`clear:${keepRecent}`);
+        clearedKeep.push(keepRecent);
+      },
+      getSession: async (id: string) => ({
+        id,
+        title: "",
+        directory: "/repo",
+        model: { providerID: "p", modelID: "small" },
+      }),
+      getClient: () => ({
+        provider: {
+          list: async () => ({
+            data: {
+              all: [
+                {
+                  id: "p",
+                  models: {
+                    small: { id: "small", limit: { context: 200000, output: 32000 } },
+                  },
+                },
+              ],
+            },
+          }),
+        },
+      }),
+      deleteSession: async () => {
+        order.push("delete");
+      },
+      archiveSession: async () => {
+        order.push("archive");
+      },
+    } as unknown as OpenCodeBridge;
+    const manager = new SessionManager({
+      bridge,
+      sessions,
+      config: compactionConfig(),
+      logger,
+      readOnlyPermission: [],
+      onSessionMemory: async () => {
+        order.push("memory");
+      },
+    });
+    await manager.prompt(
+      "ses_reply",
+      { directory: "/repo", title: "worker", text: "hi" },
+      { role: "reply", chatId: "chat" },
+    );
+    assert.deepEqual(order, [
+      "prompt:1",
+      "memory",
+      "summarize:small",
+      "clear:2",
+      "prompt:2",
+    ]);
+    assert.deepEqual(clearedKeep, [2]);
+    assert.equal(sessions.get("worker:reply:feishu:chat")?.sessionId, "ses_reply");
+    assert.equal(sessions.get("worker:reply:feishu:chat")?.contextTokens, 2000);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("context overflow does not compact or trim when memory consolidation fails", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-overflow-memory-fail-"));
+  try {
+    const sessions = new SessionStore(join(dir, "sessions.json"), logger);
+    await sessions.load();
+    sessions.set("worker:reply:feishu:chat", "ses_reply", "/repo", {
+      kind: "worker",
+      chatId: "chat",
+      contextTokens: 0,
+    });
+    await sessions.flush();
+    const order: string[] = [];
+    let prompts = 0;
+    const bridge = {
+      createSession: async () => "ses_other",
+      promptWithUsage: async () => {
+        prompts += 1;
+        order.push(`prompt:${prompts}`);
+        throw new Error(
+          "OpenCode provider error: Conversation history too large to compact - exceeds model context limit",
+        );
+      },
+      readSessionContext: async () => [
+        { id: "m1", role: "user", text: "事实", at: 1 },
+      ],
+      summarizeSession: async () => {
+        order.push("summarize");
+      },
+      clearSessionMessages: async () => {
+        order.push("clear");
+      },
+      getSession: async (id: string) => ({
+        id,
+        title: "",
+        directory: "/repo",
+        model: { providerID: "p", modelID: "small" },
+      }),
+      getClient: () => ({
+        provider: {
+          list: async () => ({
+            data: {
+              all: [
+                {
+                  id: "p",
+                  models: {
+                    small: { id: "small", limit: { context: 200000, output: 32000 } },
+                  },
+                },
+              ],
+            },
+          }),
+        },
+      }),
+      deleteSession: async () => {
+        order.push("delete");
+      },
+      archiveSession: async () => {
+        order.push("archive");
+      },
+    } as unknown as OpenCodeBridge;
+    const manager = new SessionManager({
+      bridge,
+      sessions,
+      config: compactionConfig(),
+      logger,
+      readOnlyPermission: [],
+      onSessionMemory: async () => {
+        order.push("memory");
+        throw new Error("memory extraction failed");
+      },
+    });
+    await assert.rejects(
+      manager.prompt(
+        "ses_reply",
+        { directory: "/repo", title: "worker", text: "hi" },
+        { role: "reply", chatId: "chat" },
+      ),
+      /exceeds model context limit/,
+    );
+    assert.deepEqual(order, ["prompt:1", "memory"]);
+    assert.equal(sessions.get("worker:reply:feishu:chat")?.sessionId, "ses_reply");
+    assert.equal(sessions.get("worker:reply:feishu:chat")?.contextTokens, 0);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

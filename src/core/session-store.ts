@@ -13,6 +13,7 @@ export interface SessionMeta {
   permissionKey?: string;
   agentKey?: string;
   modelKey?: string;
+  contextTokens?: number;
   preserveHistory?: boolean;
   protectedMessageIds?: string[];
   messageSources?: Record<string, string[]>;
@@ -145,6 +146,11 @@ export class SessionStore {
               ? { protectedMessageIds: value.protectedMessageIds } : {}),
             ...(value.preserveHistory === true ? { preserveHistory: true } : {}),
             ...(typeof value.modelKey === "string" ? { modelKey: value.modelKey } : {}),
+            ...(typeof value.contextTokens === "number" &&
+            Number.isFinite(value.contextTokens) &&
+            value.contextTokens >= 0
+              ? { contextTokens: value.contextTokens }
+              : {}),
             ...(typeof value.archivedAt === "number" ? { archivedAt: value.archivedAt } : {}),
           };
           const normalizedKey = normalizeSessionKey(key);
@@ -206,6 +212,11 @@ export class SessionStore {
       ...(meta?.modelKey ?? previous?.modelKey
         ? { modelKey: meta?.modelKey ?? previous?.modelKey }
         : {}),
+      ...(meta?.contextTokens !== undefined
+        ? { contextTokens: meta.contextTokens }
+        : previous?.contextTokens !== undefined
+          ? { contextTokens: previous.contextTokens }
+          : {}),
       ...(meta?.archivedAt ?? previous?.archivedAt
         ? { archivedAt: meta?.archivedAt ?? previous?.archivedAt }
         : {}),

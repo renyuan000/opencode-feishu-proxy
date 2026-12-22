@@ -79,3 +79,43 @@ test("migrated session protects original history but clears later scratch turns 
   assert.deepEqual(deleted, ["msg_scratch"]);
   assert.ok(messages.has("msg_history"));
 });
+
+test("promptWithUsage counts cached prompt tokens in the context size", async (t) => {
+  const fetch = async (input: string | URL | Request) => {
+    const req = new Request(input);
+    const path = new URL(req.url).pathname;
+    if (path.endsWith("/message")) {
+      return Response.json({
+        info: { id: "msg_assistant", parentID: "msg_user", sessionID: "ses_test" },
+        parts: [
+          { type: "text", text: "ok" },
+          {
+            type: "step-finish",
+            tokens: {
+              input: 1000,
+              output: 50,
+              reasoning: 0,
+              total: 5700,
+              cache: { read: 5000, write: 200 },
+            },
+          },
+        ],
+      });
+    }
+    return Response.json({ id: "ses_test", title: "test", directory: "/repo" });
+  };
+  t.mock.method(globalThis, "fetch", fetch);
+  const bridge = new InjectedOpenCodeBridge(
+    createOpencodeClient({ baseUrl: "http://sdk.invalid", fetch: fetch as typeof globalThis.fetch }),
+  );
+  const result = await bridge.promptWithUsage("ses_test", {
+    directory: "/repo",
+    title: "test",
+    text: "hi",
+  });
+  assert.equal(result.usage.promptTokens, 1000);
+  assert.equal(result.usage.cacheRead, 5000);
+  assert.equal(result.usage.cacheWrite, 200);
+  assert.equal(result.usage.contextTokens, 6200);
+  assert.deepEqual(result.messageIds, ["msg_user", "msg_assistant"]);
+});

@@ -13,6 +13,26 @@ export interface SessionPermission {
 }
 
 const COMPACT_CONTEXT_RATIO = 0.75;
+const DEFAULT_CONTEXT_LIMIT = 128_000;
+const DEFAULT_OUTPUT_LIMIT = 16_000;
+const OVERFLOW_ERROR_PATTERN =
+  /(?:session|conversation history) too large to compact|exceeds model context limit|context (?:window|limit).*(?:exceed|too large)|maximum context length|prompt is too long|context_length_exceeded|too many tokens|context overflow|input token count exceeds|tokens exceed.*maximum/i;
+
+interface ModelLimit {
+  context: number;
+  output: number;
+}
+
+interface CompactionInput {
+  role: string;
+  chatId?: string;
+  taskId?: string;
+  model?: { providerID: string; modelID: string };
+  signal?: AbortSignal;
+  usage?: PromptUsage;
+  promptText?: string;
+  record?: SessionRecord;
+}
 
 export type WorkerRole = "reply" | "analysis" | "review" | "shallow";
 export type ChildRole = WorkerRole | "execution";
@@ -108,7 +128,7 @@ export class SessionManager {
   private readonly taskChildCounts = new Map<string, number>();
   private readonly promptCounts = new Map<string, number>();
   private readonly pendingCompactionReasons = new Map<string, string>();
-  private providerContextLimits?: Map<string, number>;
+  private providerContextLimits?: Map<string, ModelLimit>;
   private readonly sessionModels = new Map<
     string,
     { model?: { providerID: string; modelID: string }; at: number }
@@ -127,6 +147,18 @@ export class SessionManager {
     this.pendingCompactionReasons.set(chatId, reason);
   }
 
+  private findPersistentSession(
+    sessionId: string,
+    meta: { role: string; chatId?: string; taskId?: string; worker?: WorkerInput },
+  ): [string, SessionRecord] | undefined {
+    const workerKey = meta.worker && this.workerKey(meta.worker);
+    return this.options.sessions.list().find(([key, record]) =>
+      record.sessionId === sessionId && (!workerKey || key === workerKey) &&
+      (!meta.chatId || !record.chatId || record.chatId === meta.chatId) &&
+      ["coordinator", "group", "worker"].includes(record.kind),
+    );
+  }
+
   async prompt(
     sessionId: string,
     input: SessionPromptInput,
@@ -135,15 +167,51 @@ export class SessionManager {
     if (this.options.canSpendTokens && !this.options.canSpendTokens()) {
       throw new Error("今日 token 预算已用完（budget.maxTokensPerDay），已停止新的模型调用。");
     }
-    const result = await this.promptOnce(sessionId, input, meta);
-    const workerKey = meta.worker && this.workerKey(meta.worker);
-    const persistent = this.options.sessions.list().find(([key, record]) =>
-      record.sessionId === sessionId && (!workerKey || key === workerKey) &&
-      (!meta.chatId || !record.chatId || record.chatId === meta.chatId) &&
-      ["coordinator", "group", "worker"].includes(record.kind),
-    );
+    const persistent = this.findPersistentSession(sessionId, meta);
+    const compactionBase: CompactionInput = {
+      role: meta.role,
+      ...(meta.chatId ? { chatId: meta.chatId } : {}),
+      ...(meta.taskId ? { taskId: meta.taskId } : {}),
+      ...(input.model ? { model: input.model } : {}),
+      ...(input.signal ? { signal: input.signal } : {}),
+      promptText: input.text,
+      ...(persistent ? { record: persistent[1] } : {}),
+    };
+    let preCompaction: "compacted" | "skipped" | "failed" = "skipped";
     if (persistent) {
-      const [key, record] = persistent;
+      preCompaction = await this.maybeCompactSession(sessionId, input.directory, compactionBase, "before");
+    }
+    let result: Awaited<ReturnType<SessionManager["promptOnce"]>> | undefined;
+    try {
+      result = await this.promptOnce(sessionId, input, meta);
+    } catch (error) {
+      if (!persistent || !isContextOverflowError(error)) throw error;
+      let lastError: unknown = error;
+      for (let attempt = 0; attempt < 2 && !result; attempt += 1) {
+        const recovered = await this.recoverOverflowingSession(
+          persistent[0],
+          sessionId,
+          input.directory,
+          { ...compactionBase, record: this.options.sessions.get(persistent[0]) ?? persistent[1] },
+          { skipMemory: attempt > 0, skipCompact: attempt > 0, forceClear: attempt > 0 },
+        );
+        if (!recovered) break;
+        try {
+          result = await this.promptOnce(sessionId, input, meta);
+          lastError = undefined;
+        } catch (retryError) {
+          lastError = retryError;
+          if (!isContextOverflowError(retryError)) throw retryError;
+        }
+      }
+      if (!result) throw lastError ?? error;
+    }
+    if (persistent) {
+      const [key] = persistent;
+      const stored = this.options.sessions.get(key)?.sessionId === sessionId
+        ? this.options.sessions.get(key)
+        : persistent[1];
+      const record = stored ?? persistent[1];
       const sources = meta.sourceMessageIds ?? meta.worker?.sourceMessageIds;
       const contextKey = meta.worker?.contextKey;
       let messageSources = record.messageSources;
@@ -156,21 +224,28 @@ export class SessionManager {
           ...result.messageIds.map(id => [id, ids] as const),
         ].slice(-2048));
       }
-      // Save the hydrated generation before compaction can invalidate it.
-      if (contextKey || messageSources !== record.messageSources) {
+      const contextTokens = result.usage?.contextTokens;
+      // Save the hydrated generation and latest context usage before compaction can invalidate them.
+      if (contextKey || messageSources !== record.messageSources ||
+          (contextTokens !== undefined && contextTokens !== record.contextTokens)) {
         this.options.sessions.set(key, sessionId, record.directory, {
-          ...record, contextKey: contextKey ?? record.contextKey, messageSources,
+          ...record,
+          contextKey: contextKey ?? record.contextKey,
+          messageSources,
+          ...(contextTokens !== undefined ? { contextTokens } : {}),
         });
         await this.options.sessions.flush();
       }
-      await this.maybeCompactSession(sessionId, input.directory, {
-        role: meta.role,
-        ...(meta.chatId ? { chatId: meta.chatId } : {}),
-        ...(meta.taskId ? { taskId: meta.taskId } : {}),
-        ...(input.model ? { model: input.model } : {}),
-        ...(input.signal ? { signal: input.signal } : {}),
-        ...(result.usage ? { usage: result.usage } : {}),
-      });
+      // Avoid repeating the same failing memory/compaction attempt twice in one turn;
+      // the next prompt will retry from the pre-prompt check.
+      if (preCompaction !== "failed") {
+        await this.maybeCompactSession(sessionId, input.directory, {
+          ...compactionBase,
+          promptText: undefined,
+          record,
+          ...(result.usage ? { usage: result.usage } : {}),
+        }, "after");
+      }
     }
     return result.text;
   }
@@ -746,20 +821,68 @@ export class SessionManager {
     });
   }
 
+  private async consolidateMemoryForCompaction(
+    sessionId: string,
+    directory: string,
+    input: CompactionInput,
+  ): Promise<{ ok: boolean; consolidated: boolean }> {
+    if (!this.options.onSessionMemory) return { ok: true, consolidated: false };
+    try {
+      // Read the session's persisted active context only; never write memory
+      // back into the OpenCode session context.
+      const messages = await this.readSessionContext(sessionId, directory);
+      await this.options.onSessionMemory({
+        sessionId,
+        directory,
+        role: input.role,
+        ...(input.chatId ? { chatId: input.chatId } : {}),
+        ...(input.taskId ? { taskId: input.taskId } : {}),
+        ...(input.model ? { model: input.model } : {}),
+        ...(input.signal ? { signal: input.signal } : {}),
+        messages,
+      });
+      return { ok: true, consolidated: true };
+    } catch (error) {
+      this.options.logger.warn("pre-compaction memory consolidation failed; skipping compaction", {
+        sessionId,
+        role: input.role,
+        error: toErrorMessage(error),
+      });
+      return { ok: false, consolidated: false };
+    }
+  }
+
+  private clearPendingCompactionReason(chatId: string | undefined, reason: string | undefined): void {
+    if (!chatId || !reason) return;
+    if (this.pendingCompactionReasons.get(chatId) === reason) {
+      this.pendingCompactionReasons.delete(chatId);
+    }
+  }
+
+  private async resetSessionContext(sessionId: string): Promise<void> {
+    let changed = false;
+    for (const [key, record] of this.options.sessions.list()) {
+      if (record.sessionId !== sessionId) continue;
+      const { contextKey: _contextKey, ...rest } = record;
+      this.options.sessions.set(key, record.sessionId, record.directory, {
+        ...rest,
+        contextTokens: 0,
+      });
+      changed = true;
+    }
+    if (changed) await this.options.sessions.flush();
+  }
+
   private async maybeCompactSession(
     sessionId: string,
     directory: string,
-    input: {
-      role: string;
-      chatId?: string;
-      taskId?: string;
-      model?: { providerID: string; modelID: string };
-      signal?: AbortSignal;
-      usage?: PromptUsage;
-    },
-  ): Promise<void> {
-    const count = (this.promptCounts.get(sessionId) ?? 0) + 1;
-    this.promptCounts.set(sessionId, count);
+    input: CompactionInput,
+    stage: "before" | "after",
+  ): Promise<"compacted" | "skipped" | "failed"> {
+    const count = stage === "after"
+      ? (this.promptCounts.get(sessionId) ?? 0) + 1
+      : (this.promptCounts.get(sessionId) ?? 0);
+    if (stage === "after") this.promptCounts.set(sessionId, count);
     const directionReason =
       input.chatId && input.role !== "analysis" && input.role !== "review" && input.role !== "session_memory"
         ? this.pendingCompactionReasons.get(input.chatId)
@@ -768,77 +891,218 @@ export class SessionManager {
     let compactReason: string | undefined;
     if (directionReason) {
       compactReason = directionReason;
-    } else if (threshold !== undefined) {
-      if (count >= threshold) compactReason = `prompts=${count}`;
+    } else if (stage === "after" && threshold !== undefined && count >= threshold) {
+      compactReason = `prompts=${count}`;
     } else {
-      const contextTokens = input.usage?.contextTokens;
+      const contextTokens = stage === "before"
+        ? await this.projectedContextTokens(sessionId, directory, input.record, input.promptText)
+        : input.usage?.contextTokens;
       if (contextTokens !== undefined && contextTokens > 0) {
-        const contextLimit = await this.resolveContextLimit(sessionId, directory, input.model);
-        if (contextLimit && contextTokens >= Math.floor(contextLimit * COMPACT_CONTEXT_RATIO)) {
-          compactReason = `context=${contextTokens}/${contextLimit}`;
+        const limit = await this.resolveModelLimit(sessionId, directory, input.model);
+        const thresholdTokens = this.compactThreshold(limit);
+        if (contextTokens >= thresholdTokens) {
+          compactReason = `context=${contextTokens}/${limit?.context ?? DEFAULT_CONTEXT_LIMIT}${limit ? "" : "(fallback)"}`;
         }
       }
     }
-    if (!compactReason) return;
+    if (!compactReason) return "skipped";
     if (!this.options.bridge.summarizeSession) {
       this.options.logger.warn("session compaction unavailable", {
         sessionId,
         role: input.role,
       });
-      return;
+      return "failed";
     }
-    let consolidated = false;
-    try {
-      if (this.options.onSessionMemory) {
-        // Read the session's persisted active context only; never write memory
-        // back into the OpenCode session context.
-        const messages = await this.readSessionContext(sessionId, directory);
-        await this.options.onSessionMemory({
-          sessionId,
-          directory,
-          role: input.role,
-          ...(input.chatId ? { chatId: input.chatId } : {}),
-          ...(input.taskId ? { taskId: input.taskId } : {}),
-          ...(input.model ? { model: input.model } : {}),
-          ...(input.signal ? { signal: input.signal } : {}),
-          messages,
-        });
-        consolidated = true;
-      }
-    } catch (error) {
-      this.options.logger.warn("pre-compaction memory consolidation failed; skipping compaction", {
-        sessionId,
-        role: input.role,
-        error: toErrorMessage(error),
-      });
-      return;
-    }
+    const memory = await this.consolidateMemoryForCompaction(sessionId, directory, input);
+    if (!memory.ok) return "failed";
     try {
       await this.options.beforeCompact?.(sessionId, directory);
-      if (input.signal?.aborted || this.options.canSpendTokens?.() === false) return;
-      const model = await this.resolveSessionModel(sessionId, directory, input.model);
-      await this.options.bridge.summarizeSession(sessionId, model, directory);
-      if (this.options.sessions.markContextDirty(sessionId)) await this.options.sessions.flush();
-      this.promptCounts.set(sessionId, 0);
-      if (directionReason && input.chatId && this.pendingCompactionReasons.get(input.chatId) === directionReason) {
-        this.pendingCompactionReasons.delete(input.chatId);
+      if (input.signal?.aborted || this.options.canSpendTokens?.() === false) return "failed";
+      const model = input.model ?? (await this.resolveSessionModel(sessionId, directory));
+      const summary = await this.summarizeSessionWithModels(sessionId, directory, model);
+      if (!summary.ok) {
+        this.options.logger.warn("session compaction failed", {
+          sessionId,
+          role: input.role,
+          reason: compactReason,
+          error: toErrorMessage(summary.error),
+        });
+        return "failed";
       }
+      await this.resetSessionContext(sessionId);
+      this.promptCounts.set(sessionId, 0);
+      this.clearPendingCompactionReason(input.chatId, directionReason);
       this.options.logger.info("session compacted", {
         sessionId,
         role: input.role,
         reason: compactReason,
-        memoryConsolidated: consolidated,
+        memoryConsolidated: memory.consolidated,
+        model: summary.model ? `${summary.model.providerID}/${summary.model.modelID}` : undefined,
       });
+      return "compacted";
     } catch (error) {
       this.options.logger.warn("session compaction failed", {
         sessionId,
         role: input.role,
+        reason: compactReason,
         error: toErrorMessage(error),
       });
+      return "failed";
     }
   }
 
-  private async loadProviderContextLimits(): Promise<Map<string, number> | undefined> {
+  private async projectedContextTokens(
+    sessionId: string,
+    directory: string,
+    record: SessionRecord | undefined,
+    promptText: string | undefined,
+  ): Promise<number | undefined> {
+    let stored = record?.contextTokens;
+    if (stored === undefined) {
+      stored = await this.estimateSessionContextTokens(sessionId, directory);
+    }
+    if (stored === undefined || stored <= 0) return undefined;
+    return stored + estimateTokens(promptText ?? "");
+  }
+
+  private async estimateSessionContextTokens(
+    sessionId: string,
+    directory: string,
+  ): Promise<number | undefined> {
+    if (!this.options.bridge.readSessionContext) return 0;
+    try {
+      const messages = await this.options.bridge.readSessionContext(sessionId, directory);
+      if (messages.length === 0) return 0;
+      return messages.reduce((sum, message) => sum + estimateTokens(message.text) + 16, 512);
+    } catch (error) {
+      this.options.logger.debug("failed to estimate session context tokens", {
+        sessionId,
+        error: toErrorMessage(error),
+      });
+      return undefined;
+    }
+  }
+
+  private compactThreshold(limit: ModelLimit | undefined): number {
+    const context = limit?.context ?? DEFAULT_CONTEXT_LIMIT;
+    const output = limit?.output ?? Math.min(DEFAULT_OUTPUT_LIMIT, Math.floor(context * 0.25));
+    const ratioLimit = Math.floor(context * COMPACT_CONTEXT_RATIO);
+    const reserve = Math.min(Math.max(0, output), Math.floor(context * 0.5));
+    return Math.max(1, Math.min(ratioLimit, context - reserve));
+  }
+
+  private computeKeepRecent(
+    messages: SessionContextMessage[],
+    thresholdTokens: number,
+  ): number {
+    const active = messages.filter(message => message.role !== "other" && message.text.trim());
+    if (active.length <= 2) return 0;
+    const budget = Math.max(4_000, Math.floor(thresholdTokens * 0.25));
+    let used = 0;
+    let keep = 0;
+    for (let index = active.length - 1; index >= 0; index -= 1) {
+      const cost = estimateTokens(active[index]!.text) + 16;
+      if (keep > 0 && used + cost > budget) break;
+      used += cost;
+      keep += 1;
+    }
+    keep = Math.max(Math.min(2, active.length), keep);
+    return keep >= active.length ? active.length - 1 : keep;
+  }
+
+  private async recoverOverflowingSession(
+    key: string,
+    sessionId: string,
+    directory: string,
+    input: CompactionInput,
+    options: { skipMemory: boolean; skipCompact: boolean; forceClear: boolean },
+  ): Promise<boolean> {
+    const pendingReason = input.chatId ? this.pendingCompactionReasons.get(input.chatId) : undefined;
+    if (!options.skipMemory) {
+      const memory = await this.consolidateMemoryForCompaction(sessionId, directory, input);
+      if (!memory.ok) {
+        this.options.logger.warn("context overflow recovery skipped; memory consolidation failed", {
+          sessionId,
+          role: input.role,
+        });
+        return false;
+      }
+    }
+    if (!options.skipCompact && this.options.bridge.summarizeSession) {
+      try {
+        await this.options.beforeCompact?.(sessionId, directory);
+        if (input.signal?.aborted || this.options.canSpendTokens?.() === false) return false;
+        const preferred = input.model ?? (await this.resolveSessionModel(sessionId, directory));
+        const summary = await this.summarizeSessionWithModels(sessionId, directory, preferred);
+        if (summary.ok) {
+          await this.resetSessionContext(sessionId);
+          this.promptCounts.set(sessionId, 0);
+          this.clearPendingCompactionReason(input.chatId, pendingReason);
+          this.options.logger.info("session compacted to recover from context overflow", {
+            sessionId,
+            role: input.role,
+            model: summary.model ? `${summary.model.providerID}/${summary.model.modelID}` : undefined,
+          });
+          return true;
+        }
+        this.options.logger.warn("session compaction failed during overflow recovery; trimming old messages", {
+          sessionId,
+          role: input.role,
+          error: toErrorMessage(summary.error),
+        });
+      } catch (error) {
+        this.options.logger.warn("session compaction failed during overflow recovery; trimming old messages", {
+          sessionId,
+          role: input.role,
+          error: toErrorMessage(error),
+        });
+      }
+    }
+    if (!this.options.bridge.clearSessionMessages) return false;
+    let raw: SessionContextMessage[] = [];
+    if (this.options.bridge.readSessionContext) {
+      try {
+        raw = await this.options.bridge.readSessionContext(sessionId, directory);
+      } catch (error) {
+        this.options.logger.debug("failed to read session context before trimming", {
+          sessionId,
+          error: toErrorMessage(error),
+        });
+      }
+    }
+    const limit = await this.resolveModelLimit(sessionId, directory, input.model);
+    const keepRecent = options.forceClear
+      ? 0
+      : this.computeKeepRecent(raw, this.compactThreshold(limit));
+    try {
+      const record = this.options.sessions.get(key);
+      await this.options.bridge.clearSessionMessages(
+        sessionId,
+        directory,
+        keepRecent,
+        options.forceClear ? [] : record?.protectedMessageIds,
+      );
+    } catch (error) {
+      this.options.logger.warn("session message trim failed during overflow recovery", {
+        sessionId,
+        role: input.role,
+        error: toErrorMessage(error),
+      });
+      return false;
+    }
+    await this.resetSessionContext(sessionId);
+    this.promptCounts.set(sessionId, 0);
+    this.clearPendingCompactionReason(input.chatId, pendingReason);
+    this.options.logger.warn("session trimmed old messages to recover from context overflow", {
+      sessionId,
+      role: input.role,
+      keepRecent,
+      totalMessages: raw.length,
+    });
+    return true;
+  }
+
+  private async loadProviderContextLimits(): Promise<Map<string, ModelLimit> | undefined> {
     if (this.providerContextLimits) return this.providerContextLimits;
     const client = this.options.bridge.getClient?.() as unknown as {
       provider?: { list?(input?: Record<string, unknown>): Promise<any> };
@@ -847,16 +1111,20 @@ export class SessionManager {
     try {
       const result = await client.provider.list({});
       if (result?.error || !result?.data) return undefined;
-      const limits = new Map<string, number>();
+      const limits = new Map<string, ModelLimit>();
       for (const provider of result.data.all ?? []) {
         const providerId = typeof provider?.id === "string" ? provider.id : undefined;
         if (!providerId) continue;
         for (const [key, model] of Object.entries(provider.models ?? {})) {
-          const raw = model as { id?: unknown; limit?: { context?: unknown } };
+          const raw = model as { id?: unknown; limit?: { context?: unknown; output?: unknown } };
           const modelId = typeof raw?.id === "string" ? raw.id : key;
           const context = Number(raw?.limit?.context);
           if (Number.isFinite(context) && context > 0) {
-            limits.set(`${providerId}/${modelId}`, context);
+            const output = Number(raw?.limit?.output);
+            limits.set(`${providerId}/${modelId}`, {
+              context,
+              output: Number.isFinite(output) && output > 0 ? output : DEFAULT_OUTPUT_LIMIT,
+            });
           }
         }
       }
@@ -887,15 +1155,91 @@ export class SessionManager {
     return model;
   }
 
-  private async resolveContextLimit(
+  private async resolveModelLimit(
     sessionId: string,
     directory: string,
     explicitModel?: { providerID: string; modelID: string },
-  ): Promise<number | undefined> {
-    const model = await this.resolveSessionModel(sessionId, directory, explicitModel);
+  ): Promise<ModelLimit | undefined> {
+    const model = explicitModel ?? (await this.resolveSessionModel(sessionId, directory));
     if (!model) return undefined;
     const limits = await this.loadProviderContextLimits();
     return limits?.get(`${model.providerID}/${model.modelID}`);
+  }
+
+  private async compactionModels(
+    sessionId: string,
+    directory: string,
+    preferred?: { providerID: string; modelID: string },
+  ): Promise<Array<{ providerID: string; modelID: string }>> {
+    const limits = await this.loadProviderContextLimits();
+    const primary: Array<{ providerID: string; modelID: string }> = [];
+    const seen = new Set<string>();
+    const addPrimary = (model: { providerID: string; modelID: string } | undefined) => {
+      if (!model?.providerID || !model?.modelID) return;
+      const key = `${model.providerID}/${model.modelID}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      primary.push({ providerID: model.providerID, modelID: model.modelID });
+    };
+    addPrimary(preferred);
+    addPrimary(await this.resolveSessionModel(sessionId, directory));
+    const rest = new Map<string, { providerID: string; modelID: string }>();
+    const addRest = (model: { providerID: string; modelID: string } | undefined) => {
+      if (!model?.providerID || !model?.modelID) return;
+      const key = `${model.providerID}/${model.modelID}`;
+      if (seen.has(key) || rest.has(key)) return;
+      rest.set(key, { providerID: model.providerID, modelID: model.modelID });
+    };
+    const opencode = this.options.config.opencode as
+      | (typeof this.options.config.opencode & {
+          filterFallbackModels?: Array<{ providerID: string; modelID: string; enabled?: boolean }>;
+        })
+      | undefined;
+    addRest(opencode?.replyModel);
+    addRest(opencode?.filterModel);
+    addRest(opencode?.scanModel);
+    addRest(this.options.config.analysis?.model);
+    for (const model of opencode?.filterFallbackModels ?? []) {
+      if (model.enabled === false) continue;
+      addRest(model);
+    }
+    const sortedRest = [...rest.entries()]
+      .sort((a, b) => (limits?.get(b[0])?.context ?? 0) - (limits?.get(a[0])?.context ?? 0))
+      .map(([, model]) => model);
+    return [...primary, ...sortedRest];
+  }
+
+  private async summarizeSessionWithModels(
+    sessionId: string,
+    directory: string,
+    preferred?: { providerID: string; modelID: string },
+  ): Promise<{
+    ok: boolean;
+    model?: { providerID: string; modelID: string };
+    error?: unknown;
+  }> {
+    const summarize = this.options.bridge.summarizeSession;
+    if (!summarize) return { ok: false, error: new Error("summarizeSession unavailable") };
+    const models: Array<{ providerID: string; modelID: string } | undefined> =
+      await this.compactionModels(sessionId, directory, preferred);
+    const attempts: Array<{ providerID: string; modelID: string } | undefined> =
+      models.length > 0 ? models : [undefined];
+    let lastError: unknown;
+    for (const model of attempts) {
+      try {
+        await summarize.call(this.options.bridge, sessionId, model, directory);
+        return { ok: true, ...(model ? { model } : {}) };
+      } catch (error) {
+        lastError = error;
+        this.sessionModels.delete(sessionId);
+        this.options.logger.debug("session summarize attempt failed", {
+          sessionId,
+          model: model ? `${model.providerID}/${model.modelID}` : undefined,
+          error: toErrorMessage(error),
+        });
+      }
+    }
+    return { ok: false, error: lastError };
   }
 
   private async abortOnPromptFailure(
@@ -1564,4 +1908,20 @@ export class SessionManager {
       this.options.logger.warn("session cleanup flush deferred", { sessionId, purpose, error: toErrorMessage(error) });
     });
   }
+}
+
+function estimateTokens(text: string): number {
+  let ascii = 0;
+  let other = 0;
+  for (const char of text) {
+    if ((char.codePointAt(0) ?? 0) < 128) ascii += 1;
+    else other += 1;
+  }
+  return Math.ceil(ascii / 4 + other);
+}
+
+function isContextOverflowError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  const name = error instanceof Error ? error.name : "";
+  return OVERFLOW_ERROR_PATTERN.test(message) || /ContextOverflow/i.test(name);
 }
