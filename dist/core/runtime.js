@@ -5281,21 +5281,21 @@ export class ProxyRuntime {
             createdAt: item.at,
             rawType: "text",
         });
-        const beforeBase = recent.findIndex((item) => item.at > message.createdAt);
-        const anchor = beforeBase === -1 ? recent.length : beforeBase;
-        const nearby = recent.filter((item, index) => {
+        const windowMs = (this.config.context.taskMergeWindowSeconds ?? 300) * 1000;
+        const linkedToBase = (item) => (message.threadId && item.threadId === message.threadId) ||
+            (item.replyToMessageId ? baseIds.has(item.replyToMessageId) : false);
+        // Late followups are messages that arrived after the base mention. Pre-base
+        // messages are context, never followups; mixing them attaches earlier
+        // unrelated topics to the new mention.
+        const afterBase = recent.filter((item) => item.at > message.createdAt);
+        const nearby = afterBase.filter((item) => {
             if (knownIds.has(item.messageId))
                 return false;
-            const inWindow = Math.abs(index - anchor) <= 8;
-            const linked = (message.replyToMessageId && item.messageId === message.replyToMessageId) ||
-                (message.threadId && item.threadId === message.threadId) ||
-                (item.replyToMessageId ? baseIds.has(item.replyToMessageId) : false);
-            return inWindow || linked;
+            if (linkedToBase(item))
+                return true;
+            return item.at - message.createdAt <= windowMs;
         });
-        const hard = nearby.filter((item) => item.at > message.createdAt &&
-            ((message.replyToMessageId && item.messageId === message.replyToMessageId) ||
-                (message.threadId && item.threadId === message.threadId) ||
-                (item.replyToMessageId ? baseIds.has(item.replyToMessageId) : false)));
+        const hard = nearby.filter((item) => linkedToBase(item));
         const soft = nearby.filter((item) => !hard.includes(item));
         const candidates = [];
         let chars = 0;
@@ -5311,9 +5311,10 @@ export class ProxyRuntime {
         if (candidates.length === 0)
             return hardMessages;
         const candidateIds = new Set([...hard, ...soft.slice(0, candidates.length)].map((item) => item.messageId));
-        const context = recent
-            .filter((item) => !candidateIds.has(item.messageId))
-            .slice(-8);
+        const surrounding = recent.filter((item) => !candidateIds.has(item.messageId));
+        const basePos = surrounding.findIndex((item) => item.at > message.createdAt);
+        const anchor = basePos === -1 ? surrounding.length : basePos;
+        const context = surrounding.slice(Math.max(0, anchor - 6), Math.max(0, anchor - 6) + 12);
         const decision = await selectMentionContext(this.llm, message, candidates, context.map(toMessage), {
             ...(ownerId ? { ownerOpenId: ownerId } : {}),
             ...(botId ? { botOpenId: botId } : {}),
