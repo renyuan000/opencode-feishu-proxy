@@ -1,4 +1,4 @@
-import type { Plugin, PluginModule } from "@opencode-ai/plugin";
+import type { Plugin, PluginInput, PluginModule } from "@opencode-ai/plugin";
 import { createOpencodeClient } from "@opencode-ai/sdk/v2/client";
 import { loadConfig, resolveLogFile } from "./core/config.js";
 import { createLogger } from "./core/logger.js";
@@ -15,7 +15,7 @@ import { resolveStateDir } from "./core/config.js";
 const plugin = {
   id: "atme-proxy",
   async server(input: {
-    client?: unknown;
+    client?: PluginInput["client"];
     directory?: string;
     serverUrl?: URL;
   }): Promise<{ dispose?: () => Promise<void> }> {
@@ -44,13 +44,8 @@ const plugin = {
         logger: logger.child("feishu.events"),
       });
       const hybrid = new HybridFeishuAdapter(adapter, events);
-      const client =
-        (input.client as ReturnType<typeof createOpencodeClient> | undefined) ??
-        createOpencodeClient({ baseUrl: loaded.config.opencode.baseUrl });
-      const bridge = new InjectedOpenCodeBridge(
-        client as unknown as ConstructorParameters<typeof InjectedOpenCodeBridge>[0],
-        logger.child("opencode"),
-      );
+      const client = input.client ?? createOpencodeClient({ baseUrl: loaded.config.opencode.baseUrl });
+      const bridge = new InjectedOpenCodeBridge(client, logger.child("opencode"));
       runtime = new ProxyRuntime({
         platform: hybrid as unknown as import("./core/ports.js").PlatformAdapter,
         bridge,

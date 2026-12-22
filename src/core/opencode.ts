@@ -1,3 +1,4 @@
+import type { OpencodeClient as LegacyClient } from "@opencode-ai/sdk";
 import type { OpencodeClient } from "@opencode-ai/sdk/v2/client";
 import { createOpencodeClient } from "@opencode-ai/sdk/v2/client";
 import type { Logger } from "./logger.js";
@@ -16,6 +17,7 @@ export interface SessionCreateInput {
 }
 
 export interface SessionContextMessage {
+  sourceMessageIds?: string[];
   id: string;
   role: "user" | "assistant" | "other";
   text: string;
@@ -61,6 +63,7 @@ export interface PromptUsage {
 }
 
 export interface PromptResult {
+  messageIds?: string[];
   text: string;
   usage: PromptUsage;
 }
@@ -73,7 +76,8 @@ export interface OpenCodeBridge {
   updatePermission?(sessionId: string, permission: Array<{ permission: string; pattern: string; action: "allow" | "deny" | "ask" }>, directory?: string): Promise<void>;
   promptWithUsage?(sessionId: string, input: SessionPromptInput): Promise<PromptResult>;
   deleteSession(sessionId: string): Promise<void>;
-  clearSessionMessages?(sessionId: string, directory?: string, keepRecent?: number): Promise<void>;
+  sessionMessageIds?(sessionId: string, directory?: string): Promise<string[]>;
+  clearSessionMessages?(sessionId: string, directory?: string, keepRecent?: number, protectedIds?: string[]): Promise<void>;
   getClient(): OpencodeClient;
   getInfo?(): { baseUrl: string; mode: "http" | "injected" };
   healthCheck?(): Promise<{ ok: boolean; detail?: string }>;
@@ -213,68 +217,23 @@ async function fetchSessionStatuses(
   }
 }
 
-export class HttpOpenCodeBridge implements OpenCodeBridge {
+abstract class SdkOpenCodeBridge implements OpenCodeBridge {
   private readonly logger: Logger;
-  private readonly client: OpencodeClient;
   private readonly promptTracker = new PromptTracker();
 
-  constructor(
-    private readonly options: {
-      baseUrl: string;
-      password?: string;
-      logger?: Logger;
-    },
-  ) {
-    this.logger = options.logger ?? createLogger({ scope: "opencode" });
-    const auth =
-      options.password
-        ? `Basic ${Buffer.from(`opencode:${options.password}`).toString("base64")}`
-        : undefined;
-    this.client = createOpencodeClient({
-      baseUrl: options.baseUrl,
-      ...(auth
-        ? {
-            fetch: ((input: string | URL | Request, init?: RequestInit) => {
-              const headers = new Headers(init?.headers);
-              headers.set("authorization", auth);
-              return fetch(input, { ...init, headers });
-            }) as typeof fetch,
-          }
-        : {}),
-    }) as unknown as OpencodeClient;
+  constructor(protected readonly client: OpencodeClient, logger?: Logger) {
+    this.logger = logger ?? createLogger({ scope: "opencode" });
   }
 
   getClient(): OpencodeClient {
     return this.client;
   }
 
-  getInfo(): { baseUrl: string; mode: "http" | "injected" } {
-    return { baseUrl: this.options.baseUrl, mode: "http" };
-  }
-
-  async healthCheck(): Promise<{ ok: boolean; detail?: string }> {
-    try {
-      const result = await this.client.provider.list({});
-      if (result.error || !result.data) {
-        return { ok: false, detail: formatError(result.error) };
-      }
-      const connected = result.data.connected ?? [];
-      return {
-        ok: true,
-        detail:
-          connected.length > 0
-            ? `providers: ${connected.join(", ")}`
-            : "providers: none connected",
-      };
-    } catch (error) {
-      return { ok: false, detail: toErrorMessage(error) };
-    }
-  }
-
   async createSession(input: SessionCreateInput): Promise<string> {
     const result = await this.client.session.create({
       title: input.title,
       directory: input.directory,
+      ...(input.parentID ? { parentID: input.parentID } : {}),
       ...(input.agent ? { agent: input.agent } : {}),
       ...(input.model
         ? { model: { id: input.model.modelID, providerID: input.model.providerID } }
@@ -377,7 +336,8 @@ export class HttpOpenCodeBridge implements OpenCodeBridge {
         usage.cacheWrite = (usage.cacheWrite ?? 0) + (part.tokens.cache?.write ?? 0);
         usage.contextTokens = Math.max(usage.contextTokens ?? 0, part.tokens.input);
       }
-      return { text, usage };
+      const messageIds = [result.data.info?.parentID, result.data.info?.id].filter(Boolean);
+      return { text, usage, messageIds };
     } finally {
       this.promptTracker.end(sessionId);
     }
@@ -389,26 +349,19 @@ export class HttpOpenCodeBridge implements OpenCodeBridge {
     model?: { providerID: string; modelID: string },
     directory?: string,
   ): Promise<void> {
-    const result = await (this.client.session as unknown as {
-      summarize(input: Record<string, unknown>): Promise<{ error?: unknown }>;
-    }).summarize({
-      path: { id: sessionId },
-      ...(directory ? { query: { directory } } : {}),
-      ...(model ? { body: model } : {}),
-    });
-    if (result.error) throw new Error(`summarizeSession failed: ${formatError(result.error)}`);
+    const result = await this.client.session.summarize({ sessionID: sessionId, directory, ...model });
+    if (result.error || result.data !== true) {
+      throw new Error(`summarizeSession failed: ${formatError(result.error)}`);
+    }
   }
 
   async readSessionContext(sessionId: string, _directory?: string): Promise<SessionContextMessage[]> {
-    const v2 = (this.client as unknown as {
-      v2?: { session?: { context?(input: { sessionID: string }): Promise<any> } };
-    }).v2?.session;
-    if (typeof v2?.context !== "function") return [];
-    const result = await v2.context({ sessionID: sessionId });
-    if (result?.error) throw new Error(`readSessionContext failed: ${formatError(result.error)}`);
-    return decodeSessionContextMessages(result?.data ?? result);
+    const result = await this.client.v2.session.context({ sessionID: sessionId });
+    if (result.error || !Array.isArray(result.data?.data)) {
+      throw new Error(`readSessionContext failed: ${formatError(result.error)}`);
+    }
+    return decodeSessionContextMessages(result.data.data);
   }
-
 
   async updatePermission(
     sessionId: string,
@@ -450,11 +403,12 @@ export class HttpOpenCodeBridge implements OpenCodeBridge {
   }
 
   async archiveSession(sessionId: string, directory?: string): Promise<void> {
-    await this.client.session.update({
+    const result = await this.client.session.update({
       sessionID: sessionId,
       ...(directory ? { directory } : {}),
       time: { archived: Date.now() },
     });
+    if (result.error || !result.data) throw new Error(`archiveSession failed: ${formatError(result.error)}`);
   }
 
   async renameSession(sessionId: string, title: string, directory?: string): Promise<void> {
@@ -480,8 +434,8 @@ export class HttpOpenCodeBridge implements OpenCodeBridge {
   async deleteSession(sessionId: string): Promise<void> {
     try {
       const result = await this.client.session.delete({ sessionID: sessionId });
-      if ((result as { error?: unknown } | undefined)?.error) {
-        throw new Error(`deleteSession failed: ${formatError((result as { error?: unknown }).error)}`);
+      if (result.error || result.data !== true) {
+        throw new Error(`deleteSession failed: ${formatError(result.error)}`);
       }
     } catch (error) {
       this.logger.warn("failed to delete OpenCode session", {
@@ -522,29 +476,32 @@ export class HttpOpenCodeBridge implements OpenCodeBridge {
     return sessionStatus(this.client, sessionId, directory);
   }
 
+  async sessionMessageIds(sessionId: string, directory?: string): Promise<string[]> {
+    const result = await this.client.session.messages({ sessionID: sessionId, directory });
+    if (result.error || !Array.isArray(result.data)) {
+      throw new Error(`list session messages failed: ${formatError(result.error)}`);
+    }
+    return result.data.map(message => {
+      if (!message.info?.id) throw new Error("Missing session message ID");
+      return message.info.id;
+    });
+  }
+
   async clearSessionMessages(
     sessionId: string,
     directory?: string,
     keepRecent = 0,
+    protectedIds: string[] = [],
   ): Promise<void> {
-    const sessionClient = this.client.session as unknown as {
-      messages(input: Record<string, unknown>): Promise<any>;
-      deleteMessage(input: Record<string, unknown>): Promise<any>;
-    };
+    const original = new Set(protectedIds);
     for (let attempt = 1; attempt <= 5; attempt += 1) {
-      const listed = await sessionClient.messages({
-        sessionID: sessionId,
-        ...(directory ? { directory } : {}),
-      });
-      if (listed?.error) throw new Error(`list session messages failed: ${formatError(listed.error)}`);
-      const messages = Array.isArray(listed?.data) ? listed.data : [];
-      if (messages.length <= keepRecent) return;
-      const excess = messages.slice(0, messages.length - keepRecent);
-      for (const message of excess) {
-        const messageID = message?.info?.id;
-        if (!messageID) continue;
-        const deleted = await sessionClient.deleteMessage({ sessionID: sessionId, messageID });
-        if (deleted?.error) throw new Error(`delete session message failed: ${formatError(deleted.error)}`);
+      const ids = (await this.sessionMessageIds(sessionId, directory)).filter(id => !original.has(id));
+      if (ids.length <= keepRecent) return;
+      for (const messageID of ids.slice(0, ids.length - keepRecent)) {
+        const deleted = await this.client.session.deleteMessage({ sessionID: sessionId, messageID, directory });
+        if (deleted.error || deleted.data !== true) {
+          throw new Error(`delete session message failed: ${formatError(deleted.error)}`);
+        }
       }
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
@@ -552,12 +509,68 @@ export class HttpOpenCodeBridge implements OpenCodeBridge {
   }
 }
 
-export class InjectedOpenCodeBridge implements OpenCodeBridge {
-  private readonly logger: Logger;
-  private readonly promptTracker = new PromptTracker();
+export class HttpOpenCodeBridge extends SdkOpenCodeBridge {
+  constructor(
+    private readonly options: {
+      baseUrl: string;
+      password?: string;
+      logger?: Logger;
+    },
+  ) {
+    const auth =
+      options.password
+        ? `Basic ${Buffer.from(`opencode:${options.password}`).toString("base64")}`
+        : undefined;
+    super(createOpencodeClient({
+      baseUrl: options.baseUrl,
+      ...(auth
+        ? {
+            fetch: ((input: string | URL | Request, init?: RequestInit) => {
+              const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+              headers.set("authorization", auth);
+              return fetch(input, { ...init, headers });
+            }) as typeof fetch,
+          }
+        : {}),
+    }), options.logger);
+  }
 
-  constructor(private readonly client: OpencodeClient, logger?: Logger) {
-    this.logger = logger ?? createLogger({ scope: "opencode" });
+  getInfo(): { baseUrl: string; mode: "http" | "injected" } {
+    return { baseUrl: this.options.baseUrl, mode: "http" };
+  }
+
+  async healthCheck(): Promise<{ ok: boolean; detail?: string }> {
+    try {
+      const result = await this.client.provider.list({});
+      if (result.error || !result.data) {
+        return { ok: false, detail: formatError(result.error) };
+      }
+      const connected = result.data.connected ?? [];
+      return {
+        ok: true,
+        detail:
+          connected.length > 0
+            ? `providers: ${connected.join(", ")}`
+            : "providers: none connected",
+      };
+    } catch (error) {
+      return { ok: false, detail: toErrorMessage(error) };
+    }
+  }
+}
+
+export class InjectedOpenCodeBridge extends SdkOpenCodeBridge {
+  constructor(client: OpencodeClient | LegacyClient, logger?: Logger) {
+    if ("v2" in client) {
+      super(client, logger);
+      return;
+    }
+    // The plugin API still injects the root SDK. Reuse its in-process fetch
+    // and base URL, but serialize all requests with the v2 SDK contract.
+    const transport = Reflect.get(client, "_client");
+    if (typeof transport?.getConfig !== "function") throw new Error("Unsupported OpenCode client");
+    const { baseUrl, fetch, headers } = transport.getConfig();
+    super(createOpencodeClient({ baseUrl, fetch, headers }), logger);
   }
 
   getInfo(): { baseUrl: string; mode: "http" | "injected" } {
@@ -566,274 +579,6 @@ export class InjectedOpenCodeBridge implements OpenCodeBridge {
 
   async healthCheck(): Promise<{ ok: boolean; detail?: string }> {
     return { ok: true, detail: "injected bridge" };
-  }
-
-  getClient(): OpencodeClient {
-    return this.client;
-  }
-
-  async createSession(input: SessionCreateInput): Promise<string> {
-    const result = await this.client.session.create({
-      title: input.title,
-      directory: input.directory,
-      ...(input.agent ? { agent: input.agent } : {}),
-      ...(input.parentID ? { parentID: input.parentID } : {}),
-      ...(input.model
-        ? { model: { id: input.model.modelID, providerID: input.model.providerID } }
-        : {}),
-      ...(input.permission ? { permission: input.permission } : {}),
-    }, input.signal ? { signal: input.signal } : undefined);
-    if (result.error || !result.data) {
-      throw new Error(`createSession failed: ${formatError(result.error)}`);
-    }
-    return result.data.id;
-  }
-
-  async prompt(sessionId: string, input: SessionPromptInput): Promise<string> {
-    this.promptTracker.start(sessionId);
-    try {
-      const result = await this.client.session.prompt({
-        sessionID: sessionId,
-        directory: input.directory,
-        ...(input.agent ? { agent: input.agent } : {}),
-        ...(input.model
-          ? { model: { providerID: input.model.providerID, modelID: input.model.modelID } }
-          : {}),
-        ...(input.tools ? { tools: input.tools } : {}),
-        ...(input.system ? { system: input.system } : {}),
-        parts: [
-          { type: "text", text: input.text },
-          ...(input.attachments ?? []).map((attachment) => ({
-            type: "file" as const,
-            mime: attachment.mime,
-            url: attachment.url,
-            ...(attachment.filename ? { filename: attachment.filename } : {}),
-          })),
-        ],
-      }, input.signal ? { signal: input.signal } : undefined);
-      if (result.error || !result.data) {
-        throw new Error(`prompt failed: ${formatError(result.error)}`);
-      }
-      const provider = providerError(result.data);
-      if (provider) throw provider;
-      const text = (result.data.parts ?? [])
-        .filter((part): part is Extract<typeof part, { type: "text" }> => part.type === "text")
-        .map((part) => part.text)
-        .join("\n")
-        .trim();
-      if (!text) throw new Error("OpenCode returned no text");
-      return text;
-    } finally {
-      this.promptTracker.end(sessionId);
-    }
-  }
-
-
-  async promptWithUsage(sessionId: string, input: SessionPromptInput): Promise<PromptResult> {
-    this.promptTracker.start(sessionId);
-    try {
-      const result = await this.client.session.prompt({
-        sessionID: sessionId,
-        directory: input.directory,
-        ...(input.agent ? { agent: input.agent } : {}),
-        ...(input.model
-          ? { model: { providerID: input.model.providerID, modelID: input.model.modelID } }
-          : {}),
-        ...(input.tools ? { tools: input.tools } : {}),
-        ...(input.system ? { system: input.system } : {}),
-        parts: [
-          { type: "text", text: input.text },
-          ...(input.attachments ?? []).map((attachment) => ({
-            type: "file" as const,
-            mime: attachment.mime,
-            url: attachment.url,
-            ...(attachment.filename ? { filename: attachment.filename } : {}),
-          })),
-        ],
-      }, input.signal ? { signal: input.signal } : undefined);
-      if (result.error || !result.data) {
-        throw new Error(`prompt failed: ${formatError(result.error)}`);
-      }
-      const provider = providerError(result.data);
-      if (provider) throw provider;
-      const text = (result.data.parts ?? [])
-        .filter((part): part is Extract<typeof part, { type: "text" }> => part.type === "text")
-        .map((part) => part.text)
-        .join("\n")
-        .trim();
-      if (!text) throw new Error("OpenCode returned no text");
-      const usage: PromptUsage = {
-        promptTokens: 0,
-        completionTokens: 0,
-        totalTokens: 0,
-        cacheRead: 0,
-        cacheWrite: 0,
-      };
-      for (const part of result.data.parts ?? []) {
-        if (part.type !== "step-finish") continue;
-        usage.promptTokens += part.tokens.input;
-        usage.completionTokens += part.tokens.output;
-        usage.totalTokens += part.tokens.total ?? part.tokens.input + part.tokens.output + part.tokens.reasoning;
-        usage.cacheRead = (usage.cacheRead ?? 0) + (part.tokens.cache?.read ?? 0);
-        usage.cacheWrite = (usage.cacheWrite ?? 0) + (part.tokens.cache?.write ?? 0);
-        usage.contextTokens = Math.max(usage.contextTokens ?? 0, part.tokens.input);
-      }
-      return { text, usage };
-    } finally {
-      this.promptTracker.end(sessionId);
-    }
-  }
-
-
-  async readSessionContext(sessionId: string, _directory?: string): Promise<SessionContextMessage[]> {
-    const v2 = (this.client as unknown as {
-      v2?: { session?: { context?(input: { sessionID: string }): Promise<any> } };
-    }).v2?.session;
-    if (typeof v2?.context !== "function") return [];
-    const result = await v2.context({ sessionID: sessionId });
-    if (result?.error) throw new Error(`readSessionContext failed: ${formatError(result.error)}`);
-    return decodeSessionContextMessages(result?.data ?? result);
-  }
-
-  async updatePermission(
-    sessionId: string,
-    permission: Array<{ permission: string; pattern: string; action: "allow" | "deny" | "ask" }>,
-    directory?: string,
-  ): Promise<void> {
-    const result = await this.client.session.update({
-      sessionID: sessionId,
-      ...(directory ? { directory } : {}),
-      permission,
-    });
-    if (result.error) throw new Error(`updatePermission failed: ${formatError(result.error)}`);
-  }
-
-  async switchAgent(sessionId: string, agent: string): Promise<void> {
-    const result = await this.client.v2.session.switchAgent({ sessionID: sessionId, agent });
-    if (result.error) throw new Error(`switchAgent failed: ${formatError(result.error)}`);
-  }
-
-  async switchModel(sessionId: string, model: { providerID: string; modelID: string }): Promise<void> {
-    const result = await this.client.v2.session.switchModel({
-      sessionID: sessionId,
-      model: { id: model.modelID, providerID: model.providerID },
-    });
-    if (result.error) throw new Error(`switchModel failed: ${formatError(result.error)}`);
-  }
-
-  async getSession(sessionId: string, directory?: string): Promise<SessionInfo | undefined> {
-    const result = await this.client.session.get({
-      sessionID: sessionId,
-      ...(directory ? { directory } : {}),
-    });
-    if (result.error) {
-      if (isNotFoundError(result.error)) return undefined;
-      throw new Error(`getSession failed: ${formatError(result.error)}`);
-    }
-    if (!result.data) throw new Error("getSession returned no data");
-    return toSessionInfo(result.data);
-  }
-
-  async archiveSession(sessionId: string, directory?: string): Promise<void> {
-    await this.client.session.update({
-      sessionID: sessionId,
-      ...(directory ? { directory } : {}),
-      time: { archived: Date.now() },
-    });
-  }
-
-  async renameSession(sessionId: string, title: string, directory?: string): Promise<void> {
-    const result = await this.client.session.update({
-      sessionID: sessionId,
-      ...(directory ? { directory } : {}),
-      title,
-    });
-    if ((result as { error?: unknown } | undefined)?.error) {
-      throw new Error(`renameSession failed: ${formatError((result as { error?: unknown }).error)}`);
-    }
-  }
-
-  async listChildren(sessionId: string, directory?: string): Promise<SessionInfo[]> {
-    const result = await this.client.session.children({
-      sessionID: sessionId,
-      ...(directory ? { directory } : {}),
-    });
-    if (result.error || !result.data) return [];
-    return result.data.map(toSessionInfo);
-  }
-
-  async deleteSession(sessionId: string): Promise<void> {
-    try {
-      const result = await this.client.session.delete({ sessionID: sessionId });
-      if ((result as { error?: unknown } | undefined)?.error) {
-        throw new Error(`deleteSession failed: ${formatError((result as { error?: unknown }).error)}`);
-      }
-    } catch (error) {
-      this.logger.warn("failed to delete OpenCode session", {
-        sessionId,
-        error: toErrorMessage(error),
-      });
-      throw error;
-    }
-  }
-
-  async sessionStatuses(): Promise<Record<string, "idle" | "busy" | "retry" | "unknown">> {
-    return fetchSessionStatuses(this.client);
-  }
-
-  activePrompts(): Array<{ sessionId: string; startedAt: number }> {
-    return this.promptTracker.snapshot();
-  }
-
-  async abort(sessionId: string, directory?: string): Promise<void> {
-    const result = await this.client.session.abort({
-      sessionID: sessionId,
-      ...(directory ? { directory } : {}),
-    });
-    if (result.error) throw new Error(`abort session failed: ${formatError(result.error)}`);
-  }
-
-  async readLastAssistantMessage(
-    sessionId: string,
-    directory?: string,
-  ): Promise<AssistantMessageResult> {
-    return readLastAssistantMessage(this.client, sessionId, directory);
-  }
-
-  async sessionStatus(
-    sessionId: string,
-    directory?: string,
-  ): Promise<"idle" | "busy" | "retry" | "unknown"> {
-    return sessionStatus(this.client, sessionId, directory);
-  }
-
-  async clearSessionMessages(
-    sessionId: string,
-    directory?: string,
-    keepRecent = 0,
-  ): Promise<void> {
-    const sessionClient = this.client.session as unknown as {
-      messages(input: Record<string, unknown>): Promise<any>;
-      deleteMessage(input: Record<string, unknown>): Promise<any>;
-    };
-    for (let attempt = 1; attempt <= 5; attempt += 1) {
-      const listed = await sessionClient.messages({
-        sessionID: sessionId,
-        ...(directory ? { directory } : {}),
-      });
-      if (listed?.error) throw new Error(`list session messages failed: ${formatError(listed.error)}`);
-      const messages = Array.isArray(listed?.data) ? listed.data : [];
-      if (messages.length <= keepRecent) return;
-      const excess = messages.slice(0, messages.length - keepRecent);
-      for (const message of excess) {
-        const messageID = message?.info?.id;
-        if (!messageID) continue;
-        const deleted = await sessionClient.deleteMessage({ sessionID: sessionId, messageID });
-        if (deleted?.error) throw new Error(`delete session message failed: ${formatError(deleted.error)}`);
-      }
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-    throw new Error("session messages were not cleared");
   }
 }
 
