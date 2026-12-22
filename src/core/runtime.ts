@@ -603,7 +603,9 @@ export class ProxyRuntime {
       (chatId) => join(this.groupState.dirFor(chatId), "documents"),
       this.logger.child("documents"),
     );
-    this.sessions = new ScopedSessions(this.groupState, this.logger.child("sessions"));
+    this.sessions = new ScopedSessions(this.groupState, this.logger.child("sessions"),
+      async id => (await this.tasks.get(id))?.chatId,
+    );
     this.taskLinks = new ScopedTaskLinks(this.groupState, this.logger.child("task-links"));
     this.taskEvents = new ScopedTaskEvents(
       this.groupState,
@@ -621,6 +623,7 @@ export class ProxyRuntime {
       config: this.config,
       logger: this.logger.child("sessions"),
       readOnlyPermission: this.readOnlyPermission,
+      taskChatId: this.sessions.taskChatId,
       subscribeSessionText: (sessionId, listener) => this.streamHub.subscribe(sessionId, listener),
       linkTaskSession: ({ chatId, taskId, role, sessionId }) =>
         this.taskLinks.linkSession(chatId, sessionId, taskId, role),
@@ -3164,16 +3167,16 @@ export class ProxyRuntime {
     await this.outbound.load();
     await this.sentReplies.load();
     await this.cursors.load();
+    await this.taskLinks.load();
+    await this.memory.load();
+    await this.memory.migrateShards();
+    await this.tasks.load();
     await this.sessions.load();
     await this.sessionManager.reconcileSessions().catch((error) => {
       this.logger.warn("session mapping reconcile failed", { error: toErrorMessage(error) });
       return 0;
     });
     await this.sessions.flush();
-    await this.taskLinks.load();
-    await this.memory.load();
-    await this.memory.migrateShards();
-    await this.tasks.load();
     await this.pending.load();
     await this.approvalService.pruneStalePending();
     await this.loadPendingDeleteViews();
@@ -10382,7 +10385,7 @@ function createFilterClient(
         ) === index,
     );
     if (unique.length === 0) {
-      return makeClient(undefined, config.filter.timeoutMs, "filter", false);
+      return makeClient(undefined, config.filter.timeoutMs, "filter");
     }
     logger.info("filter model chain", {
       models: unique.map((model) => `${model.providerID}/${model.modelID}`),

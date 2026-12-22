@@ -1,7 +1,7 @@
 import type { AppConfig } from "./config.js";
 import type { Logger } from "./logger.js";
 import type { AssistantMessageResult, OpenCodeBridge, PromptAttachment, PromptUsage, SessionInfo, SessionPromptInput } from "./opencode.js";
-import { parseLegacyLlmSessionKey } from "./session-store.js";
+import { legacySessionOwner } from "./session-store.js";
 import type { SessionRecord, SessionStore } from "./session-store.js";
 import { Semaphore } from "./rate-limit.js";
 import { toErrorMessage } from "./util.js";
@@ -59,6 +59,7 @@ export interface ChildInput {
 export interface SessionManagerOptions {
   bridge: OpenCodeBridge;
   sessions: SessionStore;
+  taskChatId?(taskId: string): Promise<string | undefined>;
   config: AppConfig;
   logger: Logger;
   readOnlyPermission: SessionPermission[];
@@ -1264,132 +1265,99 @@ export class SessionManager {
     await this.options.sessions.flush();
   }
 
-  private async archiveRemoteSession(record: SessionRecord, reason: string): Promise<void> {
-    if (!this.options.bridge.archiveSession) return;
-    try {
-      await this.options.bridge.archiveSession(record.sessionId, record.directory);
-    } catch (error) {
-      this.options.logger.warn("failed to archive superseded session", {
-        sessionId: record.sessionId,
-        reason,
-        error: toErrorMessage(error),
-      });
-    }
-  }
-
-  private async renameLegacySession(record: SessionRecord, targetKey: string): Promise<void> {
-    if (!this.options.bridge.renameSession) return;
-    const prefix = this.options.config.opencode?.sessionTitlePrefix ?? "atme";
-    try {
-      await this.options.bridge.renameSession(record.sessionId, `${prefix}:${targetKey}`, record.directory);
-    } catch (error) {
-      this.options.logger.warn("failed to rename legacy session title", {
-        sessionId: record.sessionId,
-        targetKey,
-        error: toErrorMessage(error),
-      });
-    }
-  }
-
   async migrateLegacySessions(): Promise<number> {
-    let changed = 0;
-    const legacyByTarget = new Map<
-      string,
-      Array<{ key: string; record: SessionRecord; role: "filter" | "core"; chatId: string }>
-    >();
-    for (const [key, record] of this.options.sessions.list()) {
-      if ((record.kind === "filter" || record.kind === "core") &&
-        (record.chatId === "default" || key.endsWith(":default"))) {
-        await this.archiveRemoteSession(record, "legacy_default");
-        this.options.sessions.delete(key);
-        changed += 1;
-        this.options.logger.warn("removed legacy global default llm session mapping", {
-          key,
-          sessionId: record.sessionId,
-        });
-        continue;
-      }
-      const info = parseLegacyLlmSessionKey(key);
-      if (!info) continue;
-      if (info.defaultScoped) {
-        await this.archiveRemoteSession(record, "legacy_default");
-        this.options.sessions.delete(key);
-        changed += 1;
-        this.options.logger.warn("removed legacy global default llm session mapping", {
-          key,
-          sessionId: record.sessionId,
-        });
-        continue;
-      }
-      const list = legacyByTarget.get(info.targetKey) ?? [];
-      list.push({ key, record, role: info.role, chatId: info.chatId });
-      legacyByTarget.set(info.targetKey, list);
-    }
-
-    for (const [targetKey, entries] of legacyByTarget) {
-      const existing = this.options.sessions.get(targetKey);
-      const sorted = [...entries].sort(
-        (a, b) => (b.record.updatedAt ?? 0) - (a.record.updatedAt ?? 0),
-      );
-      const winner = sorted[0]!;
-      const existingUpdated = existing?.updatedAt ?? -1;
-      const winnerUpdated = winner.record.updatedAt ?? 0;
-      let keptSessionId = existing?.sessionId;
-      if (existing && existingUpdated >= winnerUpdated) {
-        // Existing clean mapping is newer; keep it and archive legacy extras.
-      } else {
-        this.options.sessions.set(targetKey, winner.record.sessionId, winner.record.directory, {
-          kind: winner.role,
-          chatId: winner.chatId,
-          ...(winner.record.conversationId ? { conversationId: winner.record.conversationId } : {}),
-          ...(winner.record.modelKey ? { modelKey: winner.record.modelKey } : {}),
-          ...(winner.record.createdAt ? { createdAt: winner.record.createdAt } : {}),
-        });
-        keptSessionId = winner.record.sessionId;
-        changed += 1;
-        await this.renameLegacySession(winner.record, targetKey);
-        this.options.logger.info("migrated legacy llm session mapping", {
-          to: targetKey,
-          from: winner.key,
-          sessionId: winner.record.sessionId,
-        });
-      }
-      if (existing && keptSessionId !== existing.sessionId) {
-        await this.archiveRemoteSession(existing, `superseded_by:${targetKey}`);
-      }
-      const archivedIds = new Set<string>();
-      for (const entry of entries) {
-        if (entry.record.sessionId === keptSessionId) continue;
-        if (archivedIds.has(entry.record.sessionId)) continue;
-        archivedIds.add(entry.record.sessionId);
-        await this.archiveRemoteSession(entry.record, `superseded_by:${targetKey}`);
-      }
-      for (const entry of entries) {
-        if (!this.options.sessions.get(entry.key)) continue;
-        this.options.sessions.delete(entry.key);
-        changed += 1;
-      }
-    }
-    if (changed > 0) await this.options.sessions.flush();
-    return changed;
+    return this.reconcileSessions(true);
   }
 
-  async reconcileSessions(): Promise<number> {
-    let removed = await this.migrateLegacySessions();
-    if (!this.options.bridge.getSession) return removed;
-    for (const [key, record] of this.options.sessions.list()) {
+  async reconcileSessions(legacyOnly = false): Promise<number> {
+    const { sessions, config, bridge } = this.options;
+    const directory = config.project?.worktree ?? config.repos?.[0]?.path ?? (config.project ? process.cwd() : undefined);
+    const groups = new Map<string, Array<{ key: string; record: SessionRecord }>>();
+    const defaults: Array<[string, SessionRecord]> = [];
+    const uncertain = new Set<string>();
+    let changed = 0;
+    for (const [key, record] of sessions.list()) {
+      const llm = record.kind === "filter" || record.kind === "core";
+      if (legacyOnly && !llm) continue;
+      if (llm && directory && record.directory && record.directory !== directory) continue;
+      const legacy = llm ? await legacySessionOwner(key, record, this.options.taskChatId) : undefined;
+      const clean = llm ? /^(filter|core):([^:]+)$/.exec(key) : undefined;
+      // Leave ambiguous records in place for manual review.
+      if (llm && !legacy && !clean) continue;
+      if (clean && (clean[1] !== record.kind || record.chatId && record.chatId !== clean[2])) continue;
+      if (legacy?.defaultScoped || clean?.[2] === "default") {
+        defaults.push([key, record]);
+        continue;
+      }
+      const target = legacy?.targetKey ?? key;
       const probe = await this.probeSession(record.sessionId, record.directory);
-      if (probe !== undefined) continue;
-      this.options.sessions.delete(key, record.sessionId);
-      removed += 1;
-      this.options.logger.info("removed stale session mapping", {
-        key,
-        sessionId: record.sessionId,
-        kind: record.kind,
-      });
+      if (probe === "unknown" || probe === "unsupported") {
+        uncertain.add(target);
+        continue;
+      }
+      if (!probe) {
+        sessions.delete(key, record.sessionId);
+        changed++;
+        continue;
+      }
+      if (!llm) continue;
+      if (directory && probe.directory && probe.directory !== directory) continue;
+      if (probe.timeArchived) {
+        sessions.delete(key, record.sessionId);
+        changed++;
+        continue;
+      }
+      const entries = groups.get(target) ?? [];
+      entries.push({ key, record });
+      groups.set(target, entries);
     }
-    if (removed > 0) await this.options.sessions.flush();
-    return removed;
+
+    const retire = async (key: string, record: SessionRecord) => {
+      if (!bridge.archiveSession) return;
+      // Never archive a session still referenced by another mapping.
+      if (sessions.list().some(([other, item]) => other !== key && item.sessionId === record.sessionId)) return;
+      try {
+        await bridge.archiveSession(record.sessionId, record.directory);
+        sessions.delete(key, record.sessionId);
+        changed++;
+      } catch (error) {
+        this.options.logger.warn("session retirement deferred", {
+          key, sessionId: record.sessionId, error: toErrorMessage(error),
+        });
+      }
+    };
+    for (const [target, entries] of groups) {
+      if (uncertain.has(target) || !entries.some(entry => entry.key !== target)) continue;
+      // A verified canonical mapping wins over legacy aliases. Otherwise use
+      // the newest live candidate, not simply the most recently touched ID.
+      entries.sort((a, b) => b.record.updatedAt - a.record.updatedAt);
+      const winner = entries.find(entry => entry.key === target) ?? entries[0]!;
+      const { sessionId, directory: worktree } = winner.record;
+      if (winner.key !== target) {
+        if (sessions.get(target)) continue;
+        sessions.set(target, sessionId, worktree, {
+          ...winner.record,
+          preserveHistory: true,
+          kind: target.startsWith("core:") ? "core" : "filter",
+          chatId: target.slice(target.indexOf(":") + 1),
+        });
+        changed++;
+      }
+      // The canonical ID must be durable before removing any recovery path.
+      await sessions.flush();
+      for (const { key, record } of entries) {
+        if (key === target) continue;
+        if (record.sessionId === sessionId) {
+          sessions.delete(key, sessionId);
+          changed++;
+        } else if (record.directory === worktree) {
+          await retire(key, record);
+        }
+      }
+    }
+    for (const [key, record] of defaults) await retire(key, record);
+    if (changed) await sessions.flush();
+    return changed;
   }
 
   private async sweepLegacyFilterSessions(now: number): Promise<number> {

@@ -2,7 +2,7 @@ import type { Logger } from "./logger.js";
 import { createLogger } from "./logger.js";
 import type { OpenCodeBridge } from "./opencode.js";
 import type { LlmClient, LlmCompletion, LlmMessage } from "./relevance.js";
-import { parseLegacyLlmSessionKey } from "./session-store.js";
+import { legacySessionOwner, parseLegacyLlmSessionKey } from "./session-store.js";
 import type { SessionMeta, SessionRecord } from "./session-store.js";
 import { toErrorMessage } from "./util.js";
 import type { LlmErrorContext } from "./llm-error.js";
@@ -11,7 +11,8 @@ import type { ModelAttempt } from "./model-health.js";
 export interface FilterSessionStore {
   get(key: string): SessionRecord | undefined;
   set(key: string, sessionId: string, directory: string, meta?: SessionMeta): void;
-  delete(key: string): void;
+  delete(key: string, expectedId?: string): void;
+  taskChatId?(taskId: string): Promise<string | undefined>;
   list?(kind?: string): Array<[string, SessionRecord]>;
   touch?(sessionId: string): boolean;
   flush?(): Promise<void>;
@@ -141,20 +142,20 @@ export class OpenCodeLlmClient implements LlmClient {
     try {
       await this.options.sessionStore?.flush?.();
     } catch (error) {
-      this.logger.warn("failed to flush session registry", {
-        error: toErrorMessage(error),
-      });
+      this.logger.warn("failed to flush session registry", { error: toErrorMessage(error) });
+      throw error;
     }
   }
 
   private async persistentSessionUsable(
     sessionId: string,
-  ): Promise<"ok" | "missing" | "unknown"> {
+  ): Promise<"ok" | "missing" | "unknown" | "foreign"> {
     const probe = this.options.bridge.getSession;
     if (!probe) return "unknown";
     try {
       const info = await probe.call(this.options.bridge, sessionId, this.options.directory);
       if (!info || info.timeArchived) return "missing";
+      if (info.directory && info.directory !== this.options.directory) return "foreign";
       return "ok";
     } catch (error) {
       this.logger.warn("persistent llm session probe failed; keeping session", {
@@ -202,7 +203,8 @@ export class OpenCodeLlmClient implements LlmClient {
     let sent = false;
     let timedOut = false;
     let sessionBusy = false;
-    let staleSessionId: string | undefined;
+    let preserveHistory = false;
+    let protectedIds: string[] | undefined;
     try {
       if (persistentKey && registryKey && this.options.sessionStore) {
         const store = this.options.sessionStore;
@@ -210,105 +212,77 @@ export class OpenCodeLlmClient implements LlmClient {
           let removedDefault = false;
           for (const [key, item] of store.list()) {
             if (item.kind !== "filter" && item.kind !== "core") continue;
-            if (item.chatId !== "default" && !key.endsWith(":default")) continue;
+            if (item.directory && item.directory !== this.options.directory) continue;
+            if (item.chatId && item.chatId !== "default") continue;
+            if (key !== `${item.kind}:default` && !parseLegacyLlmSessionKey(key)?.defaultScoped) continue;
             this.logger.warn("removing legacy global default llm session mapping", {
               key,
               sessionId: item.sessionId,
             });
-            if (this.options.bridge.archiveSession && item.sessionId) {
-              await this.options.bridge
-                .archiveSession(item.sessionId, item.directory)
-                .catch((error) => {
-                  this.logger.warn("failed to archive legacy global default llm session", {
-                    sessionId: item.sessionId,
-                    error: toErrorMessage(error),
-                  });
-                });
+            if (!this.options.bridge.archiveSession) continue;
+            if (store.list().some(([other, ref]) => other !== key && ref.sessionId === item.sessionId)) continue;
+            try {
+              await this.options.bridge.archiveSession(item.sessionId, item.directory);
+            } catch (error) {
+              this.logger.warn("default session retirement deferred", { error: toErrorMessage(error) });
+              continue;
             }
-            store.delete(key);
+            store.delete(key, item.sessionId);
             removedDefault = true;
           }
           if (removedDefault) await this.flushSessionStore();
         }
         let record = store.get(registryKey);
+        if (record && (record.kind !== role || (record.chatId && record.chatId !== persistentKey) ||
+            (record.directory && record.directory !== this.options.directory))) {
+          throw new Error(`Conflicting session scope for ${registryKey}; mapping preserved`);
+        }
+        if (record) {
+          const state = await this.persistentSessionUsable(record.sessionId);
+          if (state === "foreign") throw new Error(`Unexpected remote scope for ${registryKey}`);
+          if (state === "missing") record = undefined;
+        }
         if (!record && store.list) {
-          const legacy = store
-            .list()
-            .map(([key, item]) => ({ key, item, info: parseLegacyLlmSessionKey(key) }))
-            .filter(({ item, info }) => {
-              if (!info || info.defaultScoped) return false;
-              if (info.role !== role || info.chatId !== persistentKey) return false;
-              if (item.kind !== "filter" && item.kind !== "core") return false;
-              if (item.directory && item.directory !== this.options.directory) return false;
-              return true;
-            })
-            .sort((a, b) => (b.item.updatedAt ?? 0) - (a.item.updatedAt ?? 0))[0];
-          if (legacy) {
-            record = legacy.item;
-            store.set(registryKey, legacy.item.sessionId, legacy.item.directory, {
-              kind,
-              ...(sessionChatId ? { chatId: sessionChatId } : {}),
-              modelKey: legacy.item.modelKey,
-              ...(legacy.item.createdAt ? { createdAt: legacy.item.createdAt } : {}),
-            });
-            store.delete(legacy.key);
-            await this.flushSessionStore();
-            if (this.options.bridge.renameSession) {
-              await this.options.bridge
-                .renameSession(legacy.item.sessionId, title, legacy.item.directory)
-                .catch((error) => {
-                  this.logger.warn("failed to rename legacy llm session title", {
-                    sessionId: legacy.item.sessionId,
-                    error: toErrorMessage(error),
-                  });
-                });
+          const candidates = store.list().filter(([key, item]) =>
+            key.startsWith("filter:") && key.includes(":v3:") &&
+            (!item.directory || item.directory === this.options.directory),
+          ).sort((a, b) => b[1].updatedAt - a[1].updatedAt);
+          let unknown = false;
+          for (const [key, item] of candidates) {
+            const info = await legacySessionOwner(key, item, store.taskChatId);
+            if (info?.targetKey !== registryKey) continue;
+            const state = await this.persistentSessionUsable(item.sessionId);
+            if (state === "missing" || state === "foreign") continue;
+            if (state === "unknown" && this.options.bridge.getSession) {
+              unknown = true;
+              continue;
             }
-            this.logger.info("migrated legacy llm session key", {
-              from: legacy.key,
-              to: registryKey,
-              sessionId: legacy.item.sessionId,
+            record = { ...item, preserveHistory: true };
+            store.set(registryKey, item.sessionId, this.options.directory, {
+              ...record, kind, chatId: sessionChatId,
             });
-          }
-        }
-        if (record?.sessionId && record.directory && record.directory !== this.options.directory) {
-          this.logger.info("persistent llm session directory changed; creating new session", {
-            sessionId: record.sessionId,
-            registryKey,
-            reason: "directory_changed",
-          });
-          store.delete(registryKey);
-          await this.flushSessionStore();
-          record = undefined;
-        }
-        if (record?.sessionId) {
-          const usable = await this.persistentSessionUsable(record.sessionId);
-          if (usable === "missing") {
-            this.logger.warn("persistent llm session confirmed missing or archived; creating new session", {
-              sessionId: record.sessionId,
-              registryKey,
-              reason: "confirmed_missing",
-            });
-            store.delete(registryKey);
             await this.flushSessionStore();
-            this.persistentSessions.delete(persistentKey!);
-            record = undefined;
+            store.delete(key, item.sessionId);
+            break;
           }
+          if (!record && unknown) throw new Error("Cannot verify legacy session; retry later");
         }
         if (record?.sessionId) {
           sessionId = record.sessionId;
+          preserveHistory = Boolean(record.preserveHistory);
+          protectedIds = record.protectedMessageIds;
           this.persistentSessions.set(persistentKey!, sessionId);
           let currentModelKey = record.modelKey ?? modelKey;
           if (model && record.modelKey && record.modelKey !== modelKey) {
             const switched = await this.switchFilterModel(sessionId, model);
             if (switched) currentModelKey = modelKey;
           }
-          store.set(registryKey, record.sessionId, record.directory, {
-            kind,
+          store.set(registryKey, record.sessionId, this.options.directory, {
+            kind, preserveHistory,
             ...(sessionChatId ? { chatId: sessionChatId } : {}),
             modelKey: currentModelKey,
             ...(record.createdAt ? { createdAt: record.createdAt } : {}),
           });
-          store.touch?.(sessionId);
           await this.flushSessionStore();
           this.logger.info("reusing persistent llm session", {
             sessionId,
@@ -322,7 +296,7 @@ export class OpenCodeLlmClient implements LlmClient {
         sessionId = this.persistentSessions.get(persistentKey);
       }
       if (sessionId) {
-        let state = await this.sessionState(sessionId);
+        const state = await this.sessionState(sessionId);
         if (state === "busy" || state === "retry") {
           await this.abortFilterSession(sessionId);
           const idle = await this.waitForFilterSessionIdle(sessionId);
@@ -333,41 +307,18 @@ export class OpenCodeLlmClient implements LlmClient {
             throw error;
           }
         }
-        try {
-          await this.clearFilterSession(sessionId);
-        } catch (error) {
-          const message = toErrorMessage(error);
-          if (/busy|SessionBusyError|aborted|timed out|timeout/i.test(message)) {
-            await this.abortFilterSession(sessionId);
-            await this.waitForFilterSessionIdle(sessionId);
-            try {
-              await this.clearFilterSession(sessionId);
-            } catch (retryError) {
-              this.logger.warn(
-                "failed to clear persistent filter session; replacing with a clean session",
-                {
-                  sessionId,
-                  sessionKey: persistentKey,
-                  error: toErrorMessage(retryError),
-                },
-              );
-              staleSessionId = sessionId;
-              this.persistentSessions.delete(persistentKey!);
-              sessionId = undefined;
-            }
-          } else {
-            this.logger.warn(
-              "failed to clear persistent filter session; replacing with a clean session",
-              {
-                sessionId,
-                sessionKey: persistentKey,
-                error: message,
-              },
-            );
-            staleSessionId = sessionId;
-            this.persistentSessions.delete(persistentKey!);
-            sessionId = undefined;
+        // Never erase pre-migration messages. For disposable prompt history,
+        // fail the attempt rather than replace a live session on an I/O error.
+        controller.signal.throwIfAborted();
+        if (preserveHistory && !protectedIds) {
+          const store = this.options.sessionStore;
+          if (registryKey && store && this.options.bridge.sessionMessageIds) {
+            const protectedMessageIds = await this.options.bridge.sessionMessageIds(sessionId, this.options.directory);
+            store.set(registryKey, sessionId, this.options.directory, { protectedMessageIds });
+            await this.flushSessionStore();
           }
+        } else {
+          await this.clearFilterSession(sessionId, protectedIds);
         }
       }
       if (!sessionId) {
@@ -386,7 +337,7 @@ export class OpenCodeLlmClient implements LlmClient {
           ],
           signal: controller.signal,
         });
-        this.logger.info("created persistent llm session", {
+        this.logger.info(persistentKey ? "created persistent llm session" : "created temporary llm session", {
           sessionId,
           role,
           registryKey,
@@ -404,16 +355,6 @@ export class OpenCodeLlmClient implements LlmClient {
             });
             await this.flushSessionStore();
           }
-        }
-        if (staleSessionId && staleSessionId !== sessionId && this.options.bridge.archiveSession) {
-          await this.options.bridge
-            .archiveSession(staleSessionId, this.options.directory)
-            .catch((error) => {
-              this.logger.warn("failed to archive replaced unreadable session", {
-                sessionId: staleSessionId,
-                error: toErrorMessage(error),
-              });
-            });
         }
       }
       controller.signal.throwIfAborted();
@@ -600,7 +541,7 @@ export class OpenCodeLlmClient implements LlmClient {
     return false;
   }
 
-  private async clearFilterSession(sessionId: string): Promise<void> {
+  private async clearFilterSession(sessionId: string, protectedIds?: string[]): Promise<void> {
     const keepRecent = this.options.persistentSession
       ? Math.max(0, this.options.sessionHistoryMessages ?? 0)
       : 0;
@@ -614,6 +555,7 @@ export class OpenCodeLlmClient implements LlmClient {
           sessionId,
           this.options.directory,
           keepRecent,
+          protectedIds,
         );
         return;
       } catch (error) {

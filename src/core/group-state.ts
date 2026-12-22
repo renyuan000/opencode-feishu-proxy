@@ -679,6 +679,7 @@ export class ScopedSessions {
   constructor(
     private readonly layout: GroupStateLayout,
     private readonly logger?: Logger,
+    readonly taskChatId?: (taskId: string) => Promise<string | undefined>,
   ) {}
 
   async load(): Promise<void> {

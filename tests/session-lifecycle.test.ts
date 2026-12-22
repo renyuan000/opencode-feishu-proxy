@@ -689,6 +689,47 @@ function lifecycleManager(sessions: ScopedSessions, bridge: object, keepSessions
   });
 }
 
+test("migration isolates old document batches and does not guess task ownership", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-document-migrate-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { sessions } = await scopedSessions(dir, ["oc_a", "oc_b"]);
+  const bridge = new Bridge();
+  for (const chatId of ["oc_a", "oc_b"]) {
+    sessions.set(`filter:explore:v3:doc-summary:${chatId}:1`, chatId, "/tmp/x", { kind: "filter", chatId });
+  }
+  sessions.set("filter:explore:v3:model:doc-select:task_42", "task", "/tmp/x", { kind: "filter" });
+  sessions.set("filter:explore:v3:model:doc-summary:oc_c:reduce", "reduce", "/tmp/x", { kind: "filter", chatId: "oc_c" });
+  await lifecycleManager(sessions, bridge).reconcileSessions();
+  assert.equal(sessions.get("filter:oc_a")?.sessionId, "oc_a");
+  assert.equal(sessions.get("filter:oc_b")?.sessionId, "oc_b");
+  assert.equal(sessions.get("filter:oc_c")?.sessionId, "reduce");
+  assert.equal(sessions.get("filter:explore:v3:model:doc-select:task_42")?.sessionId, "task");
+  assert.equal(bridge.archived.size, 0);
+});
+
+test("reconcile never retires a good mapping for a missing, archived, foreign or unknown candidate", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-winner-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { sessions } = await scopedSessions(dir, ["oc_a"]);
+  const bridge = new Bridge();
+  bridge.missing.add("missing");
+  bridge.archived.add("archived");
+  const probe = bridge.getSession.bind(bridge);
+  bridge.getSession = async id => {
+    if (id === "unknown") throw new Error("timeout");
+    return probe(id);
+  };
+  sessions.set("filter:oc_a", "good", "/tmp/x", { kind: "filter", chatId: "oc_a" });
+  sessions.get("filter:oc_a")!.updatedAt = 1;
+  for (const id of ["missing", "archived", "foreign", "unknown"]) {
+    sessions.set(`filter:explore:v3:${id}:oc_a`, id, id === "foreign" ? "/other" : "/tmp/x", { kind: "filter", chatId: "oc_a" });
+  }
+  await lifecycleManager(sessions, bridge).reconcileSessions();
+  assert.equal(sessions.get("filter:oc_a")?.sessionId, "good");
+  assert.ok(sessions.get("filter:explore:v3:unknown:oc_a"));
+  assert.deepEqual([...bridge.archived], ["archived"]);
+});
+
 test("removing a missing duplicate in _unassigned preserves the live group mapping after restart", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "atme-duplicate-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -762,6 +803,90 @@ test("worker cleanup errors do not mask a successful prompt", async (t) => {
   }, "ok");
   assert.equal(result, "{}");
   assert.equal(sessions.list("child").length, 1);
+});
+
+test("legacy migration persists before retiring duplicates and leaves a retry path on archive failure", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-migration-commit-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { sessions } = await scopedSessions(dir, ["oc_a"]);
+  const old = "filter:explore:v3:old:oc_a";
+  const latest = "filter:explore:v3:member-profile:oc_a";
+  sessions.set(old, "old", "/tmp/x", { kind: "filter", chatId: "oc_a" });
+  sessions.get(old)!.updatedAt = 1;
+  sessions.set(latest, "latest", "/tmp/x", { kind: "filter", chatId: "oc_a" });
+  await sessions.flush();
+  const bridge = new Bridge();
+  const manager = lifecycleManager(sessions, bridge);
+  const flush = sessions.flush.bind(sessions);
+  sessions.flush = async () => { throw new Error("disk full"); };
+  await assert.rejects(manager.reconcileSessions(), /disk full/);
+  assert.equal(bridge.archived.size, 0);
+  sessions.flush = flush;
+  const archive = bridge.archiveSession.bind(bridge);
+  bridge.archiveSession = async () => { throw new Error("retry"); };
+  await manager.reconcileSessions();
+  assert.equal(sessions.get(old)?.sessionId, "old");
+  bridge.archiveSession = archive;
+  const second = await scopedSessions(dir, ["oc_a"]);
+  await lifecycleManager(second.sessions, bridge).reconcileSessions();
+  await filterClient(bridge, second.sessions).complete([], undefined, { chatId: "oc_a" });
+  assert.deepEqual(bridge.prompts, ["latest"]);
+  assert.deepEqual(bridge.cleared, []);
+  assert.deepEqual([...bridge.archived], ["old"]);
+  assert.equal(second.sessions.get(old), undefined);
+});
+
+test("a verified task lookup can migrate document selection without guessing the chat", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-task-lookup-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const sessions = new SessionStore(join(dir, "sessions.json"), logger);
+  sessions.set("filter:explore:v3:doc-select:task_42", "old", "/tmp/x", { kind: "filter", chatId: "doc-select:task_42" });
+  const manager = new SessionManager({
+    sessions, bridge: new Bridge() as never, logger,
+    config: { subagents: { maxChildrenGlobal: 2 } } as never, readOnlyPermission: [],
+    taskChatId: async id => id === "task_42" ? "oc_a" : undefined,
+  });
+  await manager.reconcileSessions();
+  assert.equal(sessions.get("filter:oc_a")?.sessionId, "old");
+});
+
+test("foreign mappings are not cleared, overwritten or retired by a local request", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-foreign-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { sessions } = await scopedSessions(dir, ["oc_a", "oc_b"]);
+  const bridge = new Bridge();
+  sessions.set("filter:oc_a", "other-chat", "/tmp/x", { kind: "filter", chatId: "oc_b" });
+  sessions.set("filter:oc_b", "other-dir", "/other", { kind: "filter", chatId: "oc_b" });
+  sessions.set("filter:explore:v3:default", "foreign-default", "/other", { kind: "filter", chatId: "default" });
+  await lifecycleManager(sessions, bridge).reconcileSessions();
+  const client = filterClient(bridge, sessions);
+  for (const chatId of ["oc_a", "oc_b"]) await assert.rejects(client.complete([], undefined, { chatId }), /scope/);
+  assert.equal(bridge.archived.size, 0);
+  assert.deepEqual(bridge.cleared, []);
+  assert.deepEqual(bridge.created, []);
+  assert.deepEqual(bridge.prompts, []);
+});
+
+test("relocating a mapping retains the source until the destination is durable", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-move-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { sessions, layout } = await scopedSessions(dir, ["oc_a"]);
+  const key = "filter:oc_a";
+  const source = new SessionStore(join(layout.unassignedPath(), "sessions.json"), logger);
+  source.set(key, "live", "/tmp/x", { kind: "filter", chatId: "oc_a", preserveHistory: true });
+  await source.flush();
+  await sessions.load();
+  const target = (sessions as any).store("oc_a") as SessionStore;
+  const flush = target.flush.bind(target);
+  target.flush = async () => { throw new Error("write failed"); };
+  sessions.set(key, "live", "/tmp/x", { kind: "filter", chatId: "oc_a" });
+  await assert.rejects(sessions.flush(), /write failed/);
+  assert.equal(sessions.storageEntries().find(item => item.dir === layout.unassignedPath())?.sessions.length, 1);
+  target.flush = flush;
+  await sessions.flush();
+  const restored = await scopedSessions(dir, ["oc_a"]);
+  assert.equal(restored.sessions.get(key)?.preserveHistory, true);
+  assert.equal(restored.sessions.list().length, 1);
 });
 
 test("replacing an orphan mapping moves the replacement and never resurrects the missing ID", async (t) => {

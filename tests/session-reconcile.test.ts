@@ -382,10 +382,7 @@ test("startup migration adopts the newest legacy per-chat mapping and archives d
     assert.equal(store.get("filter:explore:v3:old-model:default"), undefined);
     assert.equal(store.get("filter:compaction:v3:old-model:oc_chat"), undefined);
     assert.deepEqual(new Set(archived), new Set(["ses_old_member", "ses_default"]));
-    assert.deepEqual(
-      new Set(renamed.map((item) => `${item.id}:${item.title}`)),
-      new Set(["ses_new_file:atme:filter:oc_chat", "ses_old_core:atme:core:oc_chat"]),
-    );
+    assert.deepEqual(renamed, []);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

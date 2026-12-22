@@ -344,7 +344,7 @@ test("persistent filter client aborts a busy session and reuses it instead of re
   assert.equal(bridge.deleted.length, 0);
 });
 
-test("persistent filter client replaces the session when clearing messages fails", async () => {
+test("persistent filter client defers a prompt when clearing messages fails", async () => {
   const bridge = new Bridge();
   let failClear = false;
   const originalClear = bridge.clearSessionMessages.bind(bridge);
@@ -360,9 +360,24 @@ test("persistent filter client replaces the session when clearing messages fails
   });
   await client.complete([{ role: "user", content: "a" }], undefined, { sessionKey: "oc_1" });
   failClear = true;
-  await client.complete([{ role: "user", content: "b" }], undefined, { sessionKey: "oc_1" });
-  assert.equal(bridge.created.length, 2);
-  assert.deepEqual(bridge.archived, ["ses_1"]);
-  assert.equal(bridge.deleted.length, 0);
-  assert.equal(bridge.prompts.at(-1), "ses_2");
+  await assert.rejects(client.complete([{ role: "user", content: "b" }], undefined, { sessionKey: "oc_1" }), /delete session message failed/);
+  assert.deepEqual(bridge.prompts, ["ses_1"]);
+  failClear = false;
+  await client.complete([], undefined, { sessionKey: "oc_1" });
+  assert.equal(bridge.created.length, 1);
+  assert.deepEqual(bridge.archived, []);
+  assert.deepEqual(bridge.deleted, []);
+  assert.deepEqual(bridge.prompts, ["ses_1", "ses_1"]);
+});
+
+test("OpenCode default model still shares one chat filter session", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-default-model-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const bridge = new Bridge();
+  const runtime = new ProxyRuntime({ platform: adapter(), bridge, loaded: config(dir) });
+  const { llm } = runtime as unknown as { llm: OpenCodeLlmClient };
+  await llm.complete([], undefined, { chatId: "oc_1" });
+  await llm.complete([], undefined, { chatId: "oc_1" });
+  assert.deepEqual(bridge.created, ["atme:filter:oc_1"]);
+  assert.deepEqual(bridge.deleted, []);
 });

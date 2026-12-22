@@ -13,6 +13,8 @@ export interface SessionMeta {
   permissionKey?: string;
   agentKey?: string;
   modelKey?: string;
+  preserveHistory?: boolean;
+  protectedMessageIds?: string[];
   createdAt?: number;
   archivedAt?: number;
 }
@@ -31,6 +33,7 @@ interface SessionFile {
 }
 
 function normalizeSessionKey(key: string): string {
+  if (/^(?:filter|core):/.test(key)) return key;
   return key
     .replace(/:p[0-9a-f]+(?=(?::|$))/gi, "")
     .replace(/:e\d+(?=(?::web(?::fetch)?|:active)?$)/gi, "");
@@ -43,29 +46,46 @@ export interface LegacyLlmSessionKey {
   targetKey: string;
 }
 
-export function parseLegacyLlmSessionKey(key: string): LegacyLlmSessionKey | undefined {
-  if (!key.startsWith("filter:")) return undefined;
-  const marker = ":v3:";
-  const index = key.lastIndexOf(marker);
-  if (index < 0) return undefined;
-  const head = key.slice("filter:".length, index);
-  if (!head) return undefined;
-  const role: "filter" | "core" = head === "compaction" ? "core" : "filter";
-  if (role === "filter" && head !== "explore" && !head.startsWith("explore:")) {
-    // Unknown legacy role namespace: keep it out of automatic migration.
-    return undefined;
+export function parseLegacyLlmSessionKey(
+  key: string,
+  taskChatId?: string,
+): LegacyLlmSessionKey | undefined {
+  const match = /^filter:(explore|compaction):v3:(.+)$/.exec(key);
+  if (!match) return undefined;
+  const role = match[1] === "compaction" ? "core" : "filter";
+  const parts = match[2]!.split(":");
+  const scope = parts.at(-2);
+  let chatId = parts.at(-1);
+  // Old map/reduce keys end in a batch number or 'reduce', not a chat ID.
+  if (parts.includes("doc-summary")) {
+    if (parts.at(-3) !== "doc-summary" || !/^(?:[0-9]+|reduce)$/.test(chatId ?? "")) return;
+    chatId = scope;
+  } else if (scope === "doc-select") {
+    chatId = taskChatId;
+  } else if (parts.length > 2 && scope !== "member-profile" && scope !== "file-gate") {
+    return;
   }
-  const tail = key.slice(index + marker.length);
-  if (!tail) return undefined;
-  const chatId = tail.slice(tail.lastIndexOf(":") + 1);
-  if (!chatId) return undefined;
+  if (!chatId) return;
   const defaultScoped = chatId === "default";
-  return {
-    role,
-    chatId,
-    defaultScoped,
-    targetKey: defaultScoped ? "" : `${role}:${chatId}`,
-  };
+  return { role, chatId, defaultScoped, targetKey: defaultScoped ? "" : `${role}:${chatId}` };
+}
+
+export async function legacySessionOwner(
+  key: string,
+  record: SessionRecord,
+  lookup?: (taskId: string) => Promise<string | undefined>,
+): Promise<LegacyLlmSessionKey | undefined> {
+  if (record.kind !== "filter" && record.kind !== "core") return;
+  const task = /:doc-select:([^:]+)$/.exec(key);
+  const info = parseLegacyLlmSessionKey(key, task ? await lookup?.(task[1]!) : undefined);
+  if (!info) return;
+  const owner = record.chatId;
+  if (!owner || owner === info.chatId) return info;
+  // Some previous versions stored the whole scoped suffix as the chat ID.
+  if (key.endsWith(`:${owner}`) && /^(?:doc-select|doc-summary|member-profile|file-gate):/.test(owner)) {
+    return info;
+  }
+  return;
 }
 
 export class SessionStore {
@@ -115,6 +135,9 @@ export class SessionStore {
               ? { permissionKey: value.permissionKey }
               : {}),
             ...(typeof value.agentKey === "string" ? { agentKey: value.agentKey } : {}),
+            ...(Array.isArray(value.protectedMessageIds) && value.protectedMessageIds.every(id => typeof id === "string")
+              ? { protectedMessageIds: value.protectedMessageIds } : {}),
+            ...(value.preserveHistory === true ? { preserveHistory: true } : {}),
             ...(typeof value.modelKey === "string" ? { modelKey: value.modelKey } : {}),
             ...(typeof value.archivedAt === "number" ? { archivedAt: value.archivedAt } : {}),
           };
@@ -168,6 +191,9 @@ export class SessionStore {
       ...(meta?.agentKey ?? previous?.agentKey
         ? { agentKey: meta?.agentKey ?? previous?.agentKey }
         : {}),
+      ...(meta?.protectedMessageIds ?? previous?.protectedMessageIds
+        ? { protectedMessageIds: meta?.protectedMessageIds ?? previous?.protectedMessageIds } : {}),
+      ...(meta?.preserveHistory ?? previous?.preserveHistory ? { preserveHistory: true } : {}),
       ...(meta?.modelKey ?? previous?.modelKey
         ? { modelKey: meta?.modelKey ?? previous?.modelKey }
         : {}),
