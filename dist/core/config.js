@@ -257,6 +257,7 @@ const MemorySchema = z
     includeInAnalysis: z.boolean().default(true),
     autoExtractFromMentions: z.boolean().default(true),
     autoExtractFromAnalysis: z.boolean().default(true),
+    consolidateEveryHours: z.number().min(0).max(720).optional(),
 })
     .default({});
 const TaskArchiveSchema = z

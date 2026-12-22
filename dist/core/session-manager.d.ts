@@ -72,6 +72,24 @@ export interface SessionManagerOptions {
         sessionId: string;
     }): void | Promise<void>;
     beforeCompact?(sessionId: string, directory: string): Promise<void>;
+    onSessionMemory?(input: {
+        sessionId: string;
+        directory: string;
+        role: string;
+        chatId?: string;
+        taskId?: string;
+        model?: {
+            providerID: string;
+            modelID: string;
+        };
+        signal?: AbortSignal;
+        messages: Array<{
+            id: string;
+            role: "user" | "assistant" | "other";
+            text: string;
+            at: number;
+        }>;
+    }): Promise<void> | void;
     subscribeSessionText?(sessionId: string, listener: (text: string) => void): () => void;
     canSpendTokens?(): boolean;
     onTokenUsage?(input: {
@@ -88,15 +106,21 @@ export declare class SessionManager {
     private readonly workerLocks;
     private readonly taskChildCounts;
     private readonly promptCounts;
+    private readonly pendingCompactionReasons;
+    private providerContextLimits?;
+    private readonly sessionModels;
     private readonly childSlots;
     private readonly visionSlots;
     private lastLegacyFilterSweepAt;
     constructor(options: SessionManagerOptions);
+    requestCompaction(chatId: string, reason: string): void;
     prompt(sessionId: string, input: SessionPromptInput, meta?: {
         role: string;
         chatId?: string;
         taskId?: string;
     }): Promise<string>;
+    private promptOnce;
+    private shouldCompactSession;
     private probeSession;
     private sessionKey;
     private permissionKey;
@@ -110,7 +134,16 @@ export declare class SessionManager {
     createGroupSession(platform: string, chatId: string, directory: string, conversationId?: string, title?: string): Promise<string>;
     private workerKey;
     createWorkerSession(input: WorkerInput): Promise<string>;
+    readSessionContext(sessionId: string, directory?: string): Promise<Array<{
+        id: string;
+        role: "user" | "assistant" | "other";
+        text: string;
+        at: number;
+    }>>;
     private maybeCompactSession;
+    private loadProviderContextLimits;
+    private resolveSessionModel;
+    private resolveContextLimit;
     private abortOnPromptFailure;
     private waitForSessionIdle;
     runWorker(input: WorkerInput, promptText: WorkerPrompt, signal?: AbortSignal, attachments?: PromptAttachment[]): Promise<string>;
@@ -129,6 +162,9 @@ export declare class SessionManager {
         release: () => void;
     }>;
     archiveTaskChildren(taskId: string): Promise<void>;
+    private archiveRemoteSession;
+    private renameLegacySession;
+    migrateLegacySessions(): Promise<number>;
     reconcileSessions(): Promise<number>;
     private sweepLegacyFilterSessions;
     sweepSessions(): Promise<void>;

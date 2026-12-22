@@ -1086,6 +1086,7 @@ export declare const AppConfigSchema: z.ZodObject<{
         includeInAnalysis: z.ZodDefault<z.ZodBoolean>;
         autoExtractFromMentions: z.ZodDefault<z.ZodBoolean>;
         autoExtractFromAnalysis: z.ZodDefault<z.ZodBoolean>;
+        consolidateEveryHours: z.ZodOptional<z.ZodNumber>;
     }, "strip", z.ZodTypeAny, {
         enabled: boolean;
         ttlDays: number;
@@ -1097,6 +1098,7 @@ export declare const AppConfigSchema: z.ZodObject<{
         injectMaxChars: number;
         autoExtractFromMentions: boolean;
         autoExtractFromAnalysis: boolean;
+        consolidateEveryHours?: number | undefined;
     }, {
         enabled?: boolean | undefined;
         ttlDays?: number | undefined;
@@ -1108,6 +1110,7 @@ export declare const AppConfigSchema: z.ZodObject<{
         injectMaxChars?: number | undefined;
         autoExtractFromMentions?: boolean | undefined;
         autoExtractFromAnalysis?: boolean | undefined;
+        consolidateEveryHours?: number | undefined;
     }>>;
     project: z.ZodDefault<z.ZodObject<{
         mode: z.ZodDefault<z.ZodEnum<["auto", "explicit"]>>;
@@ -1702,6 +1705,7 @@ export declare const AppConfigSchema: z.ZodObject<{
         injectMaxChars: number;
         autoExtractFromMentions: boolean;
         autoExtractFromAnalysis: boolean;
+        consolidateEveryHours?: number | undefined;
     };
     botReply: {
         enabled: boolean;
@@ -2114,6 +2118,7 @@ export declare const AppConfigSchema: z.ZodObject<{
         injectMaxChars?: number | undefined;
         autoExtractFromMentions?: boolean | undefined;
         autoExtractFromAnalysis?: boolean | undefined;
+        consolidateEveryHours?: number | undefined;
     } | undefined;
     botReply?: {
         enabled?: boolean | undefined;

@@ -68,7 +68,7 @@ export class IntentService {
                     role: "user",
                     content: JSON.stringify({ text: message.text, recent }),
                 },
-            ], signal);
+            ], signal, { sessionKey: message.chat.id, chatId: message.chat.id });
             const parsed = parseJsonLoose(completion.text);
             const action = parsed?.action;
             if (action === "hold" || action === "task" || action === "question" || action === "chat") {
@@ -121,7 +121,7 @@ export class IntentService {
                     role: "user",
                     content: JSON.stringify({ task: taskTitle, message: message.text }),
                 },
-            ]);
+            ], undefined, { sessionKey: message.chat.id, chatId: message.chat.id });
             const parsed = parseJsonLoose(completion.text);
             if (parsed?.reply === true && typeof parsed.text === "string" && parsed.text.trim()) {
                 return { reply: true, text: parsed.text.trim(), reason: String(parsed.reason ?? "") };
@@ -179,7 +179,7 @@ export class IntentService {
                 history: recent,
                 profile,
                 allowNoReply: config.botReply.allowNoReply,
-            }), signal);
+            }), signal, { sessionKey: message.chat.id, chatId: message.chat.id });
             this.options.logger.info("bot intent llm done", {
                 messageId: message.messageId,
                 chars: completion.text.length,

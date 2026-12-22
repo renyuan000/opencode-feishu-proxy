@@ -17,12 +17,22 @@ export interface SessionCreateInput {
     }>;
     signal?: AbortSignal;
 }
+export interface SessionContextMessage {
+    id: string;
+    role: "user" | "assistant" | "other";
+    text: string;
+    at: number;
+}
 export interface SessionInfo {
     id: string;
     title: string;
     directory: string;
     parentID?: string;
     timeArchived?: number;
+    model?: {
+        providerID: string;
+        modelID: string;
+    };
 }
 export interface AssistantMessageResult {
     state: "none" | "running" | "completed" | "aborted";
@@ -47,6 +57,7 @@ export interface PromptUsage {
     totalTokens: number;
     cacheRead?: number;
     cacheWrite?: number;
+    contextTokens?: number;
 }
 export interface PromptResult {
     text: string;
@@ -79,10 +90,12 @@ export interface OpenCodeBridge {
     }>;
     getSession?(sessionId: string, directory?: string): Promise<SessionInfo | undefined>;
     archiveSession?(sessionId: string, directory?: string): Promise<void>;
+    renameSession?(sessionId: string, title: string, directory?: string): Promise<void>;
     summarizeSession?(sessionId: string, model?: {
         providerID: string;
         modelID: string;
     }, directory?: string): Promise<void>;
+    readSessionContext?(sessionId: string, directory?: string): Promise<SessionContextMessage[]>;
     listChildren?(sessionId: string, directory?: string): Promise<SessionInfo[]>;
     abort?(sessionId: string, directory?: string): Promise<void>;
     readLastAssistantMessage?(sessionId: string, directory?: string): Promise<AssistantMessageResult>;
@@ -119,6 +132,7 @@ export declare class HttpOpenCodeBridge implements OpenCodeBridge {
         providerID: string;
         modelID: string;
     }, directory?: string): Promise<void>;
+    readSessionContext(sessionId: string, _directory?: string): Promise<SessionContextMessage[]>;
     updatePermission(sessionId: string, permission: Array<{
         permission: string;
         pattern: string;
@@ -131,6 +145,7 @@ export declare class HttpOpenCodeBridge implements OpenCodeBridge {
     }): Promise<void>;
     getSession(sessionId: string, directory?: string): Promise<SessionInfo | undefined>;
     archiveSession(sessionId: string, directory?: string): Promise<void>;
+    renameSession(sessionId: string, title: string, directory?: string): Promise<void>;
     listChildren(sessionId: string, directory?: string): Promise<SessionInfo[]>;
     deleteSession(sessionId: string): Promise<void>;
     sessionStatuses(): Promise<Record<string, "idle" | "busy" | "retry" | "unknown">>;
@@ -160,6 +175,7 @@ export declare class InjectedOpenCodeBridge implements OpenCodeBridge {
     createSession(input: SessionCreateInput): Promise<string>;
     prompt(sessionId: string, input: SessionPromptInput): Promise<string>;
     promptWithUsage(sessionId: string, input: SessionPromptInput): Promise<PromptResult>;
+    readSessionContext(sessionId: string, _directory?: string): Promise<SessionContextMessage[]>;
     updatePermission(sessionId: string, permission: Array<{
         permission: string;
         pattern: string;
@@ -172,6 +188,7 @@ export declare class InjectedOpenCodeBridge implements OpenCodeBridge {
     }): Promise<void>;
     getSession(sessionId: string, directory?: string): Promise<SessionInfo | undefined>;
     archiveSession(sessionId: string, directory?: string): Promise<void>;
+    renameSession(sessionId: string, title: string, directory?: string): Promise<void>;
     listChildren(sessionId: string, directory?: string): Promise<SessionInfo[]>;
     deleteSession(sessionId: string): Promise<void>;
     sessionStatuses(): Promise<Record<string, "idle" | "busy" | "retry" | "unknown">>;

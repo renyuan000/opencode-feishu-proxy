@@ -7,6 +7,7 @@ export interface WorkspaceAdminServiceOptions {
     configPath?: string;
     groupWorkspace: GroupWorkspaceManager;
     groupKnowledge: ScopedGroupKnowledge;
+    onDirectionChanged?(chatId: string, reason: string): Promise<void> | void;
     ensureWorkspace(chatId: string, name?: string, project?: {
         primary?: string[];
         core?: string[];

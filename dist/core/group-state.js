@@ -580,16 +580,35 @@ export class ScopedSessions {
         this.logger = logger;
     }
     async load() {
+        const dirs = new Set();
         for (const info of this.layout.all())
-            await this.store(info.chatId).load();
+            dirs.add(this.layout.dirFor(info.chatId));
+        dirs.add(this.layout.unassignedPath());
+        try {
+            for (const entry of await readdir(this.layout.rootPath(), { withFileTypes: true })) {
+                if (entry.isDirectory())
+                    dirs.add(join(this.layout.rootPath(), entry.name));
+            }
+        }
+        catch {
+            // The root may not exist yet; group directories are still loaded above.
+        }
+        for (const dir of dirs)
+            await this.storeForDir(dir).load();
     }
-    store(chatId) {
-        const existing = this.stores.get(chatId);
+    storeForDir(dir) {
+        const existing = this.stores.get(dir);
         if (existing)
             return existing;
-        const store = new SessionStore(join(chatId ? this.layout.dirFor(chatId) : this.layout.unassignedPath(), "sessions.json"), this.logger);
-        this.stores.set(chatId, store);
+        const store = new SessionStore(join(dir, "sessions.json"), this.logger);
+        this.stores.set(dir, store);
         return store;
+    }
+    dirForChat(chatId) {
+        return chatId ? this.layout.dirFor(chatId) : this.layout.unassignedPath();
+    }
+    store(chatId) {
+        return this.storeForDir(this.dirForChat(chatId));
     }
     get(key) {
         for (const store of this.stores.values()) {
@@ -602,10 +621,30 @@ export class ScopedSessions {
     set(key, sessionId, directory, meta) {
         const existingChatId = this.get(key)?.chatId;
         const chatId = meta?.chatId ?? existingChatId ?? (key.includes("feishu:") ? chatIdOf(key) : "");
-        this.store(chatId).set(key, sessionId, directory, { ...meta, ...(chatId ? { chatId } : {}) });
+        const dir = this.dirForChat(chatId);
+        const store = this.storeForDir(dir);
+        for (const [storeDir, other] of this.stores) {
+            if (storeDir !== dir)
+                other.delete(key);
+        }
+        store.set(key, sessionId, directory, { ...meta, ...(chatId ? { chatId } : {}) });
     }
     list(kind) {
         return [...this.stores.values()].flatMap((store) => store.list(kind));
+    }
+    directoryFor(chatId) {
+        return this.dirForChat(chatId ?? "");
+    }
+    storageEntries() {
+        const chatByDir = new Map();
+        for (const info of this.layout.all())
+            chatByDir.set(info.dir, info.chatId);
+        return [...this.stores.entries()].map(([dir, store]) => ({
+            dir,
+            file: join(dir, "sessions.json"),
+            ...(chatByDir.get(dir) ? { chatId: chatByDir.get(dir) } : {}),
+            sessions: store.list(),
+        }));
     }
     delete(key) {
         for (const store of this.stores.values())

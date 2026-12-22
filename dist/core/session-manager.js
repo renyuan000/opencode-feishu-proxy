@@ -1,5 +1,7 @@
+import { parseLegacyLlmSessionKey } from "./session-store.js";
 import { Semaphore } from "./rate-limit.js";
 import { toErrorMessage } from "./util.js";
+const COMPACT_CONTEXT_RATIO = 0.75;
 export class SessionManager {
     options;
     coordinatorLocks = new Map();
@@ -7,6 +9,9 @@ export class SessionManager {
     workerLocks = new Map();
     taskChildCounts = new Map();
     promptCounts = new Map();
+    pendingCompactionReasons = new Map();
+    providerContextLimits;
+    sessionModels = new Map();
     childSlots;
     visionSlots;
     lastLegacyFilterSweepAt = 0;
@@ -15,10 +20,29 @@ export class SessionManager {
         this.childSlots = new Semaphore(options.config.subagents.maxChildrenGlobal);
         this.visionSlots = new Semaphore(Math.min(2, options.config.subagents.maxChildrenGlobal));
     }
+    requestCompaction(chatId, reason) {
+        if (!chatId)
+            return;
+        this.pendingCompactionReasons.set(chatId, reason);
+    }
     async prompt(sessionId, input, meta = { role: "session" }) {
         if (this.options.canSpendTokens && !this.options.canSpendTokens()) {
             throw new Error("今日 token 预算已用完（budget.maxTokensPerDay），已停止新的模型调用。");
         }
+        const result = await this.promptOnce(sessionId, input, meta);
+        if (this.shouldCompactSession(sessionId)) {
+            await this.maybeCompactSession(sessionId, input.directory, {
+                role: meta.role,
+                ...(meta.chatId ? { chatId: meta.chatId } : {}),
+                ...(meta.taskId ? { taskId: meta.taskId } : {}),
+                ...(input.model ? { model: input.model } : {}),
+                ...(input.signal ? { signal: input.signal } : {}),
+                ...(result.usage ? { usage: result.usage } : {}),
+            });
+        }
+        return result.text;
+    }
+    async promptOnce(sessionId, input, meta) {
         if (this.options.bridge.promptWithUsage) {
             const result = await this.options.bridge.promptWithUsage(sessionId, input);
             this.options.onTokenUsage?.({
@@ -27,9 +51,13 @@ export class SessionManager {
                 ...(meta.taskId ? { taskId: meta.taskId } : {}),
                 usage: result.usage,
             });
-            return result.text;
+            return result;
         }
-        return this.options.bridge.prompt(sessionId, input);
+        return { text: await this.options.bridge.prompt(sessionId, input) };
+    }
+    shouldCompactSession(sessionId) {
+        return this.options.sessions.list().some(([, record]) => record.sessionId === sessionId &&
+            (record.kind === "coordinator" || record.kind === "group" || record.kind === "worker"));
     }
     async probeSession(sessionId, directory) {
         const probe = this.options.bridge.getSession;
@@ -210,11 +238,13 @@ export class SessionManager {
                     });
                 }
                 else {
-                    this.options.logger.warn("session probe reported unavailable; keeping mapping", {
+                    this.options.logger.warn(alive
+                        ? "coordinator session archived; recreating session"
+                        : "coordinator session confirmed missing; recreating session", {
                         sessionId: existing.sessionId,
-                        archived: Boolean(alive?.timeArchived),
+                        reason: alive ? "archived" : "confirmed_missing",
                     });
-                    return existing.sessionId;
+                    replaced = existing;
                 }
             }
             const sessionId = await this.options.bridge.createSession({
@@ -276,11 +306,13 @@ export class SessionManager {
                     });
                 }
                 else {
-                    this.options.logger.warn("session probe reported unavailable; keeping mapping", {
+                    this.options.logger.warn(alive
+                        ? "group session archived; recreating session"
+                        : "group session confirmed missing; recreating session", {
                         sessionId: existing.sessionId,
-                        archived: Boolean(alive?.timeArchived),
+                        reason: alive ? "archived" : "confirmed_missing",
                     });
-                    return existing.sessionId;
+                    replaced = existing;
                 }
             }
             const sessionId = await this.options.bridge.createSession({
@@ -421,20 +453,14 @@ export class SessionManager {
                 }
             }
             else {
-                this.options.logger.warn("session probe reported unavailable; keeping mapping", {
+                this.options.logger.warn(alive
+                    ? "worker session archived; recreating session"
+                    : "worker session confirmed missing; recreating session", {
                     sessionId: existing.sessionId,
-                    archived: Boolean(alive?.timeArchived),
+                    role: input.role,
+                    reason: alive ? "archived" : "confirmed_missing",
                 });
-                if (input.taskId) {
-                    await this.options.linkTaskSession?.({
-                        chatId: input.chatId,
-                        taskId: input.taskId,
-                        role: input.role,
-                        sessionId: existing.sessionId,
-                    });
-                }
-                await input.onSession?.(existing.sessionId);
-                return existing.sessionId;
+                replaced = existing;
             }
         }
         else if (existing) {
@@ -473,39 +499,144 @@ export class SessionManager {
             await this.retireSession(replaced, sessionId, "worker_session_replaced");
         return sessionId;
     }
-    async maybeCompactSession(sessionId, input) {
+    async readSessionContext(sessionId, directory) {
+        if (!this.options.bridge.readSessionContext)
+            return [];
+        return this.options.bridge.readSessionContext(sessionId, directory);
+    }
+    async maybeCompactSession(sessionId, directory, input) {
         const count = (this.promptCounts.get(sessionId) ?? 0) + 1;
-        const threshold = this.options.config.opencode.compactEveryPrompts ?? 12;
-        if (count < threshold) {
-            this.promptCounts.set(sessionId, count);
-            return;
+        this.promptCounts.set(sessionId, count);
+        const directionReason = input.chatId && input.role !== "analysis" && input.role !== "review" && input.role !== "session_memory"
+            ? this.pendingCompactionReasons.get(input.chatId)
+            : undefined;
+        const threshold = this.options.config.opencode.compactEveryPrompts;
+        let compactReason;
+        if (directionReason) {
+            compactReason = directionReason;
         }
+        else if (threshold !== undefined && count >= threshold) {
+            compactReason = `prompts=${count}`;
+        }
+        else {
+            const contextTokens = input.usage?.contextTokens;
+            if (contextTokens !== undefined && contextTokens > 0) {
+                const contextLimit = await this.resolveContextLimit(sessionId, directory, input.model);
+                if (contextLimit && contextTokens >= Math.floor(contextLimit * COMPACT_CONTEXT_RATIO)) {
+                    compactReason = `context=${contextTokens}/${contextLimit}`;
+                }
+            }
+        }
+        if (!compactReason)
+            return;
         if (!this.options.bridge.summarizeSession) {
             this.options.logger.warn("session compaction unavailable", {
                 sessionId,
                 role: input.role,
             });
-            this.promptCounts.set(sessionId, count);
+            return;
+        }
+        let consolidated = false;
+        try {
+            if (this.options.onSessionMemory) {
+                // Read the session's persisted active context only; never write memory
+                // back into the OpenCode session context.
+                const messages = await this.readSessionContext(sessionId, directory);
+                await this.options.onSessionMemory({
+                    sessionId,
+                    directory,
+                    role: input.role,
+                    ...(input.chatId ? { chatId: input.chatId } : {}),
+                    ...(input.taskId ? { taskId: input.taskId } : {}),
+                    ...(input.model ? { model: input.model } : {}),
+                    ...(input.signal ? { signal: input.signal } : {}),
+                    messages,
+                });
+                consolidated = true;
+            }
+        }
+        catch (error) {
+            this.options.logger.warn("pre-compaction memory consolidation failed; skipping compaction", {
+                sessionId,
+                role: input.role,
+                error: toErrorMessage(error),
+            });
             return;
         }
         try {
-            await this.options.beforeCompact?.(sessionId, input.directory);
-            await this.options.bridge.summarizeSession(sessionId, input.model, input.directory);
+            await this.options.beforeCompact?.(sessionId, directory);
+            await this.options.bridge.summarizeSession(sessionId, input.model, directory);
             this.promptCounts.set(sessionId, 0);
+            if (directionReason && input.chatId)
+                this.pendingCompactionReasons.delete(input.chatId);
             this.options.logger.info("session compacted", {
                 sessionId,
                 role: input.role,
-                prompts: count,
+                reason: compactReason,
+                memoryConsolidated: consolidated,
             });
         }
         catch (error) {
-            this.promptCounts.set(sessionId, count);
             this.options.logger.warn("session compaction failed", {
                 sessionId,
                 role: input.role,
                 error: toErrorMessage(error),
             });
         }
+    }
+    async loadProviderContextLimits() {
+        if (this.providerContextLimits)
+            return this.providerContextLimits;
+        const client = this.options.bridge.getClient?.();
+        if (typeof client?.provider?.list !== "function")
+            return undefined;
+        try {
+            const result = await client.provider.list({});
+            if (result?.error || !result?.data)
+                return undefined;
+            const limits = new Map();
+            for (const provider of result.data.all ?? []) {
+                const providerId = typeof provider?.id === "string" ? provider.id : undefined;
+                if (!providerId)
+                    continue;
+                for (const [key, model] of Object.entries(provider.models ?? {})) {
+                    const raw = model;
+                    const modelId = typeof raw?.id === "string" ? raw.id : key;
+                    const context = Number(raw?.limit?.context);
+                    if (Number.isFinite(context) && context > 0) {
+                        limits.set(`${providerId}/${modelId}`, context);
+                    }
+                }
+            }
+            this.providerContextLimits = limits;
+            return limits;
+        }
+        catch (error) {
+            this.options.logger.debug("failed to resolve provider context limits", {
+                error: toErrorMessage(error),
+            });
+            return undefined;
+        }
+    }
+    async resolveSessionModel(sessionId, directory, explicit) {
+        if (explicit)
+            return explicit;
+        const cached = this.sessionModels.get(sessionId);
+        if (cached && Date.now() - cached.at < 5 * 60_000)
+            return cached.model;
+        const probe = await this.probeSession(sessionId, directory);
+        const model = probe && typeof probe === "object" && "model" in probe
+            ? probe.model
+            : undefined;
+        this.sessionModels.set(sessionId, { model, at: Date.now() });
+        return model;
+    }
+    async resolveContextLimit(sessionId, directory, explicitModel) {
+        const model = await this.resolveSessionModel(sessionId, directory, explicitModel);
+        if (!model)
+            return undefined;
+        const limits = await this.loadProviderContextLimits();
+        return limits?.get(`${model.providerID}/${model.modelID}`);
     }
     async abortOnPromptFailure(sessionId, directory) {
         if (!this.options.bridge.abort)
@@ -632,7 +763,6 @@ export class SessionManager {
             finally {
                 unsubscribeText?.();
             }
-            await this.maybeCompactSession(sessionId, input);
             if (input.contextKey) {
                 this.options.sessions.set(key, sessionId, input.directory, {
                     kind: "worker",
@@ -872,10 +1002,121 @@ export class SessionManager {
         }
         await this.options.sessions.flush();
     }
+    async archiveRemoteSession(record, reason) {
+        if (!this.options.bridge.archiveSession)
+            return;
+        try {
+            await this.options.bridge.archiveSession(record.sessionId, record.directory);
+        }
+        catch (error) {
+            this.options.logger.warn("failed to archive superseded session", {
+                sessionId: record.sessionId,
+                reason,
+                error: toErrorMessage(error),
+            });
+        }
+    }
+    async renameLegacySession(record, targetKey) {
+        if (!this.options.bridge.renameSession)
+            return;
+        const prefix = this.options.config.opencode?.sessionTitlePrefix ?? "atme";
+        try {
+            await this.options.bridge.renameSession(record.sessionId, `${prefix}:${targetKey}`, record.directory);
+        }
+        catch (error) {
+            this.options.logger.warn("failed to rename legacy session title", {
+                sessionId: record.sessionId,
+                targetKey,
+                error: toErrorMessage(error),
+            });
+        }
+    }
+    async migrateLegacySessions() {
+        let changed = 0;
+        const legacyByTarget = new Map();
+        for (const [key, record] of this.options.sessions.list()) {
+            if ((record.kind === "filter" || record.kind === "core") &&
+                (record.chatId === "default" || key.endsWith(":default"))) {
+                await this.archiveRemoteSession(record, "legacy_default");
+                this.options.sessions.delete(key);
+                changed += 1;
+                this.options.logger.warn("removed legacy global default llm session mapping", {
+                    key,
+                    sessionId: record.sessionId,
+                });
+                continue;
+            }
+            const info = parseLegacyLlmSessionKey(key);
+            if (!info)
+                continue;
+            if (info.defaultScoped) {
+                await this.archiveRemoteSession(record, "legacy_default");
+                this.options.sessions.delete(key);
+                changed += 1;
+                this.options.logger.warn("removed legacy global default llm session mapping", {
+                    key,
+                    sessionId: record.sessionId,
+                });
+                continue;
+            }
+            const list = legacyByTarget.get(info.targetKey) ?? [];
+            list.push({ key, record, role: info.role, chatId: info.chatId });
+            legacyByTarget.set(info.targetKey, list);
+        }
+        for (const [targetKey, entries] of legacyByTarget) {
+            const existing = this.options.sessions.get(targetKey);
+            const sorted = [...entries].sort((a, b) => (b.record.updatedAt ?? 0) - (a.record.updatedAt ?? 0));
+            const winner = sorted[0];
+            const existingUpdated = existing?.updatedAt ?? -1;
+            const winnerUpdated = winner.record.updatedAt ?? 0;
+            let keptSessionId = existing?.sessionId;
+            if (existing && existingUpdated >= winnerUpdated) {
+                // Existing clean mapping is newer; keep it and archive legacy extras.
+            }
+            else {
+                this.options.sessions.set(targetKey, winner.record.sessionId, winner.record.directory, {
+                    kind: winner.role,
+                    chatId: winner.chatId,
+                    ...(winner.record.conversationId ? { conversationId: winner.record.conversationId } : {}),
+                    ...(winner.record.modelKey ? { modelKey: winner.record.modelKey } : {}),
+                    ...(winner.record.createdAt ? { createdAt: winner.record.createdAt } : {}),
+                });
+                keptSessionId = winner.record.sessionId;
+                changed += 1;
+                await this.renameLegacySession(winner.record, targetKey);
+                this.options.logger.info("migrated legacy llm session mapping", {
+                    to: targetKey,
+                    from: winner.key,
+                    sessionId: winner.record.sessionId,
+                });
+            }
+            if (existing && keptSessionId !== existing.sessionId) {
+                await this.archiveRemoteSession(existing, `superseded_by:${targetKey}`);
+            }
+            const archivedIds = new Set();
+            for (const entry of entries) {
+                if (entry.record.sessionId === keptSessionId)
+                    continue;
+                if (archivedIds.has(entry.record.sessionId))
+                    continue;
+                archivedIds.add(entry.record.sessionId);
+                await this.archiveRemoteSession(entry.record, `superseded_by:${targetKey}`);
+            }
+            for (const entry of entries) {
+                if (!this.options.sessions.get(entry.key))
+                    continue;
+                this.options.sessions.delete(entry.key);
+                changed += 1;
+            }
+        }
+        if (changed > 0)
+            await this.options.sessions.flush();
+        return changed;
+    }
     async reconcileSessions() {
+        let removed = await this.migrateLegacySessions();
         if (!this.options.bridge.getSession)
-            return 0;
-        let removed = 0;
+            return removed;
         for (const [key, record] of this.options.sessions.list()) {
             const probe = await this.probeSession(record.sessionId, record.directory);
             if (probe !== undefined)
@@ -901,18 +1142,34 @@ export class SessionManager {
         if (typeof sessionClient?.list !== "function")
             return 0;
         const prefix = this.options.config.opencode?.sessionTitlePrefix ?? "atme";
-        const search = `${prefix}:filter:`;
-        let result;
-        try {
-            result = await sessionClient.list({ search, limit: 200 });
+        const searches = [`${prefix}:filter:`, `${prefix}:core:`];
+        const listed = new Map();
+        for (const search of searches) {
+            let result;
+            try {
+                result = await sessionClient.list({ search, limit: 200 });
+            }
+            catch (error) {
+                this.options.logger.warn("legacy llm session list failed", {
+                    search,
+                    error: toErrorMessage(error),
+                });
+                continue;
+            }
+            if (result?.error || !Array.isArray(result?.data))
+                continue;
+            for (const raw of result.data) {
+                if (typeof raw?.id !== "string" || typeof raw?.title !== "string")
+                    continue;
+                const title = raw.title;
+                const ephemeral = searches.some((item) => title.startsWith(item)) &&
+                    /:\d{10,}$/.test(title);
+                if (!ephemeral)
+                    continue;
+                listed.set(raw.id, raw);
+            }
         }
-        catch (error) {
-            this.options.logger.warn("legacy filter session list failed", {
-                error: toErrorMessage(error),
-            });
-            return 0;
-        }
-        if (result?.error || !Array.isArray(result?.data))
+        if (listed.size === 0)
             return 0;
         const stored = new Set(this.options.sessions.list().map(([, record]) => record.sessionId));
         const active = new Set((this.options.bridge.activePrompts?.() ?? []).map((item) => item.sessionId));
@@ -922,10 +1179,8 @@ export class SessionManager {
         const deleteMs = (this.options.config.subagents?.deleteAfterDays ?? 30) * 86_400_000;
         let archived = 0;
         let deleted = 0;
-        for (const raw of result.data) {
+        for (const raw of listed.values()) {
             if (typeof raw?.id !== "string" || typeof raw?.title !== "string")
-                continue;
-            if (!raw.title.startsWith(search) || !/:\d{10,}$/.test(raw.title))
                 continue;
             if (raw.time?.archived)
                 continue;
@@ -956,7 +1211,7 @@ export class SessionManager {
             }
         }
         if (archived > 0 || deleted > 0) {
-            this.options.logger.info("legacy filter sessions cleaned", { archived, deleted });
+            this.options.logger.info("legacy llm sessions cleaned", { archived, deleted });
         }
         return archived + deleted;
     }
@@ -965,44 +1220,10 @@ export class SessionManager {
         await this.sweepLegacyFilterSessions(now);
         const archiveMs = this.options.config.subagents.archiveAfterDays * 86_400_000;
         const deleteMs = this.options.config.subagents.deleteAfterDays * 86_400_000;
-        for (const [key, record] of this.options.sessions.list("filter")) {
-            const lastActive = record.updatedAt || record.createdAt || 0;
-            if (now - lastActive < archiveMs)
-                continue;
-            if (this.options.bridge.sessionStatus) {
-                const status = await this.options.bridge
-                    .sessionStatus(record.sessionId, record.directory)
-                    .catch(() => "unknown");
-                if (status === "busy" || status === "retry")
-                    continue;
-            }
-            try {
-                const archived = this.options.bridge.archiveSession
-                    ? await this.options.bridge
-                        .archiveSession(record.sessionId, record.directory)
-                        .then(() => true)
-                        .catch(() => false)
-                    : false;
-                if (!archived) {
-                    if (now - lastActive < deleteMs)
-                        continue;
-                    await this.options.bridge.deleteSession(record.sessionId);
-                }
-                this.options.sessions.delete(key);
-                this.options.logger.info("idle filter session retired", {
-                    key,
-                    sessionId: record.sessionId,
-                    idleDays: Math.round((now - lastActive) / 86_400_000),
-                    archived,
-                });
-            }
-            catch (error) {
-                this.options.logger.warn("filter session cleanup failed", {
-                    sessionId: record.sessionId,
-                    error: toErrorMessage(error),
-                });
-            }
-        }
+        // Per-chat persistent sessions (coordinator/group/worker/filter/core) are
+        // fixed conversation resources and are never retired by idle sweep. Only
+        // task-scoped child sessions and legacy one-off timestamp filter sessions
+        // are cleaned here.
         for (const [key, record] of this.options.sessions.list("child")) {
             const age = now - record.createdAt;
             const archivedAge = record.archivedAt ? now - record.archivedAt : 0;

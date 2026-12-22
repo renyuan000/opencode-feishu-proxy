@@ -233,7 +233,7 @@ export class FileDownloadService {
                         })),
                     }),
                 },
-            ], controller.signal);
+            ], controller.signal, { sessionKey: group.chatId, chatId: group.chatId });
             const parsed = parseJsonLoose(completion.text);
             if (parsed?.need_clarification === true)
                 return null;

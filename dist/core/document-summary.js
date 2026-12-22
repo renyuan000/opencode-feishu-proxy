@@ -38,7 +38,7 @@ async function mapBatches(input, batches) {
             const index = cursor;
             cursor += 1;
             const batch = batches[index];
-            const sessionKey = `doc-summary:${input.chatId}:${index + 1}`;
+            const sessionKey = input.chatId;
             try {
                 const completion = await input.llm.complete([
                     {
@@ -110,7 +110,7 @@ export async function summarizeDocument(input) {
                     role: "user",
                     content: truncate(partials.join("\n\n---\n\n"), 12_000),
                 },
-            ], undefined, { sessionKey: `doc-summary:${input.chatId}:reduce`, chatId: input.chatId });
+            ], undefined, { sessionKey: input.chatId, chatId: input.chatId });
             summary = completion.text.trim() || partials.join("\n").trim();
         }
         catch (error) {

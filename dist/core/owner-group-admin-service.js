@@ -91,7 +91,8 @@ export class OwnerGroupAdminService {
         }
         await this.options.ensureWorkspace(group.chatId, group.name, group.project, group.workspace);
         await this.options.groupKnowledgeService.refreshAll();
-        return `已设置「${group.name ?? group.chatId}」职责：${description}\n下次回复会自动刷新会话上下文。`;
+        await this.options.onDirectionChanged?.(group.chatId, "responsibility");
+        return `已设置「${group.name ?? group.chatId}」职责：${description}\n下次回复会自动刷新上下文并触发 compact。`;
     }
     async queryGroupMessages(arg) {
         return this.queryConversationMessages(arg, false);
@@ -123,7 +124,8 @@ export class OwnerGroupAdminService {
                 };
         await this.persistGroupOwnerFocus(group);
         await this.options.groupKnowledgeService.refreshAll();
-        return `已设置「${group.name ?? group.chatId}」${kind === "direction" ? "研发方向" : "研发关键词"}：${kind === "direction" ? group.ownerFocus.summary : group.ownerFocus.keywords.join("、")}\n下次回复会自动刷新会话上下文。`;
+        await this.options.onDirectionChanged?.(group.chatId, kind);
+        return `已设置「${group.name ?? group.chatId}」${kind === "direction" ? "研发方向" : "研发关键词"}：${kind === "direction" ? group.ownerFocus.summary : group.ownerFocus.keywords.join("、")}\n下次回复会自动刷新上下文并触发 compact。`;
     }
     async persistGroupOwnerFocus(group) {
         const path = this.options.configPath;

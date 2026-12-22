@@ -27,7 +27,7 @@ export class TaskAdminService {
     constructor(options) {
         this.options = options;
     }
-    async infer(text) {
+    async infer(text, context) {
         const trimmed = text.trim();
         if (!ADMIN_ACTIONS.test(trimmed) || !/(任务|待办|历史)/.test(trimmed))
             return undefined;
@@ -47,7 +47,7 @@ export class TaskAdminService {
                     ].join("\n"),
                 },
                 { role: "user", content: trimmed },
-            ]);
+            ], undefined, context);
             const parsed = parseJsonLoose(completion.text);
             const action = this.action(parsed.action);
             if (!action)

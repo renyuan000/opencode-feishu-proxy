@@ -1,5 +1,5 @@
 import type { Logger } from "./logger.js";
-export type SessionKind = "coordinator" | "group" | "worker" | "child" | "filter";
+export type SessionKind = "coordinator" | "group" | "worker" | "child" | "filter" | "core";
 export interface SessionMeta {
     kind?: SessionKind;
     taskId?: string;
@@ -19,10 +19,18 @@ export interface SessionRecord extends SessionMeta {
     createdAt: number;
     kind: SessionKind;
 }
+export interface LegacyLlmSessionKey {
+    role: "filter" | "core";
+    chatId: string;
+    defaultScoped: boolean;
+    targetKey: string;
+}
+export declare function parseLegacyLlmSessionKey(key: string): LegacyLlmSessionKey | undefined;
 export declare class SessionStore {
     private readonly file;
     private sessions;
     private dirty;
+    private flushing?;
     private readonly logger;
     constructor(file: string, logger?: Logger);
     load(): Promise<void>;

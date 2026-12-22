@@ -169,10 +169,19 @@ export declare class ScopedSessions {
     private readonly stores;
     constructor(layout: GroupStateLayout, logger?: Logger | undefined);
     load(): Promise<void>;
+    private storeForDir;
+    private dirForChat;
     private store;
     get(key: string): SessionRecord | undefined;
     set(key: string, sessionId: string, directory: string, meta?: SessionMeta): void;
     list(kind?: SessionKind): Array<[string, SessionRecord]>;
+    directoryFor(chatId: string | undefined): string;
+    storageEntries(): Array<{
+        dir: string;
+        file: string;
+        chatId?: string;
+        sessions: Array<[string, SessionRecord]>;
+    }>;
     delete(key: string): void;
     findByTask(taskId: string, kind?: SessionKind): Array<[string, SessionRecord]>;
     touch(sessionId: string): boolean;

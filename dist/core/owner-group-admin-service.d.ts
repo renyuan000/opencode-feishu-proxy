@@ -20,6 +20,7 @@ export interface OwnerGroupAdminServiceOptions {
     }, workspace?: GroupWorkspaceLayout): Promise<void>;
     matchGroups(key: string): AppConfig["platforms"]["feishu"]["groups"];
     ownerOpenId(): string | undefined;
+    onDirectionChanged?(chatId: string, reason: string): Promise<void> | void;
     logger: Logger;
 }
 export declare class OwnerGroupAdminService {

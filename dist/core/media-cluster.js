@@ -51,7 +51,7 @@ export async function selectMediaCluster(llm, base, candidates, options) {
         const completion = await llm.complete([
             { role: "system", content: system },
             { role: "user", content: payload(base, candidates, options.windowSeconds) },
-        ]);
+        ], undefined, { sessionKey: base.chat.id, chatId: base.chat.id });
         const parsed = parseJsonLoose(completion.text);
         const confidence = typeof parsed.confidence === "number" && Number.isFinite(parsed.confidence)
             ? Math.max(0, Math.min(1, parsed.confidence))

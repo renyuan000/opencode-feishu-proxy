@@ -258,6 +258,7 @@ export class HttpOpenCodeBridge {
                 usage.totalTokens += part.tokens.total ?? part.tokens.input + part.tokens.output + part.tokens.reasoning;
                 usage.cacheRead = (usage.cacheRead ?? 0) + (part.tokens.cache?.read ?? 0);
                 usage.cacheWrite = (usage.cacheWrite ?? 0) + (part.tokens.cache?.write ?? 0);
+                usage.contextTokens = Math.max(usage.contextTokens ?? 0, part.tokens.input);
             }
             return { text, usage };
         }
@@ -273,6 +274,15 @@ export class HttpOpenCodeBridge {
         });
         if (result.error)
             throw new Error(`summarizeSession failed: ${formatError(result.error)}`);
+    }
+    async readSessionContext(sessionId, _directory) {
+        const v2 = this.client.v2?.session;
+        if (typeof v2?.context !== "function")
+            return [];
+        const result = await v2.context({ sessionID: sessionId });
+        if (result?.error)
+            throw new Error(`readSessionContext failed: ${formatError(result.error)}`);
+        return decodeSessionContextMessages(result?.data ?? result);
     }
     async updatePermission(sessionId, permission, directory) {
         const result = await this.client.session.update({
@@ -317,6 +327,16 @@ export class HttpOpenCodeBridge {
             time: { archived: Date.now() },
         });
     }
+    async renameSession(sessionId, title, directory) {
+        const result = await this.client.session.update({
+            sessionID: sessionId,
+            ...(directory ? { directory } : {}),
+            title,
+        });
+        if (result?.error) {
+            throw new Error(`renameSession failed: ${formatError(result.error)}`);
+        }
+    }
     async listChildren(sessionId, directory) {
         const result = await this.client.session.children({
             sessionID: sessionId,
@@ -328,13 +348,17 @@ export class HttpOpenCodeBridge {
     }
     async deleteSession(sessionId) {
         try {
-            await this.client.session.delete({ sessionID: sessionId });
+            const result = await this.client.session.delete({ sessionID: sessionId });
+            if (result?.error) {
+                throw new Error(`deleteSession failed: ${formatError(result.error)}`);
+            }
         }
         catch (error) {
             this.logger.warn("failed to delete OpenCode session", {
                 sessionId,
                 error: toErrorMessage(error),
             });
+            throw error;
         }
     }
     async sessionStatuses() {
@@ -422,9 +446,12 @@ export class InjectedOpenCodeBridge {
             const result = await this.client.session.prompt({
                 sessionID: sessionId,
                 directory: input.directory,
+                ...(input.agent ? { agent: input.agent } : {}),
                 ...(input.model
                     ? { model: { providerID: input.model.providerID, modelID: input.model.modelID } }
                     : {}),
+                ...(input.tools ? { tools: input.tools } : {}),
+                ...(input.system ? { system: input.system } : {}),
                 parts: [
                     { type: "text", text: input.text },
                     ...(input.attachments ?? []).map((attachment) => ({
@@ -460,9 +487,12 @@ export class InjectedOpenCodeBridge {
             const result = await this.client.session.prompt({
                 sessionID: sessionId,
                 directory: input.directory,
+                ...(input.agent ? { agent: input.agent } : {}),
                 ...(input.model
                     ? { model: { providerID: input.model.providerID, modelID: input.model.modelID } }
                     : {}),
+                ...(input.tools ? { tools: input.tools } : {}),
+                ...(input.system ? { system: input.system } : {}),
                 parts: [
                     { type: "text", text: input.text },
                     ...(input.attachments ?? []).map((attachment) => ({
@@ -501,12 +531,22 @@ export class InjectedOpenCodeBridge {
                 usage.totalTokens += part.tokens.total ?? part.tokens.input + part.tokens.output + part.tokens.reasoning;
                 usage.cacheRead = (usage.cacheRead ?? 0) + (part.tokens.cache?.read ?? 0);
                 usage.cacheWrite = (usage.cacheWrite ?? 0) + (part.tokens.cache?.write ?? 0);
+                usage.contextTokens = Math.max(usage.contextTokens ?? 0, part.tokens.input);
             }
             return { text, usage };
         }
         finally {
             this.promptTracker.end(sessionId);
         }
+    }
+    async readSessionContext(sessionId, _directory) {
+        const v2 = this.client.v2?.session;
+        if (typeof v2?.context !== "function")
+            return [];
+        const result = await v2.context({ sessionID: sessionId });
+        if (result?.error)
+            throw new Error(`readSessionContext failed: ${formatError(result.error)}`);
+        return decodeSessionContextMessages(result?.data ?? result);
     }
     async updatePermission(sessionId, permission, directory) {
         const result = await this.client.session.update({
@@ -551,6 +591,16 @@ export class InjectedOpenCodeBridge {
             time: { archived: Date.now() },
         });
     }
+    async renameSession(sessionId, title, directory) {
+        const result = await this.client.session.update({
+            sessionID: sessionId,
+            ...(directory ? { directory } : {}),
+            title,
+        });
+        if (result?.error) {
+            throw new Error(`renameSession failed: ${formatError(result.error)}`);
+        }
+    }
     async listChildren(sessionId, directory) {
         const result = await this.client.session.children({
             sessionID: sessionId,
@@ -562,13 +612,17 @@ export class InjectedOpenCodeBridge {
     }
     async deleteSession(sessionId) {
         try {
-            await this.client.session.delete({ sessionID: sessionId });
+            const result = await this.client.session.delete({ sessionID: sessionId });
+            if (result?.error) {
+                throw new Error(`deleteSession failed: ${formatError(result.error)}`);
+            }
         }
         catch (error) {
             this.logger.warn("failed to delete OpenCode session", {
                 sessionId,
                 error: toErrorMessage(error),
             });
+            throw error;
         }
     }
     async sessionStatuses() {
@@ -621,13 +675,62 @@ export function repoById(repos, id) {
     return repos.find((repo) => repo.id === id);
 }
 function toSessionInfo(session) {
+    const model = typeof session.model?.id === "string" && typeof session.model?.providerID === "string"
+        ? { providerID: session.model.providerID, modelID: session.model.id }
+        : undefined;
     return {
         id: session.id,
         title: session.title,
         directory: session.directory,
         ...(session.parentID ? { parentID: session.parentID } : {}),
         ...(session.time?.archived ? { timeArchived: session.time.archived } : {}),
+        ...(model ? { model } : {}),
     };
+}
+function decodeSessionContextMessages(raw) {
+    const list = Array.isArray(raw)
+        ? raw
+        : Array.isArray(raw?.data)
+            ? (raw.data)
+            : Array.isArray(raw?.data?.data)
+                ? (raw.data.data)
+                : [];
+    const messages = [];
+    for (const item of list) {
+        if (!item || typeof item !== "object")
+            continue;
+        const record = item;
+        const id = typeof record.id === "string" ? record.id : "";
+        const time = record.time;
+        const at = typeof time?.created === "number" ? time.created : 0;
+        const type = record.type;
+        if (type === "user") {
+            const text = typeof record.text === "string" ? record.text.trim() : "";
+            if (!text)
+                continue;
+            messages.push({ id, role: "user", text, at });
+            continue;
+        }
+        if (type === "assistant") {
+            const content = Array.isArray(record.content) ? record.content : [];
+            const text = content
+                .filter((part) => Boolean(part) && part.type === "text" &&
+                typeof part.text === "string")
+                .map((part) => part.text)
+                .join("\n")
+                .trim();
+            if (!text)
+                continue;
+            messages.push({ id, role: "assistant", text, at });
+            continue;
+        }
+        if (type === "compaction") {
+            const text = typeof record.summary === "string" ? record.summary.trim() : "";
+            if (text)
+                messages.push({ id, role: "other", text: `[compaction] ${text}`, at });
+        }
+    }
+    return messages;
 }
 function isNotFoundError(error) {
     const value = error;

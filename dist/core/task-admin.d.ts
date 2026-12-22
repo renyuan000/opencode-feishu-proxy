@@ -19,7 +19,10 @@ export interface TaskAdminIntentOptions {
 export declare class TaskAdminService {
     private readonly options;
     constructor(options: TaskAdminIntentOptions);
-    infer(text: string): Promise<TaskAdminIntent | undefined>;
+    infer(text: string, context?: {
+        sessionKey?: string;
+        chatId?: string;
+    }): Promise<TaskAdminIntent | undefined>;
     private action;
     private deterministic;
 }

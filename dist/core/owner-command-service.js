@@ -37,7 +37,7 @@ export class OwnerCommandService {
                 "/任务恢复 <taskId> 从归档恢复",
                 "/任务墓碑 [群名] 查看已删除任务（tombstone，只读）",
                 "/任务会话 <taskId> 查看任务关联的 session",
-                "/会话 [群名|私聊] 查看当前对话的 session 列表",
+                "/会话 [群名|私聊|存储] 查看各群/私聊的 session 与存储位置",
                 "/允许 [requestId] 批准 OpenCode 权限请求",
                 "/拒绝 [requestId] 拒绝 OpenCode 权限请求",
                 "/方向 <群名|chatId> <说明> 设置我在该群的研发方向",

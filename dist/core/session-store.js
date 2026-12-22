@@ -5,10 +5,40 @@ function normalizeSessionKey(key) {
         .replace(/:p[0-9a-f]+(?=(?::|$))/gi, "")
         .replace(/:e\d+(?=(?::web(?::fetch)?|:active)?$)/gi, "");
 }
+export function parseLegacyLlmSessionKey(key) {
+    if (!key.startsWith("filter:"))
+        return undefined;
+    const marker = ":v3:";
+    const index = key.lastIndexOf(marker);
+    if (index < 0)
+        return undefined;
+    const head = key.slice("filter:".length, index);
+    if (!head)
+        return undefined;
+    const role = head === "compaction" ? "core" : "filter";
+    if (role === "filter" && head !== "explore" && !head.startsWith("explore:")) {
+        // Unknown legacy role namespace: keep it out of automatic migration.
+        return undefined;
+    }
+    const tail = key.slice(index + marker.length);
+    if (!tail)
+        return undefined;
+    const chatId = tail.slice(tail.lastIndexOf(":") + 1);
+    if (!chatId)
+        return undefined;
+    const defaultScoped = chatId === "default";
+    return {
+        role,
+        chatId,
+        defaultScoped,
+        targetKey: defaultScoped ? "" : `${role}:${chatId}`,
+    };
+}
 export class SessionStore {
     file;
     sessions = new Map();
     dirty = false;
+    flushing;
     logger;
     constructor(file, logger) {
         this.file = file;
@@ -32,7 +62,8 @@ export class SessionStore {
                             value.kind === "group" ||
                             value.kind === "worker" ||
                             value.kind === "child" ||
-                            value.kind === "filter"
+                            value.kind === "filter" ||
+                            value.kind === "core"
                             ? value.kind
                             : "coordinator",
                         ...(typeof value.taskId === "string" ? { taskId: value.taskId } : {}),
@@ -134,13 +165,24 @@ export class SessionStore {
         return [...this.sessions.entries()].filter(([, record]) => record.kind === kind && record.taskId === taskId);
     }
     async flush() {
-        if (!this.dirty)
-            return;
-        await writeJsonAtomic(this.file, {
-            version: 1,
-            sessions: Object.fromEntries(this.sessions),
-        });
-        this.dirty = false;
+        while (this.flushing || this.dirty) {
+            if (!this.flushing) {
+                const snapshot = new Map(this.sessions);
+                this.dirty = false;
+                this.flushing = writeJsonAtomic(this.file, {
+                    version: 1,
+                    sessions: Object.fromEntries(snapshot),
+                })
+                    .catch((error) => {
+                    this.dirty = true;
+                    throw error;
+                })
+                    .finally(() => {
+                    this.flushing = undefined;
+                });
+            }
+            await this.flushing;
+        }
     }
 }
 //# sourceMappingURL=session-store.js.map
