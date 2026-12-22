@@ -61,7 +61,7 @@
 | 记忆文件               | 跨会话召回          | 是，pinned 永久 |
 | 任务档案               | 分析/审批/执行/评审 | 是             |
 
-`compacting` 只是 session 内的滚动窗口，不能替代长期记忆。持久对话 session 在 compact 前会先读取该 OpenCode session 的持久上下文，提炼长期记忆写入插件 `memory.json`（不向 session 上下文写入内容），再执行 compaction；整理失败则本次跳过 compaction。此外每个群/私聊默认每天（`memory.consolidateEveryHours=24`）独立整理一次 OpenCode session 的新增上下文，不等待 compact，并通过 owner 私聊「记忆整理情况」卡片汇报待整理/已整理状态。正确关系：
+`compacting` 只是 session 内的滚动窗口，不能替代长期记忆。持久对话 session 会在 prompt 前预检上下文用量，并在 compact 前先读取该 OpenCode session 的持久上下文，提炼长期记忆写入插件 `memory.json`（不向 session 上下文写入内容），再执行 compaction；整理失败则本次跳过 compaction。若 prompt 已报上下文超限，也会先整理记忆，再用更大上下文模型原地压缩或裁剪旧消息并重试，不归档 session。此外每个群/私聊默认每天（`memory.consolidateEveryHours=24`）独立整理一次 OpenCode session 的新增上下文，不等待 compact，并通过 owner 私聊「记忆整理情况」卡片汇报待整理/已整理状态。正确关系：
 
 ```text
 长期记忆（文件）→ 注入上下文 → session 对话 → compacting 滚动

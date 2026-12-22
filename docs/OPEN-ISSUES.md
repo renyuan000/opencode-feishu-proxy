@@ -58,9 +58,20 @@ fixed should not remain as current blockers.** Current behavior reference:
     session context) and extracts durable memory into plugin chat `memory.json`;
     no memory or extra prompt is written back into the session context; compaction
     is skipped if consolidation fails
-  - compaction is triggered by actual context size (75% of model context limit),
-    explicit `compactEveryPrompts`, or direction/workspace changes; the old
+  - context usage counts `input + cache.read + cache.write` and is persisted in
+    session metadata; the compaction threshold is
+    `min(context * 75%, context - output)` with a conservative 128k fallback
+  - persistent sessions run a pre-prompt check using stored usage plus the new
+    prompt estimate (legacy sessions without usage estimate from session
+    context), and a post-prompt check using actual usage; explicit
+    `compactEveryPrompts` is an additional trigger, and direction/workspace
+    changes trigger compaction on the next conversation prompt; the old
     hardcoded 12 is removed
+  - compaction tries the session model first, then configured models ordered by
+    context window; on prompt context overflow the plugin saves memory first,
+    compacts in place with a larger configured model, then trims old messages
+    (keeping a recent budget) and retries once; it never archives or replaces
+    the session for overflow recovery
   - independent daily memory consolidation (`memory.consolidateEveryHours`,
     default 24h) reads persistent OpenCode session context for chats with new
     context and sends the owner a "记忆整理情况" card with pending/consolidated
