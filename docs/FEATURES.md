@@ -54,6 +54,7 @@
 - **引用解析**：对方回复某条消息时，自动带上被回复消息与同线程上下文，短指代优先在该范围内解析。
 - **媒体上下文关联**：同一发送人、时间相近、中间无其他人发言的前置图片/文件会作为候选；本地 OCR 后由 LLM 判断是否同一事项，命中才并入当前 @ 上下文；@我 任务分析复用同一媒体簇，前置图片和文件内容都会进入任务分析；私聊通知优先给原消息 AppLink，失败回退群 AppLink，不生成附件副本。
 - **记忆周期整理**：`memory.consolidateEveryHours`（默认 24 小时，可设 0 关闭）每小时检查持久 session 有新增上下文的群/私聊，读取 OpenCode session 持久上下文提取长期记忆并写入插件 `memory.json`（不写回 session），并给 owner 私聊发送「记忆整理情况」卡片（待整理消息、本次已整理、上次整理时间）。owner 修改群职责/方向/关键词/工作空间后，该群下一次对话会先整理记忆再触发一次方向变更 compaction。
+- **Memory checkpoints**: periodic extraction tracks message IDs at the timestamp boundary per session. Each hourly sweep processes up to four 60-message pages per due chat; a backlog remains due next hour. Failed sessions back off independently. Only validated extractions advance the cursor. Tracked turns link to Feishu source IDs for recall; historical turns without source links cannot be retroactively attributed.
 - **滚动摘要**：每群/私聊维护有来源、有版本的滚动摘要，保留最近结论、决策和未完成事项；摘要不是事实源，原始消息归档才是；旧群摘要会话已禁用。
 - **私聊长期上下文**：owner 私聊独立保存滚动摘要、偏好、决策、目标和未解决问题，并注入私聊回复。
 - **证据回查**：普通群消息按月存 `groups/<群名__短ID>/replies/<YYYY-MM>.jsonl`，并维护 `pointer.json`；记录包含 `replyToMessageId/threadId`，支持本地 `findReplyChain`（最多 5 层）和 `findMessageChain`（回复链 + 同线程混合）及按需回查最近 7 天原文。Evidence 写入使用异步队列，`index.jsonl` 为可重建索引；索引缺失、为空或查不到时回退扫描月度文件。进程停止时会 flush。

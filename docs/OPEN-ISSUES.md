@@ -77,9 +77,10 @@ fixed should not remain as current blockers.** Current behavior reference:
     titles are `atme:filter:<chatId>` / `atme:core:<chatId>`; model is stored in
     `modelKey` metadata and switched in place, not encoded in the name
   - legacy per-chat mappings with model/role/version segments are recognized and
-    migrated to the new keys at startup reconcile (newest per role+chat kept;
-    duplicates and legacy `default` mappings archived); first-use adoption stays
-    as a fallback
+    migrated at startup or first use. A verified canonical mapping takes priority,
+    otherwise use the newest live candidate for the same chat, role and directory.
+    Preserve remote titles and existing messages. Persist the winner before
+    retiring duplicates; retain uncertain mappings for a later retry.
 - Still needed:
   - observe real poll latency and provider cache usage after the prompt override
   - avoid concurrent free-provider calls with member/summary jobs
@@ -217,7 +218,7 @@ fixed should not remain as current blockers.** Current behavior reference:
 ### Filter final timeout isolation (historical note; superseded)
 
 - Earlier behavior discarded a timed-out final filter session. Current behavior keeps the
-  session by default unless it cannot be prepared/reused; see the filter latency section above.
+  session even on preparation errors; the failed attempt can be retried.
 
 ### Filter output parse failures
 
@@ -280,7 +281,7 @@ fixed should not remain as current blockers.** Current behavior reference:
   `reply_to`, `thread_id`, mention roles and `addressed_to_other`.
 - Persistent filter sessions keep their last prompt/assistant messages after a
   run so the owner can inspect them. Messages are cleared before the next
-  reuse, not immediately after the run. Empty sessions are no longer expected
+  reuse, excluding protected pre-migration IDs. Empty sessions are no longer expected
   immediately after filtering.
 - Default polling interval is now 300s (5 minutes).
 - Block-lite now checks same-batch/same-sender/short-window/term continuity and
