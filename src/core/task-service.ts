@@ -244,7 +244,8 @@ export class TaskService {
               text: this.buildSupplementFollowupPrompt(pendingSupplements),
               signal: controller.signal,
             },
-            { role: "analysis", chatId: task.chatId, taskId: task.id },
+            { role: "analysis", chatId: task.chatId, taskId: task.id,
+              sourceMessageIds: pendingSupplements.map(item => item.messageId) },
           );
         } catch (error) {
           if (controller.signal.aborted) throw error;
@@ -1102,6 +1103,7 @@ ${truncate(this.formatReport(analysis), 3800)}`,
         title: `${this.options.config.opencode.sessionTitlePrefix}:worker:analysis:${task.chatId}`,
         role: "analysis",
         taskId: task.id,
+        sourceMessageIds: task.messageIds,
         ...(onSession ? { onSession } : {}),
         ...(this.options.conversationIdFor?.(task.platform, task.chatId)
           ? { conversationId: this.options.conversationIdFor(task.platform, task.chatId) }
@@ -1162,6 +1164,7 @@ ${truncate(this.formatReport(analysis), 3800)}`,
         title: `${this.options.config.opencode.sessionTitlePrefix}:worker:analysis:${task.chatId}`,
         role: "analysis",
         taskId: task.id,
+        sourceMessageIds: task.messageIds,
         ...(onSession ? { onSession } : {}),
         ...(this.options.conversationIdFor?.(task.platform, task.chatId)
           ? { conversationId: this.options.conversationIdFor(task.platform, task.chatId) }
@@ -1204,6 +1207,7 @@ ${truncate(this.formatReport(analysis), 3800)}`,
           title,
           role: "review",
           taskId: task.id,
+          sourceMessageIds: task.messageIds,
           ...(this.options.conversationIdFor?.(task.platform, task.chatId)
             ? { conversationId: this.options.conversationIdFor(task.platform, task.chatId) }
             : {}),

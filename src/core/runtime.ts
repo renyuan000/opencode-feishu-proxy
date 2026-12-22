@@ -16,7 +16,10 @@ import type { ChatMembershipEvent, MessageRecalledEvent, PlatformAdapter } from 
 import { resolveLogFile, type AppConfig, type LoadedConfig } from "./config.js";
 import type { Logger } from "./logger.js";
 import { createLogger } from "./logger.js";
-import type { OpenCodeBridge } from "./opencode.js";
+import type { OpenCodeBridge, SessionContextMessage } from "./opencode.js";
+import {
+  ConsolidatedMemory, memorySources,
+} from "./memory-consolidation.js";
 import type { HistoryMessage, LlmClient, Profile } from "./relevance.js";
 import {
   OpenAiCompatibleClient,
@@ -623,6 +626,7 @@ export class ProxyRuntime {
       config: this.config,
       logger: this.logger.child("sessions"),
       readOnlyPermission: this.readOnlyPermission,
+      recalled: id => this.recalledMessageIds.has(`feishu:${id}`),
       taskChatId: this.sessions.taskChatId,
       subscribeSessionText: (sessionId, listener) => this.streamHub.subscribe(sessionId, listener),
       linkTaskSession: ({ chatId, taskId, role, sessionId }) =>
@@ -3029,7 +3033,10 @@ export class ProxyRuntime {
       await this.rollingService.invalidateSource(event.chatId, event.messageId);
       await this.evidence.redact(event.chatId, event.messageId);
       await this.tasks.redactMessage(event.chatId, event.messageId);
-      await this.memory.invalidateSource(event.chatId, event.messageId);
+      await Promise.all([
+        this.memory.invalidateSource(event.chatId, event.messageId),
+        this.sessionManager.invalidateMemorySource(event.chatId, event.messageId),
+      ]);
     }
     this.dedup.add(key, event.chatId);
     await this.dedup.flush();
@@ -7698,7 +7705,7 @@ export class ProxyRuntime {
     taskId?: string;
     model?: { providerID: string; modelID: string };
     signal?: AbortSignal;
-    messages: Array<{ id: string; role: "user" | "assistant" | "other"; text: string; at: number }>;
+    messages: SessionContextMessage[];
   }): Promise<void> {
     if (!this.config.memory.enabled || !this.config.memory.extract) return;
     if (!input.chatId) return;
@@ -7706,21 +7713,17 @@ export class ProxyRuntime {
     const chatLabel =
       this.config.platforms.feishu.groups.find((group) => group.chatId === input.chatId)?.name ??
       input.chatId;
-    const messages = input.messages.slice(-60);
-    const text = await this.extractMemoryJson({
-      chatId: input.chatId,
-      chatLabel,
-      messages,
-      ...(input.signal ? { signal: input.signal } : {}),
-    });
-    await this.consolidateSessionMemory({
-      sessionId: input.sessionId,
-      role: input.role,
-      chatId: input.chatId,
-      ...(input.taskId ? { taskId: input.taskId } : {}),
-      text,
-      sourceMessageIds: messages.map((item) => item.id).filter(Boolean),
-    });
+    for (let offset = 0; offset < input.messages.length; offset += 60) {
+      input.signal?.throwIfAborted();
+      const messages = input.messages.slice(offset, offset + 60);
+      const text = await this.extractMemoryJson({
+        chatId: input.chatId, chatLabel, messages, signal: input.signal,
+      });
+      await this.consolidateSessionMemory({
+        sessionId: input.sessionId, role: input.role, chatId: input.chatId,
+        taskId: input.taskId, text, sourceMessageIds: memorySources(messages),
+      });
+    }
   }
 
   private async consolidateSessionMemory(input: {
@@ -7733,9 +7736,10 @@ export class ProxyRuntime {
   }): Promise<void> {
     if (!this.config.memory.enabled || !this.config.memory.extract) return;
     if (!input.chatId) return;
-    const parsed = parseJsonLoose(input.text) as Record<string, unknown> | undefined;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new Error("invalid compaction memory JSON");
+    const parsed = ConsolidatedMemory.parse(parseJsonLoose(input.text));
+    // A recall can arrive while the extraction request is in flight.
+    if (input.sourceMessageIds?.some(id => this.recalledMessageIds.has(`feishu:${id}`))) {
+      throw new Error("Session memory source was recalled");
     }
     const sourceMessageIds = [...new Set((input.sourceMessageIds ?? []).filter(Boolean))];
     const sources =
@@ -7758,9 +7762,9 @@ export class ProxyRuntime {
         confidence: 0.75,
       });
     };
-    const summary = typeof parsed.summary === "string" ? parsed.summary : "";
+    const summary = parsed.summary;
     if (summary.trim()) add("outcome", `session-memory:summary:${input.role}`, summary);
-    const lists: Array<[string, MemoryKind, string, string[]?]> = [
+    const lists: Array<[Exclude<keyof typeof parsed, "summary">, MemoryKind, string, string[]?]> = [
       ["facts", "fact", "fact"],
       ["decisions", "decision", "decision"],
       ["preferences", "preference", "preference"],
@@ -7768,14 +7772,7 @@ export class ProxyRuntime {
       ["open_questions", "decision", "open", ["open_question"]],
     ];
     for (const [field, kind, label, tags] of lists) {
-      const alt = field === "open_questions" ? "openQuestions" : field;
-      const raw = Array.isArray(parsed[field])
-        ? parsed[field]
-        : Array.isArray(parsed[alt])
-          ? parsed[alt]
-          : [];
-      for (const item of raw) {
-        if (typeof item !== "string") continue;
+      for (const item of parsed[field]) {
         const value = item.trim();
         if (!value) continue;
         add(kind, `session-memory:${label}:${sha256(value).slice(0, 12)}`, value, tags ?? []);
@@ -7886,7 +7883,7 @@ export class ProxyRuntime {
           role: "periodic",
           chatId,
           text,
-          sourceMessageIds: messages.map((item) => item.id).filter(Boolean),
+          sourceMessageIds: memorySources(messages),
         });
         const lastMessageAt = messages.reduce(
           (max, item) => Math.max(max, item.at > 0 ? item.at : 0),

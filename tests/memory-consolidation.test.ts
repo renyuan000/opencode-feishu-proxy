@@ -351,3 +351,37 @@ test("periodic memory consolidation runs daily and writes chat memory", async ()
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+const validMemory = {
+  summary: "summary", facts: ["durable fact"], decisions: [], preferences: [], deadlines: [], open_questions: [],
+};
+
+test("prompt provenance survives reload, invalidates derived memory and excludes recalled turns", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-recall-memory-"));
+  const loaded = config(dir);
+  Object.assign(loaded.config.memory, { enabled: true, extract: true });
+  const bridge = Object.assign(new Bridge(), {
+    promptWithUsage: async () => ({ text: "ok", messageIds: ["msg_user", "msg_assistant"],
+      usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 } }),
+    readSessionContext: async () => [
+      { id: "msg_user", role: "user", text: "fact", at: 1 },
+      { id: "msg_assistant", role: "assistant", text: "ack", at: 2 },
+    ],
+  });
+  const rt = new ProxyRuntime({ platform: adapter(), bridge: bridge as never, loaded,
+    llm: { complete: async () => ({ text: JSON.stringify(validMemory) }) } as never }) as any;
+  await rt.start();
+  t.after(async () => { await rt.stop(); await rm(dir, { recursive: true, force: true }); });
+  const meta = { role: "dm_summary", chatId: "oc_1", sourceMessageIds: ["om_source"] };
+  rt.sessions.set("group:feishu:oc_1", "ses_a", "/tmp/x", { kind: "group", chatId: "oc_1" });
+  await rt.sessionManager.prompt("ses_a", { title: "test", directory: "/tmp/x", text: "fact" }, meta);
+  const messages = await rt.sessionManager.readSessionContext("ses_a");
+  await rt.consolidateSessionFromContext({ ...meta, sessionId: "ses_a", messages });
+  const query = () => rt.memory.query({ platform: "feishu", chatId: "oc_1", limit: 20 });
+  assert.ok(query().some((item: any) => item.sourceMessageIds.includes("om_source")));
+  await rt.onMessageRecalled({ chatId: "oc_1", platform: "feishu", messageId: "om_source" });
+  assert.equal(query().length, 0);
+  const saved = JSON.parse(await readFile(join(rt.groupState.dirFor("oc_1"), "sessions.json"), "utf8"));
+  assert.deepEqual(saved.sessions["group:feishu:oc_1"].messageSources.msg_user, []);
+  assert.deepEqual(await rt.sessionManager.readSessionContext("ses_a"), []);
+});

@@ -170,6 +170,8 @@ export class ReplyContextService {
           title: `${this.options.config.opencode.sessionTitlePrefix}:worker:reply:${message.chat.id}`,
           role: "reply",
           contextKey,
+          sourceMessageIds: [message.messageId, ...(message.messageIds ?? []),
+            ...(message.replyToMessageId ? [message.replyToMessageId] : [])],
           ...(this.options.conversationIdFor?.(message)
             ? { conversationId: this.options.conversationIdFor(message) }
             : {}),

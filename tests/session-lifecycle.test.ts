@@ -805,6 +805,22 @@ test("worker cleanup errors do not mask a successful prompt", async (t) => {
   assert.equal(sessions.list("child").length, 1);
 });
 
+test("compaction cannot be undone by the worker saving its context key", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-hydrate-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { sessions } = await scopedSessions(dir, ["oc_a"]);
+  const bridge = Object.assign(new Bridge(), {
+    summarizeSession: async (id: string) => { sessions.markContextDirty(id); },
+  });
+  const manager = lifecycleManager(sessions, bridge);
+  const hydrated: boolean[] = [];
+  for (let i = 0; i < 3; i++) {
+    await manager.runWorker({ role: "reply", chatId: "oc_a", platform: "feishu", directory: "/tmp/x", title: "worker", contextKey: "ctx" },
+      ({ hydrate }) => { hydrated.push(hydrate); return "ok"; });
+  }
+  assert.deepEqual(hydrated, [true, false, true]);
+});
+
 test("legacy migration persists before retiring duplicates and leaves a retry path on archive failure", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "atme-migration-commit-"));
   t.after(() => rm(dir, { recursive: true, force: true }));

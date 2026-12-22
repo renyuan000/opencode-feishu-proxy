@@ -1,6 +1,6 @@
 import type { AppConfig } from "./config.js";
 import type { Logger } from "./logger.js";
-import type { AssistantMessageResult, OpenCodeBridge, PromptAttachment, PromptUsage, SessionInfo, SessionPromptInput } from "./opencode.js";
+import type { AssistantMessageResult, OpenCodeBridge, PromptAttachment, PromptUsage, SessionContextMessage, SessionInfo, SessionPromptInput } from "./opencode.js";
 import { legacySessionOwner } from "./session-store.js";
 import type { SessionRecord, SessionStore } from "./session-store.js";
 import { Semaphore } from "./rate-limit.js";
@@ -31,6 +31,7 @@ export interface WorkerInput {
   conversationId?: string;
   taskId?: string;
   contextKey?: string;
+  sourceMessageIds?: string[];
   onSession?: (sessionId: string) => void | Promise<void>;
   onTextDelta?: (text: string) => void;
 }
@@ -59,6 +60,7 @@ export interface ChildInput {
 export interface SessionManagerOptions {
   bridge: OpenCodeBridge;
   sessions: SessionStore;
+  recalled?(messageId: string): boolean;
   taskChatId?(taskId: string): Promise<string | undefined>;
   config: AppConfig;
   logger: Logger;
@@ -87,7 +89,7 @@ export interface SessionManagerOptions {
     taskId?: string;
     model?: { providerID: string; modelID: string };
     signal?: AbortSignal;
-    messages: Array<{ id: string; role: "user" | "assistant" | "other"; text: string; at: number }>;
+    messages: SessionContextMessage[];
   }): Promise<void> | void;
   subscribeSessionText?(sessionId: string, listener: (text: string) => void): () => void;
   canSpendTokens?(): boolean;
@@ -128,13 +130,39 @@ export class SessionManager {
   async prompt(
     sessionId: string,
     input: SessionPromptInput,
-    meta: { role: string; chatId?: string; taskId?: string } = { role: "session" },
+    meta: { role: string; chatId?: string; taskId?: string; worker?: WorkerInput; sourceMessageIds?: string[] } = { role: "session" },
   ): Promise<string> {
     if (this.options.canSpendTokens && !this.options.canSpendTokens()) {
       throw new Error("今日 token 预算已用完（budget.maxTokensPerDay），已停止新的模型调用。");
     }
     const result = await this.promptOnce(sessionId, input, meta);
-    if (this.shouldCompactSession(sessionId)) {
+    const workerKey = meta.worker && this.workerKey(meta.worker);
+    const persistent = this.options.sessions.list().find(([key, record]) =>
+      record.sessionId === sessionId && (!workerKey || key === workerKey) &&
+      (!meta.chatId || !record.chatId || record.chatId === meta.chatId) &&
+      ["coordinator", "group", "worker"].includes(record.kind),
+    );
+    if (persistent) {
+      const [key, record] = persistent;
+      const sources = meta.sourceMessageIds ?? meta.worker?.sourceMessageIds;
+      const contextKey = meta.worker?.contextKey;
+      let messageSources = record.messageSources;
+      if (sources?.length && result.messageIds?.length && this.options.config.memory?.extract &&
+          this.options.config.memory.enabled) {
+        // Keep IDs only. An empty source list is a durable recall tombstone.
+        const ids = sources.some(id => this.options.recalled?.(id)) ? [] : [...new Set(sources)];
+        messageSources = Object.fromEntries([
+          ...Object.entries(messageSources ?? {}),
+          ...result.messageIds.map(id => [id, ids] as const),
+        ].slice(-2048));
+      }
+      // Save the hydrated generation before compaction can invalidate it.
+      if (contextKey || messageSources !== record.messageSources) {
+        this.options.sessions.set(key, sessionId, record.directory, {
+          ...record, contextKey: contextKey ?? record.contextKey, messageSources,
+        });
+        await this.options.sessions.flush();
+      }
       await this.maybeCompactSession(sessionId, input.directory, {
         role: meta.role,
         ...(meta.chatId ? { chatId: meta.chatId } : {}),
@@ -151,7 +179,7 @@ export class SessionManager {
     sessionId: string,
     input: SessionPromptInput,
     meta: { role: string; chatId?: string; taskId?: string },
-  ): Promise<{ text: string; usage?: PromptUsage }> {
+  ): Promise<{ text: string; usage?: PromptUsage; messageIds?: string[] }> {
     if (this.options.bridge.promptWithUsage) {
       const result = await this.options.bridge.promptWithUsage(sessionId, input);
       this.options.onTokenUsage?.({
@@ -165,12 +193,19 @@ export class SessionManager {
     return { text: await this.options.bridge.prompt(sessionId, input) };
   }
 
-  private shouldCompactSession(sessionId: string): boolean {
-    return this.options.sessions.list().some(
-      ([, record]) =>
-        record.sessionId === sessionId &&
-        (record.kind === "coordinator" || record.kind === "group" || record.kind === "worker"),
-    );
+  async invalidateMemorySource(chatId: string, messageId: string): Promise<void> {
+    let changed = false;
+    for (const [key, record] of this.options.sessions.list()) {
+      if (record.chatId !== chatId || !record.messageSources) continue;
+      const links = Object.entries(record.messageSources);
+      if (!links.some(([, ids]) => ids.includes(messageId))) continue;
+      const messageSources = Object.fromEntries(links.map(([id, ids]) =>
+        [id, ids.includes(messageId) ? [] : ids],
+      ));
+      this.options.sessions.set(key, record.sessionId, record.directory, { ...record, messageSources });
+      changed = true;
+    }
+    if (changed) await this.options.sessions.flush();
   }
 
   private async probeSession(
@@ -698,9 +733,17 @@ export class SessionManager {
   async readSessionContext(
     sessionId: string,
     directory?: string,
-  ): Promise<Array<{ id: string; role: "user" | "assistant" | "other"; text: string; at: number }>> {
+  ): Promise<SessionContextMessage[]> {
     if (!this.options.bridge.readSessionContext) return [];
-    return this.options.bridge.readSessionContext(sessionId, directory);
+    const messages = await this.options.bridge.readSessionContext(sessionId, directory);
+    const sources = this.options.sessions.list().find(([, record]) => record.sessionId === sessionId)?.[1].messageSources;
+    if (!sources) return messages;
+    // Only attributed turns may enter durable memory once tracking is active.
+    return messages.flatMap(message => {
+      const ids = sources[message.id];
+      if (!ids?.length || ids.some(id => this.options.recalled?.(id))) return [];
+      return [{ ...message, sourceMessageIds: ids }];
+    });
   }
 
   private async maybeCompactSession(
@@ -725,8 +768,8 @@ export class SessionManager {
     let compactReason: string | undefined;
     if (directionReason) {
       compactReason = directionReason;
-    } else if (threshold !== undefined && count >= threshold) {
-      compactReason = `prompts=${count}`;
+    } else if (threshold !== undefined) {
+      if (count >= threshold) compactReason = `prompts=${count}`;
     } else {
       const contextTokens = input.usage?.contextTokens;
       if (contextTokens !== undefined && contextTokens > 0) {
@@ -772,9 +815,14 @@ export class SessionManager {
     }
     try {
       await this.options.beforeCompact?.(sessionId, directory);
-      await this.options.bridge.summarizeSession(sessionId, input.model, directory);
+      if (input.signal?.aborted || this.options.canSpendTokens?.() === false) return;
+      const model = await this.resolveSessionModel(sessionId, directory, input.model);
+      await this.options.bridge.summarizeSession(sessionId, model, directory);
+      if (this.options.sessions.markContextDirty(sessionId)) await this.options.sessions.flush();
       this.promptCounts.set(sessionId, 0);
-      if (directionReason && input.chatId) this.pendingCompactionReasons.delete(input.chatId);
+      if (directionReason && input.chatId && this.pendingCompactionReasons.get(input.chatId) === directionReason) {
+        this.pendingCompactionReasons.delete(input.chatId);
+      }
       this.options.logger.info("session compacted", {
         sessionId,
         role: input.role,
@@ -976,10 +1024,11 @@ export class SessionManager {
             directory: input.directory,
             title: input.title,
             text,
+            ...(input.model ? { model: input.model } : {}),
             ...(attachments ? { attachments } : {}),
             ...(signal ? { signal } : {}),
           },
-          { role: input.role, chatId: input.chatId, ...(input.taskId ? { taskId: input.taskId } : {}) },
+          { worker: input, role: input.role, chatId: input.chatId, ...(input.taskId ? { taskId: input.taskId } : {}) },
         );
       } catch (error) {
         const message = toErrorMessage(error);
@@ -999,17 +1048,6 @@ export class SessionManager {
         throw error;
       } finally {
         unsubscribeText?.();
-      }
-      if (input.contextKey) {
-        this.options.sessions.set(key, sessionId, input.directory, {
-          kind: "worker",
-          chatId: input.chatId,
-          ...(input.conversationId ? { conversationId: input.conversationId } : {}),
-          ...(input.taskId ? { taskId: input.taskId } : {}),
-          contextKey: input.contextKey,
-          createdAt: this.options.sessions.get(key)?.createdAt ?? Date.now(),
-        });
-        await this.options.sessions.flush();
       }
       return result;
     };

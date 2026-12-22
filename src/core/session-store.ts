@@ -15,6 +15,7 @@ export interface SessionMeta {
   modelKey?: string;
   preserveHistory?: boolean;
   protectedMessageIds?: string[];
+  messageSources?: Record<string, string[]>;
   createdAt?: number;
   archivedAt?: number;
 }
@@ -135,6 +136,11 @@ export class SessionStore {
               ? { permissionKey: value.permissionKey }
               : {}),
             ...(typeof value.agentKey === "string" ? { agentKey: value.agentKey } : {}),
+            ...(value.messageSources && typeof value.messageSources === "object"
+              ? { messageSources: Object.fromEntries(Object.entries(value.messageSources).filter(
+                  ([, ids]) => Array.isArray(ids) && ids.every(id => typeof id === "string"),
+                )) }
+              : {}),
             ...(Array.isArray(value.protectedMessageIds) && value.protectedMessageIds.every(id => typeof id === "string")
               ? { protectedMessageIds: value.protectedMessageIds } : {}),
             ...(value.preserveHistory === true ? { preserveHistory: true } : {}),
@@ -190,6 +196,9 @@ export class SessionStore {
         : {}),
       ...(meta?.agentKey ?? previous?.agentKey
         ? { agentKey: meta?.agentKey ?? previous?.agentKey }
+        : {}),
+      ...(meta?.messageSources ?? previous?.messageSources
+        ? { messageSources: meta?.messageSources ?? previous?.messageSources }
         : {}),
       ...(meta?.protectedMessageIds ?? previous?.protectedMessageIds
         ? { protectedMessageIds: meta?.protectedMessageIds ?? previous?.protectedMessageIds } : {}),

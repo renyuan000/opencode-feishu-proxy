@@ -184,6 +184,11 @@ export class MemoryStore {
         : input.ttlMs !== undefined
           ? now + input.ttlMs
           : existing?.expiresAt ?? now + this.options.ttlMs;
+    const fromSession = input.key.startsWith("session-memory:");
+    const sources = unique([
+      ...(fromSession && existing?.value !== value ? [] : existing?.sourceMessageIds ?? []),
+      ...(input.sourceMessageIds ?? []),
+    ]);
     const record: MemoryRecord = {
       id,
       platform: input.platform,
@@ -192,10 +197,9 @@ export class MemoryStore {
       kind: input.kind,
       key: input.key,
       value,
-      sourceMessageIds: unique([
-        ...(existing?.sourceMessageIds ?? []),
-        ...(input.sourceMessageIds ?? []),
-      ]).slice(-20),
+      // A consolidation batch can have more than 20 sources. Retain the full
+      // dependency set so any recalled source invalidates the derived record.
+      sourceMessageIds: fromSession ? sources : sources.slice(-20),
       tags: unique([...(existing?.tags ?? []), ...(input.tags ?? [])]).slice(-20),
       confidence: input.confidence ?? existing?.confidence ?? 0.8,
       pinned,
