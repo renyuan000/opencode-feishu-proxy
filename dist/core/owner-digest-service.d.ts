@@ -30,8 +30,11 @@ export declare class OwnerDigestService {
     private textView;
     private viewText;
     private enqueueRetry;
+    queueNoticeRetry(view: NotificationView, text: string): Promise<boolean>;
+    private updatePending;
     send(messages: IncomingMessage[], items: Classification[], options?: {
         force?: boolean;
+        escalate?: boolean;
     }): Promise<void>;
     private chatLink;
     private resolveMessageLink;

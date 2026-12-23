@@ -43,25 +43,16 @@ function isLinkedToBase(base, message) {
 function fallbackSegments(input) {
     const { base, messages, ownerOpenId, botOpenId } = input;
     const threads = [];
-    const baseIds = base ? [base.messageId] : [];
-    const others = [];
-    for (const message of messages) {
-        if (base && isLinkedToBase(base, message)) {
-            baseIds.push(...(message.messageIds?.length ? message.messageIds : [message.messageId]));
-            continue;
-        }
-        others.push(message);
-    }
     if (base) {
         threads.push({
             id: "base",
             title: truncate(base.text.replace(/\s+/g, " "), 60) || "当前消息",
-            messageIds: [...new Set(baseIds)],
+            messageIds: [...new Set([...(base.messageIds ?? []), base.messageId])],
             ownerRelated: true,
             sameAsBase: true,
         });
     }
-    for (const [index, message] of others.entries()) {
+    for (const [index, message] of messages.entries()) {
         const mentionsOwner = Boolean(ownerOpenId) && message.mentions.some((item) => item.id === ownerOpenId);
         const mentionsBot = Boolean(botOpenId) && message.mentions.some((item) => item.id === botOpenId);
         threads.push({

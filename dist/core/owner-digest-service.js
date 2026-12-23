@@ -37,6 +37,7 @@ export class OwnerDigestService {
                 this.pendingUncertain.set(chatId, {
                     messages,
                     items: entry.items,
+                    sinceById: entry.sinceById,
                     ...(typeof entry.since === "number" ? { since: entry.since } : {}),
                 });
             }
@@ -53,18 +54,15 @@ export class OwnerDigestService {
     schedulePersist() {
         const file = this.options.stateFile;
         if (!file)
-            return;
+            return Promise.resolve();
         const snapshot = {
             version: 1,
             uncertain: Object.fromEntries(this.pendingUncertain),
             retries: [...this.retries],
         };
-        this.persistChain = this.persistChain
-            .catch(() => undefined)
-            .then(async () => {
-            await writeJsonAtomic(file, snapshot);
-        })
-            .catch(() => undefined);
+        const write = this.persistChain.then(() => writeJsonAtomic(file, snapshot));
+        this.persistChain = write.catch(() => undefined);
+        return write;
     }
     async flushPersist() {
         await this.persistChain.catch(() => undefined);
@@ -83,18 +81,12 @@ export class OwnerDigestService {
                 if (now - (entry.since ?? 0) < UNCERTAIN_ESCALATE_MS)
                     continue;
                 try {
-                    const minUncertain = this.options.minUncertainConfidence ?? 0.65;
-                    const eligible = entry.messages.filter((message) => {
-                        const item = entry.items.find((candidate) => candidate.messageId === message.messageId);
-                        return Boolean(item && item.ownerUncertain === true && item.confidence >= minUncertain);
-                    });
-                    if (eligible.length === 0) {
-                        this.pendingUncertain.delete(chatId);
-                        this.schedulePersist();
+                    const due = entry.messages.filter(({ messageId }) => now - (entry.sinceById?.[messageId] ?? entry.since ?? 0) >= UNCERTAIN_ESCALATE_MS);
+                    if (!due.length)
                         continue;
-                    }
-                    await this.send(eligible, entry.items.filter((item) => eligible.some((message) => message.messageId === item.messageId)));
-                    if (!this.pendingUncertain.has(chatId))
+                    const dueIds = new Set(due.map((message) => message.messageId));
+                    await this.send(due, entry.items.filter((item) => dueIds.has(item.messageId)), { escalate: true });
+                    if (this.pendingUncertain.get(chatId) !== entry)
                         sent += 1;
                 }
                 catch {
@@ -163,20 +155,49 @@ ${section.detail ?? ""}`),
             .filter(Boolean)
             .join("\n");
     }
-    enqueueRetry(entry) {
+    async enqueueRetry(entry) {
         this.retries.push(entry);
         while (this.retries.length > MAX_RETRIES)
             this.retries.shift();
-        this.schedulePersist();
+        await this.schedulePersist();
+    }
+    async queueNoticeRetry(view, text) {
+        await this.load();
+        await this.enqueueRetry(this.options.sendOwnerNotification
+            ? { kind: "view", view, createdAt: Date.now() }
+            : { kind: "text", text, createdAt: Date.now() });
+        return true;
+    }
+    async updatePending(chatId, updated, uncertain, items) {
+        const pending = this.pendingUncertain.get(chatId);
+        if (!uncertain.length && !pending?.messages.some((m) => updated.has(m.messageId)))
+            return;
+        const waiting = [
+            ...(pending?.messages ?? []).filter((m) => !updated.has(m.messageId)), ...uncertain,
+        ].slice(-MAX_UNCERTAIN_PER_CHAT);
+        if (waiting.length) {
+            const byId = new Map([...(pending?.items ?? []), ...items].map((item) => [item.messageId, item]));
+            const now = Date.now();
+            const sinceById = Object.fromEntries(waiting.map(({ messageId }) => [
+                messageId, pending?.sinceById?.[messageId] ??
+                    (pending?.messages.some((m) => m.messageId === messageId) ? pending.since : undefined) ?? now,
+            ]));
+            this.pendingUncertain.set(chatId, {
+                messages: waiting, items: waiting.map((m) => byId.get(m.messageId)).filter(Boolean),
+                sinceById, since: Math.min(...Object.values(sinceById)),
+            });
+        }
+        else {
+            this.pendingUncertain.delete(chatId);
+        }
+        await this.schedulePersist();
     }
     async send(messages, items, options = {}) {
         await this.load();
         await this.flushRetries().catch(() => 0);
         const firstMessage = messages[0];
         const chatId = firstMessage?.chat.id ?? "unknown";
-        const pending = this.pendingUncertain.get(chatId);
-        const pendingSince = pending?.since;
-        const byId = new Map([...(pending?.items ?? []), ...items].map((item) => [item.messageId, item]));
+        const byId = new Map(items.map((item) => [item.messageId, item]));
         const ownerId = this.options.ownerOpenId();
         const minAttentionConfidence = this.options.minAttentionConfidence ?? 0.75;
         const minUncertainConfidence = this.options.minUncertainConfidence ?? 0.65;
@@ -201,17 +222,16 @@ ${section.detail ?? ""}`),
             else if (item.ownerUncertain === true &&
                 item.confidence >= minUncertainConfidence &&
                 item.confidence < minAttentionConfidence) {
-                uncertain.push(message);
+                if (options.escalate)
+                    attention.push(message);
+                else
+                    uncertain.push(message);
             }
         }
-        const pendingStale = pending && pending.messages.length > 0 &&
-            Date.now() - (pending.since ?? 0) >= UNCERTAIN_ESCALATE_MS;
-        if (pendingStale) {
-            // Uncertain items must not hang forever waiting for a later attention
-            // message; after the escalation window surface them to the owner.
-            attention.push(...pending.messages);
-        }
-        const uncertainCount = uncertain.length + (pending?.messages.length ?? 0);
+        // A new batch must not promote unrelated pending messages in the same chat.
+        const updated = new Set(messages.filter((m) => byId.has(m.messageId)).map((m) => m.messageId));
+        const uncertainCount = uncertain.length;
+        const finish = () => this.updatePending(chatId, updated, options.force ? [] : uncertain, items);
         let highlighted;
         if (options.force) {
             highlighted = related.length > 0
@@ -219,37 +239,12 @@ ${section.detail ?? ""}`),
                 : items.length === 0
                     ? messages.slice(0, 5)
                     : [];
-            this.pendingUncertain.delete(chatId);
-            this.schedulePersist();
-        }
-        else if (attention.length > 0 || pending) {
-            // pendingStale already promoted pending messages into attention above.
-            highlighted = [
-                ...new Map([...(pending?.messages ?? []), ...attention, ...uncertain].map((message) => [
-                    message.messageId,
-                    message,
-                ])).values(),
-            ];
-            this.pendingUncertain.delete(chatId);
-            this.schedulePersist();
-        }
-        else if (uncertain.length > 0) {
-            this.pendingUncertain.set(chatId, {
-                messages: uncertain.slice(-MAX_UNCERTAIN_PER_CHAT),
-                items: uncertain
-                    .slice(-MAX_UNCERTAIN_PER_CHAT)
-                    .map((message) => byId.get(message.messageId))
-                    .filter(Boolean),
-                since: pendingSince ?? Date.now(),
-            });
-            this.schedulePersist();
-            return;
         }
         else {
-            return;
+            highlighted = attention;
         }
         if (highlighted.length === 0)
-            return;
+            return finish();
         const senderNames = new Map();
         await Promise.all(highlighted.slice(0, 20).map(async (message) => {
             senderNames.set(message.messageId, await this.options.resolveSenderLabel(message));
@@ -347,12 +342,9 @@ ${section.detail ?? ""}`),
         ].join("\n\n");
         const ok = await this.deliver(view, text);
         if (!ok) {
-            this.enqueueRetry(this.options.sendOwnerNotification
-                ? { kind: "view", view, createdAt: Date.now() }
-                : { kind: "text", text, createdAt: Date.now() });
-            await this.flushPersist();
+            await this.queueNoticeRetry(view, text);
         }
-        this.schedulePersist();
+        await finish();
     }
     chatLink(chatId) {
         return `https://applink.feishu.cn/client/chat/open?openChatId=${encodeURIComponent(chatId)}`;

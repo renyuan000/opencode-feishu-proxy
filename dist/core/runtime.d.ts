@@ -253,7 +253,8 @@ export declare class ProxyRuntime {
     private handleOwnerFileDeletionRequest;
     private handleFileListRequest;
     private findActiveDmTask;
-    private isDmMessageRelatedToTask;
+    private readonly groupTaskChecks;
+    private isMessageRelatedToTask;
     private shouldContinueDmAnchor;
     private findTaskForOwnerGroupMessage;
     private findActiveTaskForGroup;

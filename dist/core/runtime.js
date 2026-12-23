@@ -4,7 +4,7 @@ import { mkdir, readdir, stat } from "node:fs/promises";
 import { resolveLogFile } from "./config.js";
 import { createLogger } from "./logger.js";
 import { advanceCursor, ConsolidatedMemory, ConsolidationProgress, memorySources, pendingContext, } from "./memory-consolidation.js";
-import { OpenAiCompatibleClient, RelevanceService, parseJsonLoose, } from "./relevance.js";
+import { OpenAiCompatibleClient, RelevanceService, expandClassification, parseJsonLoose, } from "./relevance.js";
 import { detectReplyStyle, enforceReplyLength, } from "./reply-style.js";
 import { ConcurrentDispatcher } from "./dispatcher.js";
 import { PollingService } from "./poller.js";
@@ -1226,6 +1226,7 @@ export class ProxyRuntime {
                 return { enriched: mergeBurst(message, burst), burst };
             },
             collectFollowups: (message, knownIds) => this.collectLateFollowups(message, knownIds),
+            routeRemainingParts: (message, parts) => this.scanService.routeRemainingParts(message, parts),
             collectMentionThreads: (message, knownIds) => this.collectMentionThreads(message, knownIds),
             handleExtraThreads: (threads, signal) => this.handleExtraMentionThreads(threads, signal),
             markProcessed: (message) => this.markProcessed(message),
@@ -4385,16 +4386,18 @@ export class ProxyRuntime {
         }
         return undefined;
     }
-    async isDmMessageRelatedToTask(message, task, anchorText) {
+    // Ingress and group command dispatch can both examine the same reply.
+    groupTaskChecks = new WeakMap();
+    async isMessageRelatedToTask(message, task, anchorText) {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(new Error("dm task relation check timed out")), 20_000);
+        const timer = setTimeout(() => controller.abort(new Error("task relation check timed out")), 20_000);
         timer.unref?.();
         try {
             const completion = await this.llm.complete([
                 {
                     role: "system",
                     content: [
-                        "判断 owner 私聊的当前消息是否是在补充、回答、纠正或继续下面这个任务。",
+                        `判断 owner ${message.chat.kind === "direct" ? "私聊" : "群聊"}的当前消息是否是在补充、回答、纠正或继续下面这个任务。`,
                         "只有当前消息确实针对该任务（补充信息、回答待确认问题、纠正该任务结论、要求继续处理该任务）时才返回 related=true。",
                         "如果当前消息是新的问题、新的任务、新的群/项目、写工作日志/在线文档/表格等独立请求，即使文字里出现了任务所属的群名或产品名，也返回 related=false, topic_switch=true。",
                         "不要根据群名、产品名等关键词匹配；必须按语义判断当前消息与任务是否同一件事。",
@@ -4418,7 +4421,7 @@ export class ProxyRuntime {
                 parsed?.topic_switch !== true &&
                 Number(parsed?.confidence ?? 0) >= 0.7;
             if (!related) {
-                this.logger.info("dm task supplement requires llm relation; treating as new request", {
+                this.logger.info("task supplement requires llm relation; treating as new request", {
                     messageId: message.messageId,
                     taskId: task.id,
                     reason: String(parsed?.reason ?? ""),
@@ -4427,7 +4430,7 @@ export class ProxyRuntime {
             return related;
         }
         catch (error) {
-            this.logger.warn("dm task relation check failed; not binding to task", {
+            this.logger.warn("task relation check failed; not binding to task", {
                 messageId: message.messageId,
                 taskId: task.id,
                 error: toErrorMessage(error),
@@ -4520,7 +4523,14 @@ export class ProxyRuntime {
         }
         const replyTo = message.replyToMessageId;
         const explicitGroup = this.findGroupMentionedIn(message.text);
-        const explicitTaskId = this.ownerTaskAdmin.taskIdsFrom(message.text)[0];
+        const ids = this.ownerTaskAdmin.taskIdsFrom(message.text);
+        const explicitTaskId = ids[0];
+        const explicit = ids.length === 1 && explicitTaskId ? await this.tasks.get(explicitTaskId) : undefined;
+        if (explicitTaskId && (ids.length > 1 || !explicit || explicit.archivedAt)) {
+            await this.sendToOwner(ids.length > 1 ? "检测到多个任务 ID，请分别指定要补充的任务。" : `任务不存在或已归档：${explicitTaskId}`, message.messageId);
+            await this.markProcessed(message);
+            return true;
+        }
         if (message.chat.kind === "direct" &&
             !replyTo &&
             !explicitGroup &&
@@ -4531,29 +4541,19 @@ export class ProxyRuntime {
             });
             return false;
         }
-        let activeTask = !replyTo ? await this.findActiveDmTask(message) : undefined;
-        if (message.chat.kind !== "direct" &&
-            !replyTo &&
-            !explicitGroup &&
-            !explicitTaskId &&
-            activeTask) {
-            const ownerId = this.ownerOpenId();
-            const anchor = ownerId ? this.ownerDmAnchor.get(ownerId) : undefined;
-            if (anchor && !(await this.shouldContinueDmAnchor(message, anchor))) {
-                activeTask = undefined;
-                this.logger.info("dm anchor cleared by topic switch", { messageId: message.messageId });
-            }
-        }
-        if (!replyTo && !activeTask && !explicitGroup && !explicitTaskId)
+        const activeTask = !explicit && !replyTo && message.chat.kind === "direct"
+            ? await this.findActiveDmTask(message) : undefined;
+        if (!replyTo && !activeTask && !explicitGroup && !explicit && !message.threadId)
             return false;
         const tasks = await this.tasks.list();
         const linkedTaskId = replyTo ? this.taskLinks.findByMessageAny(replyTo) : undefined;
-        let task = activeTask ?? (linkedTaskId ? tasks.find((item) => item.id === linkedTaskId && !item.archivedAt) : undefined);
-        task ??= tasks.find((item) => !item.archivedAt &&
-            (item.messageIds.includes(replyTo) ||
-                item.candidateMessageId === replyTo ||
-                item.approvalMessageId === replyTo ||
-                item.supplements?.some((supplement) => supplement.messageId === replyTo)));
+        let task = explicit ?? activeTask ?? (linkedTaskId ? tasks.find((item) => item.id === linkedTaskId && !item.archivedAt) : undefined);
+        if (replyTo)
+            task ??= tasks.find((item) => !item.archivedAt &&
+                (item.messageIds.includes(replyTo) ||
+                    item.candidateMessageId === replyTo ||
+                    item.approvalMessageId === replyTo ||
+                    item.supplements?.some((supplement) => supplement.messageId === replyTo)));
         if (!task && replyTo && this.options.platform.fetchMessage) {
             try {
                 const fetched = await this.options.platform.fetchMessage(replyTo);
@@ -4579,37 +4579,23 @@ export class ProxyRuntime {
             if (tombstone && wantsRestore)
                 task = await this.restoreTombstone(tombstone);
         }
-        if (explicitTaskId) {
-            const explicit = await this.tasks.get(explicitTaskId);
-            if (explicit && !explicit.archivedAt)
-                task = explicit;
-        }
-        if (explicitGroup && message.chat.kind !== "direct") {
-            if (task && task.chatId !== explicitGroup.chatId) {
-                this.logger.info("owner supplement overrides linked task by explicit group", {
-                    linkedTaskId: task.id,
-                    linkedChatId: task.chatId,
-                    explicitChatId: explicitGroup.chatId,
-                    messageId: message.messageId,
-                });
-            }
-            task =
-                explicitTaskId && task?.chatId === explicitGroup.chatId
-                    ? task
-                    : await this.findActiveTaskForGroup(explicitGroup.chatId);
-        }
         if (!task && message.chat.kind === "group") {
             task = await this.findTaskForOwnerGroupMessage(message);
+            if (!task && explicitGroup?.chatId === message.chat.id) {
+                task = await this.findActiveTaskForGroup(message.chat.id);
+            }
         }
         if (!task)
             return false;
-        if (message.chat.kind === "direct" && !explicitTaskId) {
+        if (!explicit) {
             const directCardReply = Boolean(replyTo) &&
                 (task.candidateMessageId === replyTo || task.approvalMessageId === replyTo);
             if (!directCardReply) {
                 const ownerId = this.ownerOpenId();
-                const anchor = ownerId ? this.ownerDmAnchor.get(ownerId) : undefined;
-                const related = await this.isDmMessageRelatedToTask(message, task, anchor?.taskId === task.id ? anchor.text : undefined);
+                const anchor = ownerId && message.chat.kind === "direct" ? this.ownerDmAnchor.get(ownerId) : undefined;
+                const related = await this.isMessageRelatedToTask(message, task, anchor?.taskId === task.id ? anchor.text : undefined);
+                if (message.chat.kind === "group")
+                    this.groupTaskChecks.set(message, { taskId: task.id, related });
                 if (!related)
                     return false;
             }
@@ -5383,9 +5369,8 @@ export class ProxyRuntime {
             chars += item.text.length;
         }
         chosen.sort((a, b) => a.at - b.at);
-        const hardMessages = hard.slice(0, maxMessages).map(toMessage);
-        if (chosen.length === 0) {
-            return { followups: hardMessages, extraThreads: [] };
+        if (chosen.length === 0 && hard.length === 0) {
+            return { followups: [], extraThreads: [] };
         }
         // Linked messages (same thread / direct reply to base) are included as
         // candidates with a strong-evidence hint; the segmenter still decides by
@@ -5407,7 +5392,7 @@ export class ProxyRuntime {
             ...(botId ? { botOpenId: botId } : {}),
         });
         if (segmented.usedFallback) {
-            this.logger.warn("mention thread segmentation fell back; keeping explicit links only", {
+            this.logger.warn("mention thread segmentation fell back; keeping candidates separate", {
                 base: message.messageId,
                 candidates: allCandidates.length,
             });
@@ -5526,22 +5511,14 @@ export class ProxyRuntime {
                 if (classification.ownership === "external" && (classification.ownershipConfidence ?? 0) >= 0.6) {
                     continue;
                 }
-                if (classification.actionability === "task" &&
-                    classification.ownerAction === true &&
-                    classification.confidence >= this.config.filter.minTaskConfidence) {
-                    await this.taskService.ensureTask(merged, classification, "mention_me", { isolated: true });
+                const parts = expandClassification(classification);
+                const tasks = parts.filter((part) => part.actionability === "task" && part.ownerAction === true &&
+                    part.confidence >= this.config.filter.minTaskConfidence);
+                for (const [index, part] of tasks.entries()) {
+                    await this.taskService.ensureTask(merged, part, "mention_me", { isolated: true, noMessageLink: index > 0 });
                 }
-                else if ((classification.confidence >= (this.config.filter.minAttentionConfidence ?? 0.75) &&
-                    (classification.ownerAttention || classification.ownerAction === true)) ||
-                    (classification.actionability === "task" &&
-                        classification.confidence >= this.config.filter.minTaskConfidence) ||
-                    (classification.ownerUncertain === true &&
-                        classification.confidence >= (this.config.filter.minUncertainConfidence ?? 0.65))) {
-                    await this.scanService.sendAttentionNotice(merged, classification);
-                }
-                else {
+                if (!await this.scanService.routeRemainingParts(merged, parts.filter((part) => !tasks.includes(part))))
                     continue;
-                }
                 for (const item of sorted)
                     await this.markProcessed(item);
                 this.logger.info("split mention thread handled", {
@@ -5738,14 +5715,6 @@ export class ProxyRuntime {
         return task;
     }
     async resolveTaskFromMessage(message) {
-        for (const id of this.ownerTaskAdmin.taskIdsFrom(message.text)) {
-            const task = await this.tasks.get(id);
-            if (task && !task.archivedAt)
-                return task;
-            const tombstone = this.taskLinks.findTombstoneByTask(id);
-            if (tombstone)
-                return this.restoreTombstone(tombstone);
-        }
         const replyTo = message.replyToMessageId;
         if (!replyTo)
             return undefined;
@@ -5755,9 +5724,6 @@ export class ProxyRuntime {
             if (task && !task.archivedAt)
                 return task;
         }
-        const tombstone = this.taskLinks.findTombstoneByMessageAny(replyTo);
-        if (tombstone)
-            return this.restoreTombstone(tombstone);
         const tasks = await this.tasks.list();
         return tasks.find((task) => !task.archivedAt &&
             (task.messageIds.includes(replyTo) ||
@@ -5793,7 +5759,23 @@ export class ProxyRuntime {
         const ownerWork = this.isOwnerWorkRequest(message.text);
         if (!this.asksForAnalysis(message.text) && !ownerWork)
             return false;
-        let task = await this.resolveTaskFromMessage(message);
+        const ids = this.ownerTaskAdmin.taskIdsFrom(message.text);
+        let task = ids[0] ? await this.tasks.get(ids[0]) : await this.resolveTaskFromMessage(message);
+        if (ids.length && (ids.length > 1 || !task || task.archivedAt)) {
+            await this.sendToOwner("请指定一个有效且未归档的任务 ID。", message.messageId);
+            await this.markProcessed(message);
+            return true;
+        }
+        const replyTo = message.replyToMessageId;
+        if (task && !ids.length && replyTo && task.candidateMessageId !== replyTo && task.approvalMessageId !== replyTo) {
+            const check = this.groupTaskChecks.get(message);
+            const related = check?.taskId === task.id ? check.related : await this.isMessageRelatedToTask(message, task);
+            if (!related) {
+                await this.sendToOwner("无法确认与原任务的关联。请指定任务 ID，或单独发送新请求。", message.messageId);
+                await this.markProcessed(message);
+                return true;
+            }
+        }
         if (task && (task.actionability ?? "task") !== "task") {
             await this.safeReply(message, `这是代答/问答任务，不会转成开发分析\n任务：${task.title}\n任务ID：${task.id}`);
             await this.markProcessed(message);

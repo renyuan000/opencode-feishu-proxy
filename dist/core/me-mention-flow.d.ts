@@ -24,6 +24,7 @@ export interface MeMentionFlowOptions {
         extraThreads: IncomingMessage[][];
     }>;
     handleExtraThreads?(threads: IncomingMessage[][], signal: AbortSignal): Promise<void>;
+    routeRemainingParts?(message: IncomingMessage, parts: Classification[]): Promise<boolean>;
     markProcessed(message: IncomingMessage): Promise<void>;
     safeReply(message: IncomingMessage, text: string): Promise<boolean>;
     safeReplyResult?(message: IncomingMessage, text: string): Promise<{

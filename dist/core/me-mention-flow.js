@@ -116,6 +116,11 @@ export class MeMentionFlow {
                         created = true;
                 }
                 if (created) {
+                    const remaining = parts.filter((part) => !taskParts.includes(part));
+                    if (remaining.length && await this.options.routeRemainingParts?.(enriched, remaining) === false) {
+                        outcome = "已建任务，其他事项通知待重试";
+                        return;
+                    }
                     await this.options.markProcessed(message);
                     for (const followup of burst)
                         await this.options.markProcessed(followup);

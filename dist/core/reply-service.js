@@ -807,6 +807,7 @@ export class ReplyService {
             ...(unified
                 ? [
                     "这是一次合并决策+回复：请先判断是否需要回复；只输出严格 JSON，不要 Markdown 代码块，不要额外文字。",
+                    "当前请求含多个独立问题时，按原顺序逐项分析、逐项回答；不得混用证据或只回答第一项。若任一事项需要主人决策，保留审批边界，在 analysis 逐项列出已知结论和待确认事项。",
                     '{"action":"answer|no_reply|need_decision|notify_owner","kind":"question|task|reminder|notification|chat|other","reply":"最终群回复，只有 answer 才填","reason":"为什么这样处理","summary":"一句话摘要","analysis":"need_decision 时给主人的简短分析","confidence":0.0}',
                     "confidence 是 0-1 的置信度，表示你对 reply 正确性的把握。",
                     "用户明确 @机器人提问时，可以 action=answer 直接回答（包括只读查代码、报错排查、性能分析等技术问题）；只有当涉及修改代码/执行命令/承诺排期/需要主人决策时，才用 need_decision 或 notify_owner。",

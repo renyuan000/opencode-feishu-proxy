@@ -491,9 +491,7 @@ export class ScanService {
             `判断：${classification.reason}`,
             `建议：${suggestedActionLabel(classification.actionability)}`,
         ].join("\n");
-        if (!this.options.sendOwnerNotification)
-            return this.options.sendToApprover(text);
-        const sent = await this.options.sendOwnerNotification({
+        const view = {
             title: `群消息需要关注 · ${group}`,
             headerMeta: { right: classification.actionability ?? "关注" },
             sections: [
@@ -516,8 +514,36 @@ export class ScanService {
                 { label: "仅知会", action: "attention_ack", taskId: id },
                 { label: "忽略", action: "attention_ignore", taskId: id },
             ],
-        });
-        return sent ? true : this.options.sendToApprover(text);
+        };
+        if (await this.options.sendOwnerNotification?.(view).catch(() => false))
+            return true;
+        if (await this.options.sendToApprover(text).catch(() => false))
+            return true;
+        return this.ownerDigest.queueNoticeRetry(view, text);
+    }
+    async routeRemainingParts(message, parts) {
+        const uncertain = [];
+        for (const part of parts) {
+            if (!part.relevant || (part.ownership === "external" && (part.ownershipConfidence ?? 0) >= 0.6))
+                continue;
+            const reason = part.task?.title ? `${part.task.title}：${part.reason}` : part.reason;
+            if ((part.ownerAttention || part.ownerAction) &&
+                part.confidence >= (this.options.config.filter.minAttentionConfidence ?? 0.75)) {
+                if (!await this.sendAttentionNotice(message, { ...part, reason }))
+                    return false;
+            }
+            else if (part.ownerUncertain && part.confidence >= (this.options.config.filter.minUncertainConfidence ?? 0.65) &&
+                part.confidence < (this.options.config.filter.minAttentionConfidence ?? 0.75)) {
+                uncertain.push({ ...part, reason });
+            }
+        }
+        const first = uncertain[0];
+        if (first) {
+            await this.ownerDigest.send([message], [{ ...first, messageId: message.messageId,
+                    reason: uncertain.map((part) => part.reason).join("；") }]);
+            await this.ownerDigest.flushPersist();
+        }
+        return true;
     }
     async actOnAttention(id, action) {
         await this.loadAttentionBatches();
@@ -586,18 +612,14 @@ export class ScanService {
                         handled = true;
                 }
             }
+            if (!await this.routeRemainingParts(enriched, parts.filter((part) => !taskParts.includes(part))))
+                return;
         }
         else {
             if (this.options.groupAutoReply) {
                 await this.options.groupAutoReply(enriched, classification, signal);
             }
-            if (classification.ownerAttention &&
-                classification.confidence >= (this.options.config.filter.minAttentionConfidence ?? 0.75)) {
-                handled = await this.sendAttentionNotice(enriched, classification);
-            }
-            else {
-                handled = true;
-            }
+            handled = await this.routeRemainingParts(enriched, parts);
         }
         if (handled)
             await this.options.markProcessed(message);
@@ -812,6 +834,7 @@ export class ScanService {
         const byId = new Map(items.map((item) => [item.messageId, item]));
         const failed = new Set(stats.failedMessageIds);
         const taskHandled = new Set();
+        const processed = [];
         let autoReplied = 0;
         const groups = await this.groupPolledThreads(enriched, signal);
         for (const group of groups) {
@@ -844,12 +867,17 @@ export class ScanService {
                 continue;
             }
             const merged = this.mergeThreadMessages(active);
-            const parts = groupItems.flatMap((item) => expandClassification(item));
+            const parts = groupItems.filter((item) => !(item.ownership === "external" && (item.ownershipConfidence ?? 0) >= 0.6))
+                .flatMap((item) => expandClassification(item));
+            const remaining = new Map();
             const seenParts = new Set();
             const taskParts = parts.filter((part) => {
                 if (part.actionability !== "task" ||
                     part.ownerAction !== true ||
                     part.confidence < this.options.config.filter.minTaskConfidence) {
+                    const rest = remaining.get(part.messageId) ?? [];
+                    rest.push(part);
+                    remaining.set(part.messageId, rest);
                     return false;
                 }
                 const key = `${part.task?.topic ?? ""}|${part.task?.title ?? ""}`;
@@ -874,23 +902,38 @@ export class ScanService {
                         await this.options.taskService.ensureTask(merged, part, "group_scan", taskOptions(index));
                     }
                 }
-                for (const message of active)
+                for (const message of active) {
+                    const rest = remaining.get(message.messageId) ?? [];
+                    if (!await this.routeRemainingParts(message, rest))
+                        throw new Error("attention delivery failed");
                     taskHandled.add(message.messageId);
+                }
             }
-            else if (this.options.groupAutoReply &&
-                autoReplied < this.groupAutoReplyBudget()) {
-                const replied = await this.options.groupAutoReply(merged, groupItems[0], signal);
-                if (replied)
-                    autoReplied += 1;
+            else {
+                for (const message of active) {
+                    if (!byId.get(message.messageId)?.tasks?.length)
+                        continue;
+                    if (!await this.routeRemainingParts(message, remaining.get(message.messageId) ?? [])) {
+                        throw new Error("attention delivery failed");
+                    }
+                    taskHandled.add(message.messageId);
+                }
+                if (this.options.groupAutoReply && autoReplied < this.groupAutoReplyBudget()) {
+                    const replied = await this.options.groupAutoReply(merged, groupItems[0], signal);
+                    if (replied)
+                        autoReplied += 1;
+                }
             }
-            for (const message of active)
-                await this.options.markProcessed(message);
+            processed.push(...active);
         }
-        const digestMessages = enriched.filter((message) => !taskHandled.has(message.messageId));
-        const digestItems = items.filter((item) => !taskHandled.has(item.messageId));
+        const digestMessages = enriched.filter((message) => !failed.has(message.messageId) && !taskHandled.has(message.messageId));
+        const digestIds = new Set(digestMessages.map((message) => message.messageId));
+        const digestItems = items.filter((item) => digestIds.has(item.messageId));
         if (digestMessages.length > 0) {
             await this.ownerDigest.send(digestMessages, digestItems);
         }
+        for (const message of processed)
+            await this.options.markProcessed(message);
         this.options.logger.info("polled batch classified", {
             chatId: enriched[0]?.chat.id,
             messages: stats.messages,

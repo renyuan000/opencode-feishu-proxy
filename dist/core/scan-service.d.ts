@@ -85,6 +85,7 @@ export declare class ScanService {
     private enrichFiles;
     private rememberAttention;
     sendAttentionNotice(message: IncomingMessage, classification: Classification): Promise<boolean>;
+    routeRemainingParts(message: IncomingMessage, parts: Classification[]): Promise<boolean>;
     actOnAttention(id: string, action: string): Promise<string>;
     handleGroupScan(message: IncomingMessage, signal: AbortSignal): Promise<void>;
     private groupAutoReplyBudget;
