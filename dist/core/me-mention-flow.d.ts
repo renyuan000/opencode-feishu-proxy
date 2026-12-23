@@ -5,7 +5,7 @@ import type { Logger } from "./logger.js";
 import type { ReplyService } from "./reply-service.js";
 import type { TaskService } from "./task-service.js";
 import type { TaskStore } from "./task-store.js";
-import type { IncomingMessage, TaskRecord } from "./types.js";
+import type { Classification, IncomingMessage, TaskRecord } from "./types.js";
 export interface MeMentionFlowOptions {
     config: AppConfig;
     logger: Logger;
@@ -49,6 +49,16 @@ export interface MeMentionFlowOptions {
         confidence?: number;
     }): Promise<void>;
     sendToApprover(text: string): Promise<boolean>;
+    notifyMention?(input: {
+        kind: "owner";
+        message: IncomingMessage;
+        classification?: Classification;
+        reason?: string;
+        analysis?: string;
+        action: string;
+        followups?: IncomingMessage[];
+        extraThreads?: IncomingMessage[][];
+    }): Promise<void> | void;
 }
 export declare class MeMentionFlow {
     private readonly options;

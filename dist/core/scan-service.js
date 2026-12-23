@@ -18,7 +18,8 @@ export class ScanService {
         this.ownerDigest = new OwnerDigestService({
             platform: options.platform,
             ownerOpenId: options.ownerOpenId,
-            minAttentionConfidence: options.config.filter.minTaskConfidence,
+            minAttentionConfidence: options.config.filter.minAttentionConfidence ?? 0.75,
+            minUncertainConfidence: options.config.filter.minUncertainConfidence ?? 0.65,
             ...(options.sendOwnerNotification ? { sendOwnerNotification: options.sendOwnerNotification } : {}),
             sendToOwner: options.sendToOwner,
             groupLabel: (chatId, fallback) => this.groupLabel(chatId, fallback),
@@ -30,6 +31,7 @@ export class ScanService {
     async flushOwnerDigest() {
         await this.ownerDigest.load();
         await this.ownerDigest.flushRetries();
+        await this.ownerDigest.flushPending();
         await this.ownerDigest.flushPersist();
     }
     async groupLabel(chatId, fallback) {
@@ -568,8 +570,14 @@ export class ScanService {
             part.confidence >= this.options.config.filter.minTaskConfidence);
         if (taskParts.length > 0) {
             if (this.hasMedia(message)) {
-                await this.queueMediaApproval(enriched, taskParts[0] ?? classification);
-                handled = true;
+                for (const [index, part] of taskParts.entries()) {
+                    const task = await this.queueMediaApproval(enriched, part, {
+                        isolated: taskParts.length > 1,
+                        noMessageLink: index > 0,
+                    });
+                    if (task)
+                        handled = true;
+                }
             }
             else {
                 for (const [index, part] of taskParts.entries()) {
@@ -583,7 +591,8 @@ export class ScanService {
             if (this.options.groupAutoReply) {
                 await this.options.groupAutoReply(enriched, classification, signal);
             }
-            if (classification.ownerAttention) {
+            if (classification.ownerAttention &&
+                classification.confidence >= (this.options.config.filter.minAttentionConfidence ?? 0.75)) {
                 handled = await this.sendAttentionNotice(enriched, classification);
             }
             else {
@@ -802,6 +811,7 @@ export class ScanService {
         }
         const byId = new Map(items.map((item) => [item.messageId, item]));
         const failed = new Set(stats.failedMessageIds);
+        const taskHandled = new Set();
         let autoReplied = 0;
         const groups = await this.groupPolledThreads(enriched, signal);
         for (const group of groups) {
@@ -850,17 +860,22 @@ export class ScanService {
             });
             if (taskParts.length > 0) {
                 const hasMediaAny = active.some((message) => this.hasMedia(message));
+                const taskOptions = (index) => ({
+                    isolated: taskParts.length > 1 || active.length > 1,
+                    noMessageLink: index > 0,
+                });
                 if (hasMediaAny) {
-                    await this.queueMediaApproval(merged, taskParts[0] ?? groupItems[0]);
+                    for (const [index, part] of taskParts.entries()) {
+                        await this.queueMediaApproval(merged, part, taskOptions(index));
+                    }
                 }
                 else {
                     for (const [index, part] of taskParts.entries()) {
-                        await this.options.taskService.ensureTask(merged, part, "group_scan", {
-                            isolated: taskParts.length > 1 || active.length > 1,
-                            noMessageLink: index > 0,
-                        });
+                        await this.options.taskService.ensureTask(merged, part, "group_scan", taskOptions(index));
                     }
                 }
+                for (const message of active)
+                    taskHandled.add(message.messageId);
             }
             else if (this.options.groupAutoReply &&
                 autoReplied < this.groupAutoReplyBudget()) {
@@ -871,7 +886,11 @@ export class ScanService {
             for (const message of active)
                 await this.options.markProcessed(message);
         }
-        await this.ownerDigest.send(enriched, items);
+        const digestMessages = enriched.filter((message) => !taskHandled.has(message.messageId));
+        const digestItems = items.filter((item) => !taskHandled.has(item.messageId));
+        if (digestMessages.length > 0) {
+            await this.ownerDigest.send(digestMessages, digestItems);
+        }
         this.options.logger.info("polled batch classified", {
             chatId: enriched[0]?.chat.id,
             messages: stats.messages,
@@ -979,11 +998,15 @@ export class ScanService {
     hasMedia(message) {
         return (message.attachments ?? []).some((attachment) => attachment.kind === "image" || attachment.kind === "file");
     }
-    async queueMediaApproval(message, classification) {
+    async queueMediaApproval(message, classification, options = {}) {
         const taskHint = classification.task ?? {
             title: truncate(message.text.replace(/\s+/g, " ").trim() || "待分析群媒体", 60),
         };
-        await this.options.taskService.ensureTask(message, { ...classification, task: taskHint }, "group_scan", { autoAnalyze: false });
+        return this.options.taskService.ensureTask(message, { ...classification, task: taskHint }, "group_scan", {
+            autoAnalyze: false,
+            ...(options.isolated ? { isolated: true } : {}),
+            ...(options.noMessageLink ? { noMessageLink: true } : {}),
+        });
     }
     appendContextForScan(message) {
         if (!this.options.config.context.enabled)

@@ -6,6 +6,7 @@ export interface OwnerDigestServiceOptions {
     sendToOwner(text: string): Promise<boolean>;
     ownerOpenId(): string | undefined;
     minAttentionConfidence?: number;
+    minUncertainConfidence?: number;
     groupLabel(chatId: string, fallback?: string): Promise<string>;
     resolveSenderLabel(message: IncomingMessage): Promise<string>;
     rememberAttention(message: IncomingMessage, classification: Classification): Promise<string>;
@@ -14,6 +15,7 @@ export interface OwnerDigestServiceOptions {
 export declare class OwnerDigestService {
     private readonly options;
     private readonly pendingUncertain;
+    private flushingPending;
     private retries;
     private loaded;
     private persistChain;
@@ -22,6 +24,7 @@ export declare class OwnerDigestService {
     load(): Promise<void>;
     private schedulePersist;
     flushPersist(): Promise<void>;
+    flushPending(): Promise<number>;
     private deliver;
     flushRetries(): Promise<number>;
     private textView;

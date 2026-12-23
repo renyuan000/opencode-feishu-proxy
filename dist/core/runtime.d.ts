@@ -162,6 +162,7 @@ export declare class ProxyRuntime {
     private filterHistoryFor;
     private resolveMessageLink;
     private resolveSenderLabel;
+    private notifyMentionAnalysis;
     private sendToOwner;
     private persistTaskCard;
     private storedTaskCard;

@@ -55,6 +55,15 @@ export interface BotMentionFlowOptions {
     markProcessed(message: IncomingMessage): Promise<void>;
     rememberFromMention(message: IncomingMessage, intent: BotIntent, analysis?: string): void;
     rememberOwnerTarget(message: IncomingMessage): void;
+    notifyMention?(input: {
+        kind: "bot";
+        message: IncomingMessage;
+        reason?: string;
+        analysis?: string;
+        action: string;
+        followups?: IncomingMessage[];
+        extraThreads?: IncomingMessage[][];
+    }): Promise<void> | void;
 }
 export declare class BotMentionFlow {
     private readonly options;

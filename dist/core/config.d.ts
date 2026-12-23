@@ -683,6 +683,8 @@ export declare const AppConfigSchema: z.ZodObject<{
         primaryBlockAfter: z.ZodOptional<z.ZodNumber>;
         minTaskConfidence: z.ZodDefault<z.ZodNumber>;
         minReviewConfidence: z.ZodDefault<z.ZodNumber>;
+        minAttentionConfidence: z.ZodOptional<z.ZodNumber>;
+        minUncertainConfidence: z.ZodOptional<z.ZodNumber>;
         profile: z.ZodDefault<z.ZodObject<{
             name: z.ZodDefault<z.ZodString>;
             role: z.ZodDefault<z.ZodString>;
@@ -731,6 +733,8 @@ export declare const AppConfigSchema: z.ZodObject<{
         primaryTimeoutMs?: number | undefined;
         primaryCooldownMs?: number | undefined;
         primaryBlockAfter?: number | undefined;
+        minAttentionConfidence?: number | undefined;
+        minUncertainConfidence?: number | undefined;
     }, {
         mode?: "opencode" | "external" | undefined;
         enabled?: boolean | undefined;
@@ -749,6 +753,8 @@ export declare const AppConfigSchema: z.ZodObject<{
         primaryBlockAfter?: number | undefined;
         minTaskConfidence?: number | undefined;
         minReviewConfidence?: number | undefined;
+        minAttentionConfidence?: number | undefined;
+        minUncertainConfidence?: number | undefined;
         profile?: {
             name?: string | undefined;
             projects?: string[] | undefined;
@@ -1505,6 +1511,8 @@ export declare const AppConfigSchema: z.ZodObject<{
         primaryTimeoutMs?: number | undefined;
         primaryCooldownMs?: number | undefined;
         primaryBlockAfter?: number | undefined;
+        minAttentionConfidence?: number | undefined;
+        minUncertainConfidence?: number | undefined;
     };
     project: {
         mode: "auto" | "explicit";
@@ -1940,6 +1948,8 @@ export declare const AppConfigSchema: z.ZodObject<{
         primaryBlockAfter?: number | undefined;
         minTaskConfidence?: number | undefined;
         minReviewConfidence?: number | undefined;
+        minAttentionConfidence?: number | undefined;
+        minUncertainConfidence?: number | undefined;
         profile?: {
             name?: string | undefined;
             projects?: string[] | undefined;
