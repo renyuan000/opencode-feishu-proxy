@@ -27,6 +27,7 @@ Status: current
 | [AUTO-REPLY-DESIGN.md](AUTO-REPLY-DESIGN.md) | 已实现 | 群内自动回复/浅答的触发、安全边界、通知卡与撤回 |
 | [FLOW-CARD-PROJECTS.md](FLOW-CARD-PROJECTS.md) | 部分实现 | 私聊流程卡、目录权限与跨项目工作区发现方案 |
 | [CONTEXT-ASSEMBLY-DESIGN.md](CONTEXT-ASSEMBLY-DESIGN.md) | 部分实现 | 上下文分层、画像、滚动摘要、预算 |
+| [CONTEXT-SEMANTICS-DESIGN.md](CONTEXT-SEMANTICS-DESIGN.md) | 部分实现 | 多人/多话题群聊与私聊的语义分段、事项关联、@/未@ 混合、话题漂移、多任务拆分规范 |
 | [MEMORY-DESIGN.md](MEMORY-DESIGN.md) | 设计/部分实现 | 证据、长期记忆、事件单元、会话设计 |
 | [MESSAGE-STORAGE-DESIGN.md](MESSAGE-STORAGE-DESIGN.md) | 设计/部分实现 | 消息归档、引用链、跨聊天来源、清理 |
 | [FILE-INGESTION-DESIGN.md](FILE-INGESTION-DESIGN.md) | 设计/部分实现 | 文件、图片、PDF、Office 预处理 |

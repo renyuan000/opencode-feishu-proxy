@@ -188,6 +188,7 @@ ATME_OPENCODE_URL=http://127.0.0.1:19876
 - **Worktree 清理**：`policy.worktreeTtlDays`（默认 30）配合每分钟 sweep，清理终态/归档且超过 TTL 的 worktree；仅当 worktree 无未提交改动且分支已合入主分支才移除，dirty/未合并/待交付（hold/push）一律保留。
 - **执行中断恢复**：`recovery.resumeTasks=true` 时，超过 `staleRunningMinutes` 的 `executing/verifying` 任务若已有 `status=succeeded` 的执行记录，会自动恢复只读评审与交付卡（不重跑代码修改）；没有成功执行记录的仍回到待审批等待重新批准。
 - **Task 状态与消息存储**：pending 卡与审批记录写入每群 `cache/state.db`（`pending_cards` / `approvals`），旧 `pending.json` / `approvals/*.json` 首次读取时导入，JSON 继续作为镜像写出；机器人修正回复写入 `messages.replaces_message_id`。
+- **上下文分段与拆分**：群聊 @ 消息会把近期上下文（含点名前后的消息、同线程/回复链）交给 `thread-segmenter` 按“同一具体事项”分段，支持不连续消息归到同一事项；被判定为其他 owner 相关事项的段会单独分类并按任务/关注通知处理（不并入当前任务），无关段忽略。筛选模型支持为单条消息输出 `tasks` 数组（多个独立事项），每个事项带稳定 `topic`，任务去重键纳入 `topic`；模型失败时不再把候选强行合并，宁可分开处理。回复链/同线程仍是强关联证据。
 - **群聊同发送人合并**：`context.taskMergeWindowSeconds` / `context.taskMergeMaxMessages` 只用于收集同一发送人附近的候选消息；候选会交给 LLM 判断是否与当前消息属于同一具体事项，前后不相关的内容不合并、单独处理。
 - **群聊晚到补充**：`@我/@机器人` 的上下文合并会把 base 前后的近期群聊消息一起交给 LLM（数量和字符上限只用于限制 payload，不作为语义判断条件；同线程/回复链关系仍优先保留）。由 LLM 按上下文语义逐条判断是否与 base 指向同一具体事项；同一群里其他讨论、任务、issue、产品/服务即使与 owner 相关也不合并，base 很泛（如“我看看/好的”）时结合上下文判断，无法确认就拒绝。
 - **私聊任务补充绑定**：owner 私聊的新消息只有 LLM 判断为同一任务（补充/回答/纠错/继续）时才写入任务补充；仅出现群名或产品名不再直接绑定该群任意活跃任务；回复任务卡本身（候选卡/审批卡）或明确给出任务 ID 仍直接绑定；回复普通机器人消息即使该消息曾关联任务也要过 LLM 关联判断，判为无关则继续走普通私聊流程（包括在线表格/工作日志工具）。
