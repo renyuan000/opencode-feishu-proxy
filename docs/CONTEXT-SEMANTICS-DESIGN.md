@@ -1,7 +1,7 @@
 # 群聊 / 私聊上下文语义与事项关联设计
 
 Updated: 2026-12-23
-Baseline: `a4203ae` + 工作区（上下文分段、多事项拆分、轮询分组）
+Baseline: `3266e7f` + 工作区修正（[基线评审](CONTEXT-SEMANTICS-REVIEW.md)）
 Status: 部分实现（已实现边界见第 9 节）
 
 本文规范聊天上下文（多人群聊多话题交织、话题漂移、私聊分段、@ 与未 @ 混合）的语义识别、事项关联与路由规则，是后续开发/评审/测试该模块的约束。
@@ -72,7 +72,7 @@ Status: 部分实现（已实现边界见第 9 节）
    - 其他 `owner_related=true` 的 thread → `handleExtraMentionThreads`：合并该 thread 消息后独立分类：
      - 命中 task + ownerAction + 阈值 → `ensureTask(..., { isolated: true })`；
      - 需要关注/不确定/question+ownerAction → 发送关注通知；
-     - 无关 → 忽略但标记该 thread 消息已处理（不影响其他 thread）。
+      - 顶层无关或 external → 留给轮询；相关段展开 `tasks[]`，逐项建任务、提醒或暂存。关注卡和备用文本均失败时先保存重试记录。
    - 与 base 无关且不 owner-related 的消息保持未 mark，留给轮询/后续处理。
 3. 单条消息多事项：分类 `tasks[]` → `expandClassification` → 每个 task 单独 `ensureTask`（`isolated`，仅首项绑定原消息，避免链接冲突）。
 4. 回复：与 base 同事项走原有回复/审批流程。
@@ -84,9 +84,9 @@ Status: 部分实现（已实现边界见第 9 节）
 3. 逐组处理：
    - 对组内每个可分类消息取 classification；组内合并为一个 `merged` 消息（文本带发送人前缀、messageIds 汇总）。
    - 任务：组内所有 `tasks[]`/分类中 task+ownerAction+阈值 → 按 `topic+title` 去重后分别建任务；多任务/多消息组用 `isolated`，避免把组内其他消息再次链入。
-   - 关注/不确定/仅 question+ownerAction → 由 `OwnerDigestService` 汇总为“群消息分析”卡片；`ownerUncertain` 仅在 `confidence >= filter.minUncertainConfidence`（默认 0.65）时暂存，15 分钟内仍无关注项会升级展示；低于阈值的直接丢弃，不暂存不通知。关注提醒要求 `confidence >= filter.minAttentionConfidence`（默认 0.75）。
+   - 普通关注项走摘要；任务组或拆分消息中剩余关注项单独提醒。默认 `ownerUncertain` 在 [0.65, 0.75) 暂存，按群内消息 ID 独立计时，满 15 分钟后由 sweep 升级；同群无关批次不提前触发。同一条消息的多个不确定子项合并理由，共用计时。
    - 组内消息全部 markProcessed；模型失败/无分组时退化为逐条处理（不是强行合并）。
-4. 轮询批次内同一事项跨发送人只建一个任务（按 thread 合并）；不同事项建不同任务/通知。
+4. 同组相同 `topic + title` 的任务只创建一次；标题漂移仍可能导致重复，见 §9。
 
 ### 4.3 群内非 @ 即时扫描（`handleGroupScan`）
 
@@ -95,7 +95,7 @@ Status: 部分实现（已实现边界见第 9 节）
 
 ### 4.4 私聊（owner DM）
 
-- 任务补充绑定：仅当 LLM 判断当前消息与任务为同一事项（`isDmMessageRelatedToTask`）才绑定；仅“回复任务卡/明确任务 ID”豁免；**群名/产品名命中不绑定**。
+- 私聊和群聊的 owner 任务补充共用 `isMessageRelatedToTask`；仅回复候选/审批卡或明确有效任务 ID 豁免。无效、归档或多个 ID 不回落到锚点。群名、产品名、普通回复仅召回候选。
 - 锚点关系：`shouldContinueDmAnchor` 语义判断是否延续上一轮；话题切换不绑定旧任务。
 - 文档/表格写入：明确链接或文档类请求优先走文档工具分支，不被任务补充截胡；不再用关键词硬绑任务。
 - 工具失败/服务重启：不静默中止（见 OPEN-ISSUES）。
@@ -129,7 +129,7 @@ Status: 部分实现（已实现边界见第 9 节）
 - 未被模型归类的候选自动成为独立 `unassigned_*` thread，避免丢失。
 - 已由其他路径处理过的消息（dedup 命中）只可作为 `context` 参考，不进入候选/不重复合并到新任务或通知。
 - `linked_to_base=true` 是强证据提示，不是强制归属。
-- 模型异常 → fallback：base 同线程/直接回复 base 的消息归 base，其余每条独立；不强行合并。
+- 模型异常 → fallback：每条候选独立，保留原始引用证据，直接回复也不归入 base。
 
 ### 5.2 分类与多事项（`src/core/relevance.ts` / `src/core/types.ts`）
 
@@ -151,7 +151,7 @@ Status: 部分实现（已实现边界见第 9 节）
 ```
 - `tasks[]` 用于单条消息多个互不相关独立事项；每个事项必须有稳定 `topic`。
 - `expandClassification`：`tasks[]` 非空则逐项展开；空则保留原分类；单任务也以 split 为主体。
-- `makeDedupKey` 纳入 `topic`：同 topic 合并、不同 topic 不误合并。
+- `makeDedupKey` 包含平台、群、项目、请求人、规范化标题与 topic。另有近期同群同请求人同 topic 的匹配逻辑。
 - `addressedToOther` 抑制条件：无同块补充且模型不是高置信（≥0.8 且 ownerAction/ownerAttention）时才降级为 fyi；否则保留语义判断。
 
 ### 5.3 路由表
@@ -160,7 +160,7 @@ Status: 部分实现（已实现边界见第 9 节）
 |------|------|
 | relevant + task + ownerAction 达标 | 建任务（多事项/多消息隔离，仅首项绑原消息） |
 | relevant + (ownerAttention 或 ownerAction) 且 confidence ≥ minAttentionConfidence | 关注通知 / OwnerDigest 卡片 |
-| ownerUncertain 且 confidence ≥ minUncertainConfidence 且 < minAttentionConfidence | 暂存；15 分钟内无关注项升级展示 |
+| ownerUncertain 且 confidence ≥ minUncertainConfidence 且 < minAttentionConfidence | 按消息暂存；到期升级展示 |
 | ownerUncertain 但 confidence < minUncertainConfidence | 忽略，不暂存不通知 |
 | 产品/前端界面/PM 需求讨论且未指向 owner 负责链路 | 不相关或 external，不提醒 |
 | external ownership ≥0.6 | 忽略并记录日志 |
@@ -173,7 +173,7 @@ Status: 部分实现（已实现边界见第 9 节）
 
 - **群聊**：每次处理重新按语义分段，不依赖“上次是什么话题”；漂移后的新事项归入新 thread。固定 session 不清空，但上下文压缩前先存记忆；方向/职责/关键词/工作空间变更标记下一次对话紧凑。
 - **私聊**：通过 LLM 判断是否延续锚点/任务；新话题不绑定旧任务；旧任务仅保留锚点参考。
-- **回复链漂移**：同线程消息默认强关联；若内容明显是另一事项，由分段器拆开（提示词明确允许），fallback 才按显式链接合并。
+- **回复链漂移**：只有同线程或直接回复候选时也执行语义分段；失败保留引用，不合并。
 
 ---
 

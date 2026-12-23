@@ -121,7 +121,7 @@ test("thread segmenter groups interleaved non-contiguous messages by matter", as
   assert.equal(result.threads[2]?.ownerRelated, false);
 });
 
-test("thread segmenter fallback keeps explicit links with base and never force-merges others", async () => {
+test("thread segmenter fallback keeps even direct replies separate", async () => {
   const base = msg("m-base", "元哥，118 上 update.sh 卡死", 1000);
   const messages = [
     msg("m-reply", "脚本是从135上复制过来的", 1010, { replyToMessageId: "m-base" }),
@@ -134,7 +134,8 @@ test("thread segmenter fallback keeps explicit links with base and never force-m
   );
   assert.equal(result.usedFallback, true);
   const baseThread = result.threads.find((thread) => thread.sameAsBase);
-  assert.deepEqual(baseThread?.messageIds, ["m-base", "m-reply"]);
+  assert.deepEqual(baseThread?.messageIds, ["m-base"]);
+  assert.ok(result.threads.some((thread) => !thread.sameAsBase && thread.messageIds.join() === "m-reply"));
   const other = result.threads.find((thread) => thread.messageIds.includes("m-other"));
   const chat = result.threads.find((thread) => thread.messageIds.includes("m-chat"));
   assert.equal(other?.ownerRelated, true);

@@ -123,12 +123,15 @@ test("owner digest persists uncertain items and retries failed notifications", a
       resolveSenderLabel: async () => "成员",
       rememberAttention: async () => "att_1",
     });
-    const attention: Classification = { ...uncertainItem, confidence: 0.9, ownerAttention: true, ownerAction: true };
+    await third.send([message("noise")], [{ ...uncertainItem, messageId: "noise", relevant: false }]);
+    assert.equal((third as any).retries.length, 0);
+    const attention: Classification = { ...uncertainItem, messageId: "m2", confidence: 0.9, ownerAttention: true, ownerAction: true };
     await third.send([message("m2")], [attention]);
     await third.flushPersist();
     assert.equal((third as any).retries.length, 1);
     fail = false;
     assert.equal(await third.flushRetries(), 1);
+    assert.doesNotMatch(JSON.stringify(delivered), /消息 m1/);
     await third.flushPersist();
     const reread = new OwnerDigestService({
       platform: {} as never,
@@ -186,11 +189,15 @@ test("owner digest flushPending escalates stale uncertain items", async () => {
   assert.equal((service as any).pendingUncertain.size, 1);
   const pending = (service as any).pendingUncertain.get("chat");
   pending.since = Date.now() - 16 * 60_000;
+  pending.sinceById.m1 = pending.since;
+  await service.send([{ ...message, messageId: "m2", text: "另一条待判断" }], [{ ...item, messageId: "m2" }]);
+  assert.equal(notifications.length, 0);
   const sent = await service.flushPending();
   assert.equal(sent, 1);
   assert.equal(notifications.length, 1);
   assert.match(JSON.stringify(notifications[0]), /可能与我相关/);
-  assert.equal((service as any).pendingUncertain.size, 0);
+  assert.doesNotMatch(JSON.stringify(notifications), /另一条待判断/);
+  assert.equal((service as any).pendingUncertain.get("chat").messages[0].messageId, "m2");
 });
 
 test("owner digest drops low-confidence uncertain items instead of notifying later", async () => {

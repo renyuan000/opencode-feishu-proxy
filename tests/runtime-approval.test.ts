@@ -508,6 +508,68 @@ test("configured workspace project names keep project files relevant", async () 
   }
 });
 
+test("extra mention threads split tasks and persist undelivered attention before marking", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-extra-retry-"));
+  const runtime = new ProxyRuntime({ platform: new Fake(), bridge: new Bridge(), loaded: cfg(dir) });
+  try {
+    await runtime.start();
+    const rt = runtime as any;
+    const source = mention("extra", "修复 A；排查 B；注意明天升级");
+    source.mentions = [];
+    rt.intentService.classifyOne = async () => ({
+      messageId: "extra", relevant: true, ownerAction: true, confidence: 1, actionability: "task",
+      tasks: [{ title: "A" }, { title: "B" }, { title: "升级", actionability: "fyi", ownerAction: false, ownerAttention: true }],
+    });
+    const created: string[] = [];
+    rt.taskService.ensureTask = async (_m: unknown, part: any, _s: string, options: any) => {
+      created.push(`${part.task.title}:${options.noMessageLink}`);
+      return { id: part.task.title };
+    };
+    rt.scanService.options.sendOwnerNotification = async () => false;
+    rt.scanService.options.sendToApprover = async () => false;
+    let queuedAtMark = 0;
+    rt.markProcessed = async () => {
+      const file = rt.scanService.ownerDigest.options.stateFile;
+      queuedAtMark = JSON.parse(await readFile(file, "utf8")).retries.length;
+    };
+    await rt.handleExtraMentionThreads([[source]], new AbortController().signal);
+    assert.deepEqual(created, ["A:false", "B:true"]);
+    assert.equal(queuedAtMark, 1);
+  } finally {
+    await runtime.stop();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a lone direct reply can drift to another matter", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-drift-"));
+  let calls = 0;
+  const runtime = new ProxyRuntime({
+    platform: new Fake(), bridge: new Bridge(), loaded: cfg(dir),
+    llm: { async complete() {
+      calls++;
+      return { text: JSON.stringify({ threads: [{ thread_id: "other", title: "台账",
+        message_ids: ["reply"], same_as_base: false, owner_related: true }] }) };
+    } } as never,
+  });
+  try {
+    await runtime.start();
+    const rt = runtime as any;
+    const base = mention("base", "更新规则卡死");
+    rt.chatContext.append("feishu:chat", {
+      messageId: "reply", replyToMessageId: "base", senderId: "u2", text: "另外台账为空",
+      at: base.createdAt + 100, mentionMe: false, mentionBot: false,
+    }, { platform: "feishu", chatId: "chat" });
+    const result = await rt.collectMentionThreads(base, new Set([base.messageId]));
+    assert.ok(calls > 0);
+    assert.deepEqual(result.followups, []);
+    assert.equal(result.extraThreads[0][0].messageId, "reply");
+  } finally {
+    await runtime.stop();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("mention thread candidates skip messages already processed by another path", async () => {
   const dir = await mkdtemp(join(tmpdir(), "atme-mention-dedup-"));
   try {

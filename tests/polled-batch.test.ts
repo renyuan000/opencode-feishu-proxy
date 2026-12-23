@@ -421,6 +421,20 @@ test("polled batch groups cross-sender messages of the same thread into one task
     };
     await runtime.start();
     const first = { ...msg("m1", "第一次主动扫描完没有资产台账") };
+    const notices: string[] = [];
+    runtimeAny.scanService.sendAttentionNotice = async (_message: IncomingMessage, part: { reason: string }) => {
+      notices.push(part.reason);
+      return true;
+    };
+    const classify = runtimeAny.relevance.classify;
+    runtimeAny.relevance.classify = async (messages: IncomingMessage[]) => {
+      const result = await classify(messages);
+      const item = result.items.find((entry: IncomingMessage) => entry.messageId === "m2");
+      if (item) item.tasks = [item.task, {
+        title: "明天升级", actionability: "fyi", ownerAction: false, ownerAttention: true, confidence: 0.9,
+      }];
+      return result;
+    };
     first.sender = { platform: "feishu", id: "u1", displayName: "张雪" };
     const second = { ...msg("m2", "再执行一次就有了") };
     second.sender = { platform: "feishu", id: "u2", displayName: "东海忠" };
@@ -430,6 +444,8 @@ test("polled batch groups cross-sender messages of the same thread into one task
     const created = tasks.find((task: any) => task.title === "排查主动探测资产台账为空");
     assert.ok(created);
     assert.deepEqual([...created.messageIds].sort(), ["m1", "m2"]);
+    assert.equal(notices.length, 1);
+    assert.match(notices[0]!, /明天升级/);
     await runtime.stop();
   } finally {
     await rm(dir, { recursive: true, force: true });

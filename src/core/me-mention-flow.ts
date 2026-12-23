@@ -38,6 +38,7 @@ export interface MeMentionFlowOptions {
     knownIds: Set<string>,
   ): Promise<{ followups: IncomingMessage[]; extraThreads: IncomingMessage[][] }>;
   handleExtraThreads?(threads: IncomingMessage[][], signal: AbortSignal): Promise<void>;
+  routeRemainingParts?(message: IncomingMessage, parts: Classification[]): Promise<boolean>;
   markProcessed(message: IncomingMessage): Promise<void>;
   safeReply(message: IncomingMessage, text: string): Promise<boolean>;
   safeReplyResult?(message: IncomingMessage, text: string): Promise<{ ok: boolean; messageId?: string }>;
@@ -185,6 +186,11 @@ export class MeMentionFlow {
         if (task) created = true;
       }
       if (created) {
+        const remaining = parts.filter((part) => !taskParts.includes(part));
+        if (remaining.length && await this.options.routeRemainingParts?.(enriched, remaining) === false) {
+          outcome = "已建任务，其他事项通知待重试";
+          return;
+        }
         await this.options.markProcessed(message);
         for (const followup of burst) await this.options.markProcessed(followup);
         outcome = `已创建 ${taskParts.length} 个任务`;

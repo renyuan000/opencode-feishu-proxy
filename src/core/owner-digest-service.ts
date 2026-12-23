@@ -21,7 +21,7 @@ type RetryEntry =
 
 interface DigestStateFile {
   version: 1;
-  uncertain: Record<string, { messages: IncomingMessage[]; items: Classification[]; since?: number }>;
+  uncertain: Record<string, { messages: IncomingMessage[]; items: Classification[]; since?: number; sinceById?: Record<string, number> }>;
   retries: RetryEntry[];
 }
 
@@ -34,7 +34,7 @@ const RETRY_TTL_MS = 24 * 3600_000;
 export class OwnerDigestService {
   private readonly pendingUncertain = new Map<
     string,
-    { messages: IncomingMessage[]; items: Classification[]; since?: number }
+    DigestStateFile["uncertain"][string]
   >();
   private flushingPending = false;
   private retries: RetryEntry[] = [];
@@ -63,6 +63,7 @@ export class OwnerDigestService {
         this.pendingUncertain.set(chatId, {
           messages,
           items: entry.items,
+          sinceById: entry.sinceById,
           ...(typeof entry.since === "number" ? { since: entry.since } : {}),
         });
       }
@@ -79,20 +80,17 @@ export class OwnerDigestService {
     }
   }
 
-  private schedulePersist(): void {
+  private schedulePersist(): Promise<void> {
     const file = this.options.stateFile;
-    if (!file) return;
+    if (!file) return Promise.resolve();
     const snapshot: DigestStateFile = {
       version: 1,
       uncertain: Object.fromEntries(this.pendingUncertain),
       retries: [...this.retries],
     };
-    this.persistChain = this.persistChain
-      .catch(() => undefined)
-      .then(async () => {
-        await writeJsonAtomic(file, snapshot);
-      })
-      .catch(() => undefined);
+    const write = this.persistChain.then(() => writeJsonAtomic(file, snapshot));
+    this.persistChain = write.catch(() => undefined);
+    return write;
   }
 
   async flushPersist(): Promise<void> {
@@ -110,20 +108,13 @@ export class OwnerDigestService {
         if (entry.messages.length === 0) continue;
         if (now - (entry.since ?? 0) < UNCERTAIN_ESCALATE_MS) continue;
         try {
-          const minUncertain = this.options.minUncertainConfidence ?? 0.65;
-          const eligible = entry.messages.filter((message) => {
-            const item = entry.items.find((candidate) => candidate.messageId === message.messageId);
-            return Boolean(item && item.ownerUncertain === true && item.confidence >= minUncertain);
-          });
-          if (eligible.length === 0) {
-            this.pendingUncertain.delete(chatId);
-            this.schedulePersist();
-            continue;
-          }
-          await this.send(eligible, entry.items.filter((item) =>
-            eligible.some((message) => message.messageId === item.messageId),
-          ));
-          if (!this.pendingUncertain.has(chatId)) sent += 1;
+          const due = entry.messages.filter(({ messageId }) =>
+            now - (entry.sinceById?.[messageId] ?? entry.since ?? 0) >= UNCERTAIN_ESCALATE_MS,
+          );
+          if (!due.length) continue;
+          const dueIds = new Set(due.map((message) => message.messageId));
+          await this.send(due, entry.items.filter((item) => dueIds.has(item.messageId)), { escalate: true });
+          if (this.pendingUncertain.get(chatId) !== entry) sent += 1;
         } catch {
           // keep pending for the next sweep
         }
@@ -187,26 +178,53 @@ ${section.detail ?? ""}`),
       .join("\n");
   }
 
-  private enqueueRetry(entry: RetryEntry): void {
+  private async enqueueRetry(entry: RetryEntry): Promise<void> {
     this.retries.push(entry);
     while (this.retries.length > MAX_RETRIES) this.retries.shift();
-    this.schedulePersist();
+    await this.schedulePersist();
+  }
+
+  async queueNoticeRetry(view: NotificationView, text: string): Promise<boolean> {
+    await this.load();
+    await this.enqueueRetry(this.options.sendOwnerNotification
+      ? { kind: "view", view, createdAt: Date.now() }
+      : { kind: "text", text, createdAt: Date.now() });
+    return true;
+  }
+
+  private async updatePending(chatId: string, updated: Set<string>, uncertain: IncomingMessage[], items: Classification[]): Promise<void> {
+    const pending = this.pendingUncertain.get(chatId);
+    if (!uncertain.length && !pending?.messages.some((m) => updated.has(m.messageId))) return;
+    const waiting = [
+      ...(pending?.messages ?? []).filter((m) => !updated.has(m.messageId)), ...uncertain,
+    ].slice(-MAX_UNCERTAIN_PER_CHAT);
+    if (waiting.length) {
+      const byId = new Map([...(pending?.items ?? []), ...items].map((item) => [item.messageId, item]));
+      const now = Date.now();
+      const sinceById = Object.fromEntries(waiting.map(({ messageId }) => [
+        messageId, pending?.sinceById?.[messageId] ??
+          (pending?.messages.some((m) => m.messageId === messageId) ? pending.since : undefined) ?? now,
+      ]));
+      this.pendingUncertain.set(chatId, {
+        messages: waiting, items: waiting.map((m) => byId.get(m.messageId)!).filter(Boolean),
+        sinceById, since: Math.min(...Object.values(sinceById)),
+      });
+    } else {
+      this.pendingUncertain.delete(chatId);
+    }
+    await this.schedulePersist();
   }
 
   async send(
     messages: IncomingMessage[],
     items: Classification[],
-    options: { force?: boolean } = {},
+    options: { force?: boolean; escalate?: boolean } = {},
   ): Promise<void> {
     await this.load();
     await this.flushRetries().catch(() => 0);
     const firstMessage = messages[0];
     const chatId = firstMessage?.chat.id ?? "unknown";
-    const pending = this.pendingUncertain.get(chatId);
-    const pendingSince = pending?.since;
-    const byId = new Map(
-      [...(pending?.items ?? []), ...items].map((item) => [item.messageId, item]),
-    );
+    const byId = new Map(items.map((item) => [item.messageId, item]));
     const ownerId = this.options.ownerOpenId();
     const minAttentionConfidence = this.options.minAttentionConfidence ?? 0.75;
     const minUncertainConfidence = this.options.minUncertainConfidence ?? 0.65;
@@ -234,18 +252,14 @@ ${section.detail ?? ""}`),
         item.confidence >= minUncertainConfidence &&
         item.confidence < minAttentionConfidence
       ) {
-        uncertain.push(message);
+        if (options.escalate) attention.push(message);
+        else uncertain.push(message);
       }
     }
-    const pendingStale =
-      pending && pending.messages.length > 0 &&
-      Date.now() - (pending.since ?? 0) >= UNCERTAIN_ESCALATE_MS;
-    if (pendingStale) {
-      // Uncertain items must not hang forever waiting for a later attention
-      // message; after the escalation window surface them to the owner.
-      attention.push(...pending.messages);
-    }
-    const uncertainCount = uncertain.length + (pending?.messages.length ?? 0);
+    // A new batch must not promote unrelated pending messages in the same chat.
+    const updated = new Set(messages.filter((m) => byId.has(m.messageId)).map((m) => m.messageId));
+    const uncertainCount = uncertain.length;
+    const finish = () => this.updatePending(chatId, updated, options.force ? [] : uncertain, items);
     let highlighted: IncomingMessage[];
     if (options.force) {
       highlighted = related.length > 0
@@ -253,35 +267,10 @@ ${section.detail ?? ""}`),
         : items.length === 0
           ? messages.slice(0, 5)
           : [];
-      this.pendingUncertain.delete(chatId);
-      this.schedulePersist();
-    } else if (attention.length > 0 || pending) {
-      // pendingStale already promoted pending messages into attention above.
-      highlighted = [
-        ...new Map(
-          [...(pending?.messages ?? []), ...attention, ...uncertain].map((message) => [
-            message.messageId,
-            message,
-          ]),
-        ).values(),
-      ];
-      this.pendingUncertain.delete(chatId);
-      this.schedulePersist();
-    } else if (uncertain.length > 0) {
-      this.pendingUncertain.set(chatId, {
-        messages: uncertain.slice(-MAX_UNCERTAIN_PER_CHAT),
-        items: uncertain
-          .slice(-MAX_UNCERTAIN_PER_CHAT)
-          .map((message) => byId.get(message.messageId)!)
-          .filter(Boolean),
-        since: pendingSince ?? Date.now(),
-      });
-      this.schedulePersist();
-      return;
     } else {
-      return;
+      highlighted = attention;
     }
-    if (highlighted.length === 0) return;
+    if (highlighted.length === 0) return finish();
     const senderNames = new Map<string, string>();
     await Promise.all(
       highlighted.slice(0, 20).map(async (message) => {
@@ -391,14 +380,9 @@ ${section.detail ?? ""}`),
     ].join("\n\n");
     const ok = await this.deliver(view, text);
     if (!ok) {
-      this.enqueueRetry(
-        this.options.sendOwnerNotification
-          ? { kind: "view", view, createdAt: Date.now() }
-          : { kind: "text", text, createdAt: Date.now() },
-      );
-      await this.flushPersist();
+      await this.queueNoticeRetry(view, text);
     }
-    this.schedulePersist();
+    await finish();
   }
 
   private chatLink(chatId: string): string {

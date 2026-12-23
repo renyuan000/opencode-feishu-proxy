@@ -438,6 +438,54 @@ function candidateTask(taskId = "task_candidate"): any {
   };
 }
 
+test("invalid, archived and ambiguous task IDs cannot fall back to a replied task", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-target-"));
+  const runtime = new ProxyRuntime({ platform: new Adapter(), bridge: new Bridge(), loaded: config(dir) });
+  try {
+    await runtime.start();
+    const rt = runtime as any;
+    await rt.tasks.save(candidateTask("task_aaaaaa"));
+    await rt.tasks.save({ ...candidateTask("task_bbbbbb"), archivedAt: Date.now() });
+    const notices: string[] = [];
+    rt.sendToOwner = async (text: string) => notices.push(text);
+    rt.intentService.classifyOwnerInstruction = async () => assert.fail("wrong task selected");
+    for (const id of ["task_cccccc", "task_bbbbbb", "task_aaaaaa task_cccccc"]) {
+      assert.equal(await rt.handleTaskSupplement({
+        ...dm(`bad-${notices.length}`, "owner", `${id} 暂停`), replyToMessageId: "m-card",
+      }), true);
+    }
+    assert.equal(notices.length, 3);
+    assert.equal((await rt.tasks.get("task_aaaaaa")).state, "candidate");
+  } finally {
+    await runtime.stop();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a group reply to a source message must pass the task relation check", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-group-target-"));
+  const runtime = new ProxyRuntime({ platform: new Adapter(), bridge: new Bridge(), loaded: config(dir) });
+  try {
+    await runtime.start();
+    const rt = runtime as any;
+    await rt.tasks.save({ ...candidateTask(), chatId: "oc_1" });
+    let checked = false;
+    rt.isMessageRelatedToTask = async () => { checked = true; return false; };
+    rt.intentService.classifyOwnerInstruction = async () => assert.fail("unrelated reply");
+    const message = {
+      ...dm("other", "owner", "另外分析明天升级"), chat: { id: "oc_1", kind: "group" }, replyToMessageId: "m-source",
+    };
+    assert.equal(await rt.handleTaskSupplement(message), false);
+    assert.equal(checked, true);
+    rt.isMessageRelatedToTask = async () => assert.fail("must reuse ingress decision");
+    assert.equal(await rt.handleGroupTaskIntent(message), true);
+    assert.equal((await rt.tasks.get("task_candidate")).state, "candidate");
+  } finally {
+    await runtime.stop();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("candidate reply with analysis intent starts analysis", async () => {
   const dir = await mkdtemp(join(tmpdir(), "atme-dm-"));
   try {
@@ -525,6 +573,7 @@ test("owner can start task analysis from a quoted group message", async () => {
     await runtime.start();
     const anyRuntime = runtime as any;
     const task = candidateTask("task_group");
+    anyRuntime.isMessageRelatedToTask = async () => true;
     task.chatId = "oc_1";
     await anyRuntime.tasks.save(task);
     anyRuntime.taskService.analyzeTask = async () => {};
