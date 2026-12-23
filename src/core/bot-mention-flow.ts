@@ -59,6 +59,15 @@ export interface BotMentionFlowOptions {
   markProcessed(message: IncomingMessage): Promise<void>;
   rememberFromMention(message: IncomingMessage, intent: BotIntent, analysis?: string): void;
   rememberOwnerTarget(message: IncomingMessage): void;
+  notifyMention?(input: {
+    kind: "bot";
+    message: IncomingMessage;
+    reason?: string;
+    analysis?: string;
+    action: string;
+    followups?: IncomingMessage[];
+    extraThreads?: IncomingMessage[][];
+  }): Promise<void> | void;
 }
 
 export class BotMentionFlow {
@@ -67,6 +76,13 @@ export class BotMentionFlow {
   private readonly missingContextNotified = new Set<string>();
 
   async handle(message: IncomingMessage, signal: AbortSignal): Promise<void> {
+    let outcome = "处理中";
+    let noticeReason: string | undefined;
+    let noticeAnalysis: string | undefined;
+    let noticeFollowups: IncomingMessage[] = [];
+    let noticeExtraThreads: IncomingMessage[][] = [];
+    let trackProgress = false;
+    try {
     const enrichment = await this.options.replyService.enrichWithQuoted(message);
     let enriched = enrichment.message;
     this.options.logger.info("bot mention handling", { messageId: message.messageId });
@@ -85,6 +101,8 @@ export class BotMentionFlow {
       }
     }
     const followups = collected.followups;
+    noticeFollowups = followups;
+    noticeExtraThreads = collected.extraThreads;
     if (followups.length > 0) {
       enriched = mergeBurst(enriched, followups);
     }
@@ -100,11 +118,11 @@ export class BotMentionFlow {
       );
     }
     const wantsPrivate = /(私聊|只发我|不要发群|不要群里|私发我|分析给我)/.test(message.text);
-    const trackProgress = message.chat.kind === "group" && !wantsPrivate;
+    trackProgress = message.chat.kind === "group" && !wantsPrivate;
     if (trackProgress) {
       await this.options.beginAutoReply?.({ message });
     }
-    let decision;
+    let decision: Awaited<ReturnType<ReplyService["respond"]>> | undefined;
     try {
       decision = await this.withTimeout(
         signal,
@@ -130,8 +148,11 @@ export class BotMentionFlow {
           message.messageId,
         );
       }
+      outcome = `处理失败：${toErrorMessage(error)}`;
       return;
     }
+    noticeReason = decision.reason;
+    noticeAnalysis = decision.analysis ?? decision.reply;
     const intent: BotIntent = {
       action: decision.action,
       kind: decision.kind ?? "question",
@@ -163,6 +184,7 @@ export class BotMentionFlow {
         action: "bot_mention_private_answered",
         details: { messageId: message.messageId, reason: decision.reason, ok: Boolean(privateText) },
       });
+      outcome = "已按私聊要求分析";
       return;
     }
 
@@ -180,6 +202,7 @@ export class BotMentionFlow {
         action: "bot_mention_skipped",
         details: { messageId: message.messageId, reason: decision.reason },
       });
+      outcome = `无需回复：${decision.reason}`;
       return;
     }
 
@@ -212,6 +235,7 @@ export class BotMentionFlow {
             : {}),
         },
       });
+      outcome = decision.action === "notify_owner" ? "已私聊通知 owner" : "已私聊请求 owner 判断";
       return;
     }
 
@@ -250,6 +274,7 @@ export class BotMentionFlow {
           notified,
         },
       });
+      outcome = "模型未生成有效回复，已通知 owner";
       return;
     }
     const safeText = this.sanitize(reply);
@@ -276,6 +301,7 @@ export class BotMentionFlow {
           action: "bot_mention_blocked",
           details: { messageId: message.messageId, reasons: guard.reasons, notified },
         });
+        outcome = `回复被安全校验拦截：${guard.reasons.join("、")}`;
         return;
       }
     }
@@ -313,6 +339,7 @@ export class BotMentionFlow {
         action: "bot_mention_replied",
         details: { messageId: message.messageId, style: intent.style, reason: decision.reason },
       });
+      outcome = replied ? "已在群里回复" : "群回复发送失败";
     } catch (error) {
       if (trackProgress) {
         await this.options.cancelAutoReply?.({ message, reason: "回复失败" });
@@ -321,7 +348,26 @@ export class BotMentionFlow {
         messageId: message.messageId,
         error: toErrorMessage(error),
       });
+      outcome = `处理失败：${toErrorMessage(error)}`;
       await this.options.safeReply(message, "处理失败，请稍后重试或直接联系我。");
+    }
+    } finally {
+      try {
+        await this.options.notifyMention?.({
+          kind: "bot",
+          message,
+          ...(noticeReason ? { reason: noticeReason } : {}),
+          ...(noticeAnalysis ? { analysis: noticeAnalysis } : {}),
+          action: outcome,
+          followups: noticeFollowups,
+          extraThreads: noticeExtraThreads,
+        });
+      } catch (error) {
+        this.options.logger.warn("failed to notify owner bot mention analysis", {
+          messageId: message.messageId,
+          error: toErrorMessage(error),
+        });
+      }
     }
   }
 

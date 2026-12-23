@@ -1586,6 +1586,7 @@ export class ProxyRuntime {
         this.autoReplyNotifier.cancel(`owner:${input.task.id}`, input.reason);
       },
       notifyAutoReply: (input) => this.notifyAutoReply(input),
+      notifyMention: (input) => this.notifyMentionAnalysis(input),
       sendToApprover: (text) => this.sendToApprover(text),
     });
     this.botMentionFlow = new BotMentionFlow({
@@ -1612,6 +1613,7 @@ export class ProxyRuntime {
       sendToApprover: (text) => this.sendToApprover(text),
       collectMentionThreads: (message, knownIds) => this.collectMentionThreads(message, knownIds),
       handleExtraThreads: (threads, signal) => this.handleExtraMentionThreads(threads, signal),
+      notifyMention: (input) => this.notifyMentionAnalysis(input),
       sendDecisionCard: (message, intent, mode, analysis) =>
         this.sendMentionDecision(message, intent, mode, analysis),
       safeReply: (message, text) => this.safeReply(message, text),
@@ -1920,6 +1922,69 @@ export class ProxyRuntime {
       // ignore and return undefined
     }
     return undefined;
+  }
+
+  private async notifyMentionAnalysis(input: {
+    kind: "owner" | "bot";
+    message: IncomingMessage;
+    classification?: Classification;
+    reason?: string;
+    analysis?: string;
+    action: string;
+    followups?: IncomingMessage[];
+    extraThreads?: IncomingMessage[][];
+  }): Promise<void> {
+    const message = input.message;
+    const group = message.chat.name ?? message.chat.id;
+    const sender = message.sender.displayName ?? message.sender.id;
+    const classification = input.classification;
+    const verdict = classification
+      ? classification.relevant
+        ? `相关（${classification.actionability}）`
+        : `不相关（${classification.actionability}）`
+      : "未分类/未判定";
+    const flags = classification
+      ? [
+          `ownerAction=${Boolean(classification.ownerAction)}`,
+          `ownerAttention=${Boolean(classification.ownerAttention)}`,
+          `ownerUncertain=${Boolean(classification.ownerUncertain)}`,
+          classification.ownership ? `ownership=${classification.ownership}` : undefined,
+          `confidence=${Math.round((classification.confidence ?? 0) * 100)}%`,
+        ]
+          .filter(Boolean)
+          .join("，")
+      : undefined;
+    const reason = input.reason ?? classification?.reason ?? "";
+    const evidenceIds = [
+      ...new Set([
+        message.messageId,
+        ...(message.messageIds ?? []),
+        ...(input.followups ?? []).flatMap((item) => item.messageIds?.length ? item.messageIds : [item.messageId]),
+        ...(input.extraThreads ?? []).flatMap((thread) =>
+          thread.flatMap((item) => item.messageIds?.length ? item.messageIds : [item.messageId]),
+        ),
+      ]),
+    ];
+    const lines = [
+      input.kind === "owner" ? "【@我消息分析】" : "【@机器人消息分析】",
+      `群：${group}`,
+      `发送人：${sender}`,
+      `原消息：${truncate(message.text.replace(/\s+/g, " "), 600)}`,
+      `判断：${verdict}${flags ? `（${flags}）` : ""}`,
+      reason ? `理由：${truncate(reason, 600)}` : "",
+      input.analysis ? `分析：${truncate(input.analysis.replace(/\s+/g, " "), 600)}` : "",
+      input.followups?.length
+        ? `同事项上下文：${input.followups.map((item) => truncate(item.text.replace(/\s+/g, " "), 120)).join(" / ")}`
+        : "",
+      input.extraThreads?.length
+        ? `拆出的其他事项：${input.extraThreads
+            .map((thread) => thread.map((item) => truncate(item.text.replace(/\s+/g, " "), 80)).join(" / "))
+            .join("；")}`
+        : "",
+      `证据：messageIds=${evidenceIds.join(",")}`,
+      `处理结果：${input.action}`,
+    ].filter(Boolean);
+    await this.sendToOwner(lines.join("\n"), message.messageId);
   }
 
   private async sendToOwner(text: string, sourceMessageId?: string): Promise<boolean> {
@@ -6147,13 +6212,17 @@ export class ProxyRuntime {
         }
         if (
           classification.actionability === "task" &&
+          classification.ownerAction === true &&
           classification.confidence >= this.config.filter.minTaskConfidence
         ) {
           await this.taskService.ensureTask(merged, classification, "mention_me", { isolated: true });
         } else if (
-          classification.ownerAttention ||
-          classification.ownerUncertain ||
-          classification.actionability === "task"
+          (classification.confidence >= (this.config.filter.minAttentionConfidence ?? 0.75) &&
+            (classification.ownerAttention || classification.ownerAction === true)) ||
+          (classification.actionability === "task" &&
+            classification.confidence >= this.config.filter.minTaskConfidence) ||
+          (classification.ownerUncertain === true &&
+            classification.confidence >= (this.config.filter.minUncertainConfidence ?? 0.65))
         ) {
           await this.scanService.sendAttentionNotice(merged, classification);
         } else {

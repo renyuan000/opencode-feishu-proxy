@@ -60,13 +60,30 @@ export interface MeMentionFlowOptions {
     confidence?: number;
   }): Promise<void>;
   sendToApprover(text: string): Promise<boolean>;
+  notifyMention?(input: {
+    kind: "owner";
+    message: IncomingMessage;
+    classification?: Classification;
+    reason?: string;
+    analysis?: string;
+    action: string;
+    followups?: IncomingMessage[];
+    extraThreads?: IncomingMessage[][];
+  }): Promise<void> | void;
 }
 
 export class MeMentionFlow {
   constructor(private readonly options: MeMentionFlowOptions) {}
 
   async handle(message: IncomingMessage, signal: AbortSignal): Promise<void> {
+    let outcome = "处理中";
+    let finalClassification: Classification | undefined;
+    let noticeFollowups: IncomingMessage[] = [];
+    let noticeExtraThreads: IncomingMessage[][] = [];
+    let noticeAnalysis: string | undefined;
+    try {
     let { enriched, burst } = await this.options.prepare(message, signal);
+    noticeFollowups = burst;
     const hasAttachmentsEarly = (enriched.attachments?.length ?? 0) > 0;
     if (!hasAttachmentsEarly && isAcknowledgementOnly(enriched.text)) {
       this.options.logger.info("mention skipped as acknowledgement", {
@@ -79,9 +96,11 @@ export class MeMentionFlow {
         action: "mention_skipped",
         details: { messageId: message.messageId, reason: "acknowledgement" },
       });
+      outcome = "纯确认/致谢，未进入回复流程";
       return;
     }
     let classification = await this.options.intentService.classifyOne(enriched, signal);
+    finalClassification = classification;
     const knownIds = new Set([...(enriched.messageIds ?? []), message.messageId]);
     const collected = this.options.collectMentionThreads
       ? await this.options.collectMentionThreads(enriched, knownIds)
@@ -89,6 +108,7 @@ export class MeMentionFlow {
           followups: (await this.options.collectFollowups?.(enriched, knownIds)) ?? [],
           extraThreads: [] as IncomingMessage[][],
         };
+    noticeExtraThreads = collected.extraThreads;
     if (collected.extraThreads.length > 0 && this.options.handleExtraThreads) {
       try {
         await this.options.handleExtraThreads(collected.extraThreads, signal);
@@ -103,7 +123,9 @@ export class MeMentionFlow {
     if (late.length > 0) {
       enriched = mergeBurst(enriched, late);
       burst = [...burst, ...late];
+      noticeFollowups = burst;
       classification = await this.options.intentService.classifyOne(enriched, signal);
+      finalClassification = classification;
       this.options.logger.info("late followups attached to mention", {
         messageId: message.messageId,
         count: late.length,
@@ -126,6 +148,7 @@ export class MeMentionFlow {
         );
         await this.options.markProcessed(message);
         for (const followup of burst) await this.options.markProcessed(followup);
+        outcome = `模型判断失败：${instruction.error}`;
         return;
       }
       if (instruction.action === "hold") {
@@ -140,6 +163,7 @@ export class MeMentionFlow {
           action: "mention_hold_instruction",
           details: { messageId: message.messageId, reason: instruction.reason },
         });
+        outcome = `按 owner 指令暂缓/取消：${instruction.reason}`;
         return;
       }
     }
@@ -163,6 +187,7 @@ export class MeMentionFlow {
       if (created) {
         await this.options.markProcessed(message);
         for (const followup of burst) await this.options.markProcessed(followup);
+        outcome = `已创建 ${taskParts.length} 个任务`;
         return;
       }
     }
@@ -190,6 +215,7 @@ export class MeMentionFlow {
         action: "mention_skipped",
         details: { messageId: message.messageId, reason: decision.reason },
       });
+      outcome = `未代答：${decision.reason}`;
       return;
     }
     const task = await this.options.replyService.createReplyTask(enriched, classification);
@@ -205,6 +231,7 @@ export class MeMentionFlow {
       });
       await this.options.markProcessed(message);
       for (const followup of burst) await this.options.markProcessed(followup);
+      outcome = `任务已${task.archivedAt ? "归档" : `处于 ${task.state} 状态`}，未处理`;
       return;
     }
     const autoReply =
@@ -293,6 +320,8 @@ export class MeMentionFlow {
         }
         await this.options.markProcessed(message);
         for (const followup of burst) await this.options.markProcessed(followup);
+        noticeAnalysis = safeText;
+        outcome = "已自动回复群消息，并私聊通知";
         return;
       } catch (error) {
         if (startedAutoReply) {
@@ -312,6 +341,7 @@ export class MeMentionFlow {
       await this.options.replyService.sendReplyApproval(task, message, enriched, depth);
       await this.options.markProcessed(message);
       for (const followup of burst) await this.options.markProcessed(followup);
+      outcome = "已发起代答审批";
     } catch (error) {
       this.options.logger.error("failed to send reply approval", {
         taskId: task.id,
@@ -321,6 +351,28 @@ export class MeMentionFlow {
         `有人 @你，但审批卡发送失败：${truncate(message.text, 200)}\n发送人：${message.sender.displayName ?? message.sender.id}`,
       );
       if (notified) await this.options.markProcessed(message);
+      outcome = `代答审批发送失败：${toErrorMessage(error)}`;
+    }
+    } catch (error) {
+      outcome = `处理失败：${toErrorMessage(error)}`;
+      throw error;
+    } finally {
+      try {
+        await this.options.notifyMention?.({
+          kind: "owner",
+          message,
+          ...(finalClassification ? { classification: finalClassification } : {}),
+          ...(noticeAnalysis ? { analysis: noticeAnalysis } : {}),
+          action: outcome,
+          followups: noticeFollowups,
+          extraThreads: noticeExtraThreads,
+        });
+      } catch (error) {
+        this.options.logger.warn("failed to notify owner mention analysis", {
+          messageId: message.messageId,
+          error: toErrorMessage(error),
+        });
+      }
     }
   }
 

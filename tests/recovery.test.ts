@@ -357,10 +357,13 @@ test("recovery pull skips already processed messages", async () => {
       },
     ];
     const cfg = config(dir);
-    cfg.config.recovery.onStartup = true;
+    cfg.config.recovery.onStartup = false;
     const runtime = new ProxyRuntime({ platform: adapter, bridge: new Bridge(), loaded: cfg });
     await runtime.start();
     await (runtime as any).markProcessed(adapter.messages[0]);
+    (runtime as any).historyMentions.add("feishu:old", "chat");
+    await (runtime as any).historyMentions.flush();
+    cfg.config.recovery.onStartup = true;
     const before = adapter.sent.length;
     await runtime.recoverOnStartup();
     assert.equal(adapter.sent.length, before);

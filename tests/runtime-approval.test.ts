@@ -173,7 +173,10 @@ test("@me creates approval card, approval replies with label, wrong actor reject
     await runtime.start();
     await runtime.ingest(mention("m1"));
     await new Promise((r) => setTimeout(r, 100));
-    assert.equal(adapter.sent.length, 1);
+    const notices = adapter.sent.filter((item) => JSON.stringify(item.message).includes("@我消息分析"));
+    assert.equal(notices.length, 1);
+    assert.match(JSON.stringify(notices[0]), /判断：|理由：|证据：/);
+    assert.equal(adapter.sent.length, 2);
     // find task id via pending file
     const { readFile } = await import("node:fs/promises");
     const pending = JSON.parse(await readGroupStateFile(dir, "pending.json"));
@@ -203,10 +206,12 @@ test("simple confirmation gets an ack draft without a model call", async () => {
     await runtime.start();
     await runtime.ingest(mention("m1", "可以，30 秒够用。"));
     await new Promise((r) => setTimeout(r, 100));
-    assert.equal(adapter.sent.length, 1);
-    const sent = adapter.sent[0]?.message;
+    const ackMessages = adapter.sent.filter((item) => !JSON.stringify(item.message).includes("@我消息分析"));
+    assert.equal(ackMessages.length, 1);
+    const sent = ackMessages[0]?.message;
     assert.equal(sent?.kind, "text");
     if (sent?.kind === "text") assert.match(sent.text, /收到/);
+    assert.ok(adapter.sent.some((item) => JSON.stringify(item.message).includes("@我消息分析")));
     assert.equal(bridge.prompts, 0);
     await runtime.stop();
   } finally {
@@ -312,7 +317,9 @@ test("reply necessity can skip a mention", async () => {
     await runtime.start();
     await runtime.ingest(mention("m1", "通知：今晚 10 点升级"));
     await new Promise((r) => setTimeout(r, 100));
-    assert.equal(adapter.sent.length, 0);
+    assert.equal(adapter.sent.length, 1);
+    assert.ok(JSON.stringify(adapter.sent[0]).includes("@我消息分析"));
+    assert.match(JSON.stringify(adapter.sent[0]), /未代答|不相关|通知/);
     assert.equal(bridge.prompts, 0);
     await runtime.stop();
   } finally {
@@ -337,7 +344,8 @@ test("answer replying to owner does not create a reply approval", async () => {
     answer.replyToMessageId = "m-owner";
     await runtime.ingest(answer);
     await new Promise((r) => setTimeout(r, 100));
-    assert.equal(adapter.sent.length, 0);
+    assert.equal(adapter.sent.length, 1);
+    assert.ok(JSON.stringify(adapter.sent[0]).includes("@我消息分析"));
     await runtime.stop();
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -684,7 +692,8 @@ test("fyi mention does not create a reply approval", async () => {
     await runtime.ingest(mention("m-fyi", "[图片] 设备主机指纹和端口服务指纹分成两个 topic"));
     await runtime.ingest(mention("m-fyi-ack", "好的"));
     await new Promise((r) => setTimeout(r, 120));
-    assert.equal(adapter.sent.length, 0);
+    assert.ok(adapter.sent.length >= 1);
+    assert.ok(adapter.sent.every((item) => JSON.stringify(item.message).includes("@我消息分析")));
     assert.equal(adapter.replies.length, 0);
     assert.equal(bridge.prompts, 0);
     await runtime.stop();
@@ -729,9 +738,11 @@ test("auto reply on mention sends without approval when enabled", async () => {
     await runtime.ingest(mention("m1"));
     await new Promise((r) => setTimeout(r, 150));
     await anyRuntime.autoReplyNotifier.flush();
-    assert.equal(adapter.sent.length, 1);
-    assert.equal(adapter.sent[0]?.message.kind, "text");
-    const autoCard = adapter.sent[0]?.message.kind === "text" ? adapter.sent[0].message.text : "";
+    assert.ok(adapter.sent.some((item) => JSON.stringify(item.message).includes("@我消息分析")));
+    const autoMessages = adapter.sent.filter((item) => !JSON.stringify(item.message).includes("@我消息分析"));
+    assert.equal(autoMessages.length, 1);
+    assert.equal(autoMessages[0]?.message.kind, "text");
+    const autoCard = autoMessages[0]?.message.kind === "text" ? autoMessages[0].message.text : "";
     assert.match(autoCard, /机器人已自动回复/);
     assert.match(autoCard, /撤回/);
     assert.match(autoCard, /接受/);
@@ -739,7 +750,7 @@ test("auto reply on mention sends without approval when enabled", async () => {
     assert.match(adapter.replies[0]!, /代答/);
     assert.match(adapter.replies[0]!, /置信度/);
 
-    const view = anyRuntime.notificationService.getNotificationView("s1");
+    const view = anyRuntime.notificationService.getNotificationView(`s${adapter.sent.length}`);
     assert.ok(view);
     const sectionAction = view.sections
       .flatMap((section: any) => section.actions ?? [])

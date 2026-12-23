@@ -58,6 +58,8 @@ Status: 部分实现（已实现边界见第 9 节）
 
 ---
 
+**@我/@机器人反馈契约**：@owner（含 @机器人）的每条消息在流程结束时（无论 relevant/无关、跳过、失败）都要通过 `notifyMention` 私聊 owner：判断（相关/不相关、actionability、置信度、ownerAction/Attention/Uncertain、ownership）、理由、分析/回复摘要、同事项/拆出事项、证据 messageIds、处理结果。不能静默丢弃。
+
 ## 4. 处理流水线
 
 ### 4.1 @我 / @机器人（mention 路径）
@@ -82,7 +84,7 @@ Status: 部分实现（已实现边界见第 9 节）
 3. 逐组处理：
    - 对组内每个可分类消息取 classification；组内合并为一个 `merged` 消息（文本带发送人前缀、messageIds 汇总）。
    - 任务：组内所有 `tasks[]`/分类中 task+ownerAction+阈值 → 按 `topic+title` 去重后分别建任务；多任务/多消息组用 `isolated`，避免把组内其他消息再次链入。
-   - 关注/不确定/仅 question+ownerAction → 由 `OwnerDigestService` 汇总为“群消息分析”卡片；`ownerUncertain` 暂存后 15 分钟内仍无关注项会升级展示。
+   - 关注/不确定/仅 question+ownerAction → 由 `OwnerDigestService` 汇总为“群消息分析”卡片；`ownerUncertain` 仅在 `confidence >= filter.minUncertainConfidence`（默认 0.65）时暂存，15 分钟内仍无关注项会升级展示；低于阈值的直接丢弃，不暂存不通知。关注提醒要求 `confidence >= filter.minAttentionConfidence`（默认 0.75）。
    - 组内消息全部 markProcessed；模型失败/无分组时退化为逐条处理（不是强行合并）。
 4. 轮询批次内同一事项跨发送人只建一个任务（按 thread 合并）；不同事项建不同任务/通知。
 
@@ -157,8 +159,10 @@ Status: 部分实现（已实现边界见第 9 节）
 | 条件 | 动作 |
 |------|------|
 | relevant + task + ownerAction 达标 | 建任务（多事项/多消息隔离，仅首项绑原消息） |
-| relevant + (ownerAttention 或 ownerAction) 达标 | 关注通知 / OwnerDigest 卡片 |
-| ownerUncertain | 暂存；15 分钟内无关注项升级展示 |
+| relevant + (ownerAttention 或 ownerAction) 且 confidence ≥ minAttentionConfidence | 关注通知 / OwnerDigest 卡片 |
+| ownerUncertain 且 confidence ≥ minUncertainConfidence 且 < minAttentionConfidence | 暂存；15 分钟内无关注项升级展示 |
+| ownerUncertain 但 confidence < minUncertainConfidence | 忽略，不暂存不通知 |
+| 产品/前端界面/PM 需求讨论且未指向 owner 负责链路 | 不相关或 external，不提醒 |
 | external ownership ≥0.6 | 忽略并记录日志 |
 | mention 路径拆出的 owner 相关 thread | 独立分类 → 任务或关注通知 |
 | 模型失败 | 分开处理/保留显式回复链，不合并 |
@@ -217,7 +221,8 @@ Status: 部分实现（已实现边界见第 9 节）
 - 单条消息 `tasks[]` 多事项拆分、`topic` 去重。
 - 轮询批次 `groupByThreads` 分组处理（跨发送人同事项合并）。
 - `addressedToOther` 高置信 owner 信号不被硬压。
-- OwnerDigest：ownerAction 纳入关注；ownerUncertain 15 分钟升级。
+- OwnerDigest：ownerAction 纳入关注；ownerUncertain 15 分钟升级；`filter.minAttentionConfidence`/`minUncertainConfidence` 阈值过滤；低置信不通知。
+- 筛选提示词：产品/前端界面/PM 讨论默认不相关；不确定时倾向不相关，减少噪声。
 - 模型失败禁止强制合并；未归类消息独立保留。
 
 **仍在完善**
