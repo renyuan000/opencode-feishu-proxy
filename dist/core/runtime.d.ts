@@ -101,6 +101,7 @@ export declare class ProxyRuntime {
     private readonly deliveryInflight;
     private readonly ownerTargets;
     private readonly ownerDmAnchor;
+    private readonly matters;
     private readonly documentCache;
     private readonly documentRefs;
     private readonly groupKnowledge;
@@ -252,7 +253,6 @@ export declare class ProxyRuntime {
     private handleDraftCorrection;
     private handleOwnerFileDeletionRequest;
     private handleFileListRequest;
-    private findActiveDmTask;
     private readonly groupTaskChecks;
     private isMessageRelatedToTask;
     private shouldContinueDmAnchor;
@@ -269,6 +269,7 @@ export declare class ProxyRuntime {
     private recentKey;
     private rememberRecent;
     private collectBurst;
+    private linkMentionTask;
     private collectMentionThreads;
     private segmentPolledThreads;
     private collectLateFollowups;

@@ -143,6 +143,7 @@ import { parseOwnerCommand, type OwnerCommand } from "./owner-command.js";
 import { OwnerStore } from "./owner-store.js";
 import { OwnerTargetStore } from "./owner-target.js";
 import { DmAnchorStore, type DmAnchor } from "./dm-anchor.js";
+import { MatterService } from "./matter-service.js";
 import { ScopedDocumentCache } from "./document-cache.js";
 import { ScopedDocumentRefs } from "./document-ref-store.js";
 import { JobStore } from "./job-store.js";
@@ -444,6 +445,7 @@ export class ProxyRuntime {
   private readonly deliveryInflight = new Set<string>();
   private readonly ownerTargets: OwnerTargetStore;
   private readonly ownerDmAnchor: DmAnchorStore;
+  private readonly matters: MatterService;
   private readonly documentCache: ScopedDocumentCache;
   private readonly documentRefs: ScopedDocumentRefs;
   private readonly groupKnowledge: ScopedGroupKnowledge;
@@ -976,6 +978,7 @@ export class ProxyRuntime {
         this.sessions,
       );
     this.llm = filterLlm;
+    this.matters = new MatterService((chatId) => join(this.groupState.dirFor(chatId), "matters.json"), this.llm);
     this.coreLlm = coreLlm;
     this.rollingService = new RollingContextService({
       archives: this.messageArchives,
@@ -1571,6 +1574,7 @@ export class ProxyRuntime {
       },
       collectFollowups: (message, knownIds) => this.collectLateFollowups(message, knownIds),
       routeRemainingParts: (message, parts) => this.scanService.routeRemainingParts(message, parts),
+      linkMatterTask: (message, task) => this.linkMentionTask(message, task),
       collectMentionThreads: (message, knownIds) => this.collectMentionThreads(message, knownIds),
       handleExtraThreads: (threads, signal) => this.handleExtraMentionThreads(threads, signal),
       markProcessed: (message) => this.markProcessed(message),
@@ -1665,6 +1669,7 @@ export class ProxyRuntime {
       },
     });
     this.scanService = new ScanService({
+      matters: this.config.context.enabled && this.config.context.storeRelevantScan ? this.matters : undefined,
       config: this.config,
       logger: this.logger.child("scan"),
       logPath: resolveLogFile(this.config),
@@ -3125,6 +3130,8 @@ export class ProxyRuntime {
       await this.evidence.redact(event.chatId, event.messageId);
       await this.tasks.redactMessage(event.chatId, event.messageId);
       await Promise.all([
+        this.scanService.forgetPending(event.chatId, event.messageId),
+        this.matters.invalidate(event.chatId, event.messageId),
         this.memory.invalidateSource(event.chatId, event.messageId),
         this.sessionManager.invalidateMemorySource(event.chatId, event.messageId),
       ]);
@@ -4971,23 +4978,6 @@ export class ProxyRuntime {
     return true;
   }
 
-  private async findActiveDmTask(message: IncomingMessage): Promise<TaskRecord | undefined> {
-    const group = this.findGroupMentionedIn(message.text);
-    if (group) return this.findActiveTaskForGroup(group.chatId);
-    const ownerId = this.ownerOpenId();
-    const anchor = ownerId ? this.ownerDmAnchor.get(ownerId) : undefined;
-    if (!anchor?.taskId) return undefined;
-    const task = await this.tasks.get(anchor.taskId);
-    if (
-      task &&
-      !task.archivedAt &&
-      ["candidate", "analyzing", "needs_info", "awaiting_approval", "failed", "expired", "executing", "verifying"].includes(task.state)
-    ) {
-      return task;
-    }
-    return undefined;
-  }
-
   // Ingress and group command dispatch can both examine the same reply.
   private readonly groupTaskChecks = new WeakMap<IncomingMessage, { taskId: string; related: boolean }>();
 
@@ -5175,10 +5165,16 @@ export class ProxyRuntime {
       });
       return false;
     }
-    const activeTask = !explicit && !replyTo && message.chat.kind === "direct"
-      ? await this.findActiveDmTask(message) : undefined;
-    if (!replyTo && !activeTask && !explicitGroup && !explicit && !message.threadId) return false;
+    if (message.chat.kind === "group" && !replyTo && !explicitGroup && !explicit && !message.threadId) return false;
     const tasks = await this.tasks.list();
+    const activeTask = !explicit && !replyTo && message.chat.kind === "direct"
+      ? await this.matters.selectDm(message, tasks, this.ownerDmAnchor.get(message.sender.id)?.taskId, explicitGroup?.chatId)
+      : undefined;
+    if (activeTask === "ambiguous") {
+      await this.safeReply(message, "有多个可能的任务。请回复对应任务卡，或指定一个任务 ID。");
+      await this.markProcessed(message);
+      return true;
+    }
     const linkedTaskId = replyTo ? this.taskLinks.findByMessageAny(replyTo) : undefined;
     let task = explicit ?? activeTask ?? (linkedTaskId ? tasks.find((item) => item.id === linkedTaskId && !item.archivedAt) : undefined);
     if (replyTo) task ??= tasks.find(
@@ -5966,6 +5962,13 @@ export class ProxyRuntime {
     return result;
   }
 
+  private async linkMentionTask(message: IncomingMessage, task: TaskRecord): Promise<void> {
+    if (message.chat.kind !== "group" || !this.config.context.enabled || !this.config.context.storeMentions) return;
+    await this.matters.linkTask(message.chat.id, message.messageId, task).catch(() => {
+      this.logger.warn("mention matter link unavailable", { messageId: message.messageId });
+    });
+  }
+
   private async collectMentionThreads(
     message: IncomingMessage,
     knownIds: Set<string>,
@@ -6043,9 +6046,8 @@ export class ProxyRuntime {
       chars += item.text.length;
     }
     chosen.sort((a, b) => a.at - b.at);
-    if (chosen.length === 0 && hard.length === 0) {
-      return { followups: [], extraThreads: [] };
-    }
+    const store = message.chat.kind === "group" && this.config.context.storeMentions;
+    const matters = store ? await this.matters.candidates(message.chat.id).catch(() => []) : [];
     // Linked messages (same thread / direct reply to base) are included as
     // candidates with a strong-evidence hint; the segmenter still decides by
     // matter so a thread that drifted to another topic is not force-merged.
@@ -6065,6 +6067,7 @@ export class ProxyRuntime {
       .sort((a, b) => a.at - b.at);
     const segmented = await segmentContextThreads(this.llm, {
       base: message,
+      matters,
       messages: allCandidates.map(toMessage),
       context: context.map(toMessage),
       ...(ownerId ? { ownerOpenId: ownerId } : {}),
@@ -6084,6 +6087,7 @@ export class ProxyRuntime {
       .filter((item) => baseThreadIds.has(item.messageId) && !baseIds.has(item.messageId))
       .map(toMessage);
     const extraThreads: IncomingMessage[][] = [];
+    const observed = [{ messages: [message, ...followups], priorId: baseThread?.priorId }];
     for (const thread of segmented.threads) {
       if (thread === baseThread || thread.sameAsBase || thread.messageIds.includes(message.messageId)) continue;
       if (!thread.ownerRelated) continue;
@@ -6091,8 +6095,15 @@ export class ProxyRuntime {
         .filter((id) => !baseIds.has(id) && !baseThreadIds.has(id))
         .map((id) => byId.get(id))
         .filter((item): item is ContextMessage => Boolean(item));
-      if (messages.length > 0) extraThreads.push(messages.map(toMessage));
+      if (messages.length > 0) {
+        const extra = messages.map(toMessage);
+        extraThreads.push(extra);
+        observed.push({ messages: extra, priorId: thread.priorId });
+      }
     }
+    if (store) await this.matters.observe(message.chat.id, observed).catch(() => {
+      this.logger.warn("mention matter index unavailable", { messageId: message.messageId });
+    });
     if (extraThreads.length > 0) {
       this.logger.info("mention context split into extra threads", {
         base: message.messageId,
@@ -6104,10 +6115,12 @@ export class ProxyRuntime {
 
   private async segmentPolledThreads(
     messages: IncomingMessage[],
-    _signal: AbortSignal,
-  ): Promise<string[][]> {
-    if (messages.length <= 1) return messages.map((message) => [message.messageId]);
+    signal: AbortSignal,
+  ) {
     const first = messages[0]!;
+    const matters = this.config.context.enabled && this.config.context.storeRelevantScan
+      ? await this.matters.candidates(first.chat.id) : [];
+    if (messages.length === 1 && !matters.length) return [{ messageIds: [first.messageId] }];
     const ownerId = this.ownerOpenId();
     const botId = this.config.platforms.feishu.botOpenId;
     const toMessage = (item: ContextMessage): IncomingMessage => ({
@@ -6140,6 +6153,8 @@ export class ProxyRuntime {
       .map(toMessage);
     const segmented = await segmentContextThreads(this.llm, {
       messages,
+      matters,
+      signal,
       context: recent,
       ...(ownerId ? { ownerOpenId: ownerId } : {}),
       ...(botId ? { botOpenId: botId } : {}),
@@ -6149,9 +6164,9 @@ export class ProxyRuntime {
         chatId: first.chat.id,
         candidates: messages.length,
       });
-      return messages.map((message) => [message.messageId]);
+      return messages.map((message) => ({ messageIds: [message.messageId] }));
     }
-    return segmented.threads.map((thread) => thread.messageIds);
+    return segmented.threads;
   }
 
   private async collectLateFollowups(
@@ -6201,7 +6216,8 @@ export class ProxyRuntime {
         const tasks = parts.filter((part) => part.actionability === "task" && part.ownerAction === true &&
           part.confidence >= this.config.filter.minTaskConfidence);
         for (const [index, part] of tasks.entries()) {
-          await this.taskService.ensureTask(merged, part, "mention_me", { isolated: true, noMessageLink: index > 0 });
+          const task = await this.taskService.ensureTask(merged, part, "mention_me", { isolated: true, noMessageLink: index > 0 });
+          if (task) await this.linkMentionTask(merged, task);
         }
         if (!await this.scanService.routeRemainingParts(merged, parts.filter((part) => !tasks.includes(part)))) continue;
         for (const item of sorted) await this.markProcessed(item);

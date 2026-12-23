@@ -11,6 +11,7 @@ export interface OwnerDigestServiceOptions {
     resolveSenderLabel(message: IncomingMessage): Promise<string>;
     rememberAttention(message: IncomingMessage, classification: Classification): Promise<string>;
     stateFile?: string;
+    reviewDue?(messages: IncomingMessage[], items: Classification[]): Promise<Classification[]>;
 }
 export declare class OwnerDigestService {
     private readonly options;
@@ -24,6 +25,7 @@ export declare class OwnerDigestService {
     load(): Promise<void>;
     private schedulePersist;
     flushPersist(): Promise<void>;
+    forgetPending(chatId: string, messageId: string): Promise<void>;
     flushPending(): Promise<number>;
     private deliver;
     flushRetries(): Promise<number>;

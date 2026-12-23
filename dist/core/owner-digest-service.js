@@ -67,6 +67,10 @@ export class OwnerDigestService {
     async flushPersist() {
         await this.persistChain.catch(() => undefined);
     }
+    async forgetPending(chatId, messageId) {
+        await this.load();
+        await this.updatePending(chatId, new Set([messageId]), [], []);
+    }
     async flushPending() {
         await this.load();
         if (this.flushingPending)
@@ -81,12 +85,26 @@ export class OwnerDigestService {
                 if (now - (entry.since ?? 0) < UNCERTAIN_ESCALATE_MS)
                     continue;
                 try {
-                    const due = entry.messages.filter(({ messageId }) => now - (entry.sinceById?.[messageId] ?? entry.since ?? 0) >= UNCERTAIN_ESCALATE_MS);
+                    const due = entry.messages.filter(({ messageId }) => now - (entry.sinceById?.[messageId] ?? entry.since ?? 0) >= UNCERTAIN_ESCALATE_MS).slice(0, 20);
                     if (!due.length)
                         continue;
-                    const dueIds = new Set(due.map((message) => message.messageId));
-                    await this.send(due, entry.items.filter((item) => dueIds.has(item.messageId)), { escalate: true });
+                    const dueIds = new Set(due.map((m) => m.messageId));
+                    const original = entry.items.filter((i) => dueIds.has(i.messageId));
+                    const eligible = original.filter((i) => i.confidence >= (this.options.minUncertainConfidence ?? 0.65));
+                    const decisions = await this.options.reviewDue?.(due, eligible).catch(() => eligible) ?? eligible;
+                    const reviewed = original.map((item) => {
+                        if (!eligible.includes(item))
+                            return { ...item, relevant: false };
+                        const decision = decisions.find((d) => d.messageId === item.messageId);
+                        if (decision?.ownerAttention && decision.confidence < (this.options.minAttentionConfidence ?? 0.75))
+                            return item;
+                        return decision ?? item;
+                    });
+                    // New evidence may have changed this chat while the model was running.
                     if (this.pendingUncertain.get(chatId) !== entry)
+                        continue;
+                    await this.send(due, reviewed, { escalate: true });
+                    if (reviewed.some((i) => i.relevant))
                         sent += 1;
                 }
                 catch {

@@ -486,6 +486,38 @@ test("a group reply to a source message must pass the task relation check", asyn
   }
 });
 
+test("DM returns to an earlier task instead of the current anchor; ambiguous or invented IDs do not bind", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-dm-return-"));
+  let decision = "continue";
+  let target = "task_aaaaaa";
+  const runtime = new ProxyRuntime({ platform: new Adapter(), bridge: new Bridge(), loaded: config(dir),
+    llm: { async complete(messages: { content: string }[]) {
+      const data = JSON.parse(messages[1]!.content);
+      return { text: JSON.stringify(data.candidates
+        ? { decision, task_id: target, confidence: 0.96 }
+        : { related: data.task === "118 规则更新", topic_switch: false, confidence: 0.94 }) };
+    } } as never });
+  try {
+    await runtime.start();
+    const rt = runtime as any;
+    await rt.tasks.save({ ...candidateTask(target), title: "118 规则更新" });
+    await rt.tasks.save({ ...candidateTask("task_bbbbbb"), title: "135 采集" });
+    rt.ownerDmAnchor.get = () => ({ taskId: "task_bbbbbb", text: "135 采集" });
+    rt.intentService.classifyOwnerInstruction = async () => ({ action: "supplement" });
+    const followup = (id: string) => rt.handleTaskSupplement(dm(id, "owner", "刚才 118 那个，网卡是 DOWN"));
+    assert.equal(await followup("back"), true);
+    target = "task_eeeeee";
+    assert.equal(await followup("invalid"), false);
+    decision = "ambiguous";
+    assert.equal(await followup("ambiguous"), true);
+    assert.equal((await rt.tasks.get("task_aaaaaa")).supplements.length, 1);
+    assert.equal((await rt.tasks.get("task_bbbbbb")).supplements?.length ?? 0, 0);
+  } finally {
+    await runtime.stop();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("candidate reply with analysis intent starts analysis", async () => {
   const dir = await mkdtemp(join(tmpdir(), "atme-dm-"));
   try {

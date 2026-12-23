@@ -7,7 +7,12 @@ import type { PlatformAdapter } from "./ports.js";
 import type { HistoryMessage, RelevanceService } from "./relevance.js";
 import type { TaskService } from "./task-service.js";
 import type { Classification, IncomingMessage, NotificationView } from "./types.js";
+import type { MatterService } from "./matter-service.js";
+import type { ContextThread } from "./thread-segmenter.js";
 import { type DocumentQuality, type DocumentStore } from "./document-store.js";
+type PolledThread = Pick<ContextThread, "messageIds" | "priorId" | "sameTaskId"> & {
+    title?: string;
+};
 export interface ScanServiceOptions {
     config: AppConfig;
     logger: Logger;
@@ -47,7 +52,8 @@ export interface ScanServiceOptions {
     recordFeedback?(chatId: string, message: IncomingMessage, verdict: "related" | "unrelated"): Promise<void>;
     groupAutoReply?(message: IncomingMessage, classification: Classification, signal?: AbortSignal): Promise<boolean>;
     attachRelatedFollowup?(message: IncomingMessage): Promise<boolean>;
-    groupByThreads?(messages: IncomingMessage[], signal: AbortSignal): Promise<string[][]>;
+    matters?: MatterService;
+    groupByThreads?(messages: IncomingMessage[], signal: AbortSignal): Promise<PolledThread[]>;
     chatLabelFor?(chatId: string): Promise<string | undefined>;
     logPath?: string;
     stateDir?: string;
@@ -64,6 +70,7 @@ export declare class ScanService {
     private attentionBatchesLoaded;
     private readonly ownerDigest;
     constructor(options: ScanServiceOptions);
+    forgetPending(chatId: string, messageId: string): Promise<void>;
     flushOwnerDigest(): Promise<void>;
     private groupLabel;
     private loadFilterFailureCooldown;
@@ -101,3 +108,4 @@ export declare class ScanService {
     private queueMediaApproval;
     private appendContextForScan;
 }
+export {};

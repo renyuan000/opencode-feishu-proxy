@@ -466,6 +466,29 @@ ${truncate(this.formatReport(analysis), 3800)}`);
     }
     async ensureTask(message, classification, source, options) {
         const taskHint = classification?.task;
+        if (options?.sameTaskId && source === "group_scan") {
+            const prior = await this.options.tasks.get(options.sameTaskId);
+            if (prior && prior.chatId === message.chat.id && prior.platform === message.platform &&
+                !prior.archivedAt && !prior.ownerDirect && prior.actionability === "task" &&
+                ["candidate", "analyzing", "needs_info", "awaiting_approval"].includes(prior.state)) {
+                const ids = [...new Set([message.messageId, ...(message.messageIds ?? [])])];
+                if (ids.some((id) => !prior.messageIds.includes(id))) {
+                    this.mergeRelatedMessages(prior, [message]);
+                    prior.messageIds = [...new Set([...prior.messageIds, ...ids])];
+                    prior.updatedAt = Date.now();
+                    if (prior.state === "analyzing")
+                        prior.analysisPendingAt = prior.updatedAt;
+                    if (await this.options.tasks.saveWithLinks?.(prior, ids) !== true) {
+                        await this.options.tasks.save(prior);
+                        for (const id of ids)
+                            await this.options.linkTaskMessage?.(prior.chatId, id, prior.id);
+                    }
+                    await this.options.audit.append({ actor: { system: true }, action: "task_related_merged",
+                        taskId: prior.id, details: { messageIds: ids, source: "matter" } });
+                }
+                return prior;
+            }
+        }
         const title = taskHint?.title ?? truncate(message.text.split("\n")[0] ?? message.text, 60);
         const relatedRaw = options?.isolated
             ? [message]

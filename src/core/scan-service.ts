@@ -12,11 +12,16 @@ import type { Classification, IncomingMessage, NotificationView } from "./types.
 import { formatLocalTime, readJsonFile, toErrorMessage, truncate, writeJsonAtomic } from "./util.js";
 import { describeFilterFailure, type FilterFailure } from "./filter-error.js";
 import { OwnerDigestService } from "./owner-digest-service.js";
+import type { MatterService } from "./matter-service.js";
+import type { ContextThread } from "./thread-segmenter.js";
 import {
   DOCUMENT_STORE_MAX_CHARS,
   type DocumentQuality,
   type DocumentStore,
 } from "./document-store.js";
+
+type PolledThread = Pick<ContextThread, "messageIds" | "priorId" | "sameTaskId"> & { title?: string };
+type PolledGroup = Omit<PolledThread, "messageIds"> & { messages: IncomingMessage[] };
 
 
 export interface ScanServiceOptions {
@@ -53,7 +58,8 @@ export interface ScanServiceOptions {
   recordFeedback?(chatId: string, message: IncomingMessage, verdict: "related" | "unrelated"): Promise<void>;
   groupAutoReply?(message: IncomingMessage, classification: Classification, signal?: AbortSignal): Promise<boolean>;
   attachRelatedFollowup?(message: IncomingMessage): Promise<boolean>;
-  groupByThreads?(messages: IncomingMessage[], signal: AbortSignal): Promise<string[][]>;
+  matters?: MatterService;
+  groupByThreads?(messages: IncomingMessage[], signal: AbortSignal): Promise<PolledThread[]>;
   chatLabelFor?(chatId: string): Promise<string | undefined>;
   logPath?: string;
   stateDir?: string;
@@ -87,6 +93,8 @@ export class ScanService {
 
   constructor(private readonly options: ScanServiceOptions) {
     this.ownerDigest = new OwnerDigestService({
+      reviewDue: options.filterEnabled && options.matters
+        ? (messages, items) => options.matters!.reviewDue(messages, items) : undefined,
       platform: options.platform,
       ownerOpenId: options.ownerOpenId,
       minAttentionConfidence: options.config.filter.minAttentionConfidence ?? 0.75,
@@ -98,6 +106,10 @@ export class ScanService {
       rememberAttention: (message, classification) => this.rememberAttention(message, classification),
       ...(options.stateDir ? { stateFile: `${options.stateDir}/owner-digest.json` } : {}),
     });
+  }
+
+  async forgetPending(chatId: string, messageId: string): Promise<void> {
+    await this.ownerDigest.forgetPending(chatId, messageId);
   }
 
   async flushOwnerDigest(): Promise<void> {
@@ -665,6 +677,9 @@ export class ScanService {
       await this.options.markProcessed(message);
       return;
     }
+    const group = this.options.matters ? (await this.groupPolledThreads([message], signal))[0] : undefined;
+    if (signal.aborted) throw signal.reason;
+    if (group) await this.options.matters?.observe(message.chat.id, [group]);
     let handled = false;
     const parts = expandClassification(classification);
     const taskParts = parts.filter(
@@ -688,9 +703,13 @@ export class ScanService {
             enriched,
             part,
             "group_scan",
-            { isolated: taskParts.length > 1, noMessageLink: index > 0 },
+            { isolated: taskParts.length > 1, noMessageLink: index > 0,
+              ...(taskParts.length === 1 && group?.sameTaskId ? { sameTaskId: group.sameTaskId } : {}) },
           );
-          if (task) handled = true;
+          if (task) {
+            handled = true;
+            await this.options.matters?.linkTask(message.chat.id, message.messageId, task);
+          }
         }
       }
       if (!await this.routeRemainingParts(enriched, parts.filter((part) => !taskParts.includes(part)))) return;
@@ -710,11 +729,11 @@ export class ScanService {
   private async groupPolledThreads(
     messages: IncomingMessage[],
     signal: AbortSignal,
-  ): Promise<Array<{ messages: IncomingMessage[] }>> {
-    if (messages.length <= 1 || !this.options.groupByThreads) {
+  ): Promise<PolledGroup[]> {
+    if (!messages.length || !this.options.groupByThreads) {
       return messages.map((message) => ({ messages: [message] }));
     }
-    let groups: string[][] = [];
+    let groups: PolledThread[] = [];
     try {
       groups = await this.options.groupByThreads(messages, signal);
     } catch (error) {
@@ -725,14 +744,14 @@ export class ScanService {
     }
     const byId = new Map(messages.map((message) => [message.messageId, message]));
     const used = new Set<string>();
-    const result: Array<{ messages: IncomingMessage[] }> = [];
-    for (const ids of groups) {
+    const result: PolledGroup[] = [];
+    for (const { messageIds: ids, ...relation } of groups) {
       const thread = ids
         .map((id) => byId.get(id))
         .filter((message): message is IncomingMessage => Boolean(message) && !used.has(message!.messageId));
       if (thread.length === 0) continue;
       for (const message of thread) used.add(message.messageId);
-      result.push({ messages: thread });
+      result.push({ messages: thread, ...relation });
     }
     for (const message of messages) {
       if (used.has(message.messageId)) continue;
@@ -924,7 +943,12 @@ export class ScanService {
     const taskHandled = new Set<string>();
     const processed: IncomingMessage[] = [];
     let autoReplied = 0;
-    const groups = await this.groupPolledThreads(enriched, signal);
+    const groups = await this.groupPolledThreads(enriched.filter((m) => !failed.has(m.messageId)), signal);
+    if (signal.aborted) throw signal.reason;
+    if (first && groups.length) {
+      const useful = groups.filter((group) => group.priorId || group.messages.some((m) => byId.get(m.messageId)?.relevant));
+      if (useful.length) await this.options.matters?.observe(first.chat.id, useful);
+    }
     for (const group of groups) {
       const active = group.messages.filter((message) => !failed.has(message.messageId));
       if (active.length === 0) continue;
@@ -986,7 +1010,11 @@ export class ScanService {
           }
         } else {
           for (const [index, part] of taskParts.entries()) {
-            await this.options.taskService.ensureTask(merged, part, "group_scan", taskOptions(index));
+            const task = await this.options.taskService.ensureTask(merged, part, "group_scan", {
+              ...taskOptions(index),
+              ...(taskParts.length === 1 && group.sameTaskId ? { sameTaskId: group.sameTaskId } : {}),
+            });
+            if (task) await this.options.matters?.linkTask(merged.chat.id, merged.messageId, task);
           }
         }
         for (const message of active) {
@@ -1143,7 +1171,7 @@ export class ScanService {
     const taskHint = classification.task ?? {
       title: truncate(message.text.replace(/\s+/g, " ").trim() || "待分析群媒体", 60),
     };
-    return this.options.taskService.ensureTask(
+    const task = await this.options.taskService.ensureTask(
       message,
       { ...classification, task: taskHint },
       "group_scan",
@@ -1153,6 +1181,8 @@ export class ScanService {
         ...(options.noMessageLink ? { noMessageLink: true } : {}),
       },
     );
+    if (task) await this.options.matters?.linkTask(message.chat.id, message.messageId, task);
+    return task;
   }
 
   private appendContextForScan(message: IncomingMessage): void {

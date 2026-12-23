@@ -39,6 +39,7 @@ export interface MeMentionFlowOptions {
   ): Promise<{ followups: IncomingMessage[]; extraThreads: IncomingMessage[][] }>;
   handleExtraThreads?(threads: IncomingMessage[][], signal: AbortSignal): Promise<void>;
   routeRemainingParts?(message: IncomingMessage, parts: Classification[]): Promise<boolean>;
+  linkMatterTask?(message: IncomingMessage, task: TaskRecord): Promise<void>;
   markProcessed(message: IncomingMessage): Promise<void>;
   safeReply(message: IncomingMessage, text: string): Promise<boolean>;
   safeReplyResult?(message: IncomingMessage, text: string): Promise<{ ok: boolean; messageId?: string }>;
@@ -183,7 +184,10 @@ export class MeMentionFlow {
           "mention_me",
           { isolated: taskParts.length > 1, noMessageLink: index > 0 },
         );
-        if (task) created = true;
+        if (task) {
+          created = true;
+          await this.options.linkMatterTask?.(message, task);
+        }
       }
       if (created) {
         const remaining = parts.filter((part) => !taskParts.includes(part));

@@ -269,6 +269,42 @@ function msg(id: string, text: string): IncomingMessage {
   };
 }
 
+test("single-message batches after restart can continue a verified task across senders", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-matter-restart-"));
+  const make = () => new ProxyRuntime({ platform: new FakeAdapter(), bridge: new FakeBridge(), loaded: makeConfig(dir),
+    llm: { async complete(input: { content: string }[]) {
+      const data = JSON.parse(input[1]!.content);
+      const prior = data.matters?.[0];
+      return { text: JSON.stringify({ threads: [{ thread_id: "one", message_ids: ["next"], title: "规则更新",
+        prior_id: prior?.id, same_task_id: prior?.tasks[0]?.id, relation_confidence: 0.95 }] }) };
+    } } as never });
+  let runtime = make();
+  const scan = async (id: string, text: string) => {
+    const rt = runtime as any;
+    rt.scanService.options.attachRelatedFollowup = async () => false;
+    rt.relevance = { classify: async () => ({ items: [{ messageId: id, relevant: true, actionability: "task",
+      ownerAction: true, confidence: 1, reason: text, task: { title: text, topic: id } }],
+      stats: { messages: 1, failures: 0, failedMessageIds: [], totalTokens: 1 } }) };
+    await rt.scanService.handlePolledBatchJob([{ ...msg(id, text), sender: { id, platform: "feishu" } }], new AbortController().signal);
+    return rt.tasks.list();
+  };
+  try {
+    await runtime.start();
+    const first = await scan("initial", "118 更新阻塞");
+    assert.equal(first.length, 1);
+    await runtime.stop();
+    runtime = make();
+    await runtime.start();
+    const after = await scan("next", "排查 118 网卡关闭时的热加载卡死");
+    assert.equal(after.length, 1);
+    assert.equal(after[0].id, first[0].id);
+    assert.deepEqual(after[0].messageIds.sort(), ["initial", "next"]);
+  } finally {
+    await runtime.stop();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("polled batch only sends one digest for relevant messages", async () => {
   const dir = await mkdtemp(join(tmpdir(), "atme-batch-"));
   try {

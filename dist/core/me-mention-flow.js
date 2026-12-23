@@ -112,8 +112,10 @@ export class MeMentionFlow {
                 let created = false;
                 for (const [index, part] of taskParts.entries()) {
                     const task = await this.options.taskService.ensureTask(enriched, part, "mention_me", { isolated: taskParts.length > 1, noMessageLink: index > 0 });
-                    if (task)
+                    if (task) {
                         created = true;
+                        await this.options.linkMatterTask?.(message, task);
+                    }
                 }
                 if (created) {
                     const remaining = parts.filter((part) => !taskParts.includes(part));

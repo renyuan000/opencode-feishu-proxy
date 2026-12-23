@@ -16,6 +16,8 @@ export class ScanService {
     constructor(options) {
         this.options = options;
         this.ownerDigest = new OwnerDigestService({
+            reviewDue: options.filterEnabled && options.matters
+                ? (messages, items) => options.matters.reviewDue(messages, items) : undefined,
             platform: options.platform,
             ownerOpenId: options.ownerOpenId,
             minAttentionConfidence: options.config.filter.minAttentionConfidence ?? 0.75,
@@ -27,6 +29,9 @@ export class ScanService {
             rememberAttention: (message, classification) => this.rememberAttention(message, classification),
             ...(options.stateDir ? { stateFile: `${options.stateDir}/owner-digest.json` } : {}),
         });
+    }
+    async forgetPending(chatId, messageId) {
+        await this.ownerDigest.forgetPending(chatId, messageId);
     }
     async flushOwnerDigest() {
         await this.ownerDigest.load();
@@ -589,6 +594,11 @@ export class ScanService {
             await this.options.markProcessed(message);
             return;
         }
+        const group = this.options.matters ? (await this.groupPolledThreads([message], signal))[0] : undefined;
+        if (signal.aborted)
+            throw signal.reason;
+        if (group)
+            await this.options.matters?.observe(message.chat.id, [group]);
         let handled = false;
         const parts = expandClassification(classification);
         const taskParts = parts.filter((part) => part.actionability === "task" &&
@@ -607,9 +617,12 @@ export class ScanService {
             }
             else {
                 for (const [index, part] of taskParts.entries()) {
-                    const task = await this.options.taskService.ensureTask(enriched, part, "group_scan", { isolated: taskParts.length > 1, noMessageLink: index > 0 });
-                    if (task)
+                    const task = await this.options.taskService.ensureTask(enriched, part, "group_scan", { isolated: taskParts.length > 1, noMessageLink: index > 0,
+                        ...(taskParts.length === 1 && group?.sameTaskId ? { sameTaskId: group.sameTaskId } : {}) });
+                    if (task) {
                         handled = true;
+                        await this.options.matters?.linkTask(message.chat.id, message.messageId, task);
+                    }
                 }
             }
             if (!await this.routeRemainingParts(enriched, parts.filter((part) => !taskParts.includes(part))))
@@ -628,7 +641,7 @@ export class ScanService {
         return this.options.config.reply.groupAutoReply?.maxPerBatch ?? 1;
     }
     async groupPolledThreads(messages, signal) {
-        if (messages.length <= 1 || !this.options.groupByThreads) {
+        if (!messages.length || !this.options.groupByThreads) {
             return messages.map((message) => ({ messages: [message] }));
         }
         let groups = [];
@@ -644,7 +657,7 @@ export class ScanService {
         const byId = new Map(messages.map((message) => [message.messageId, message]));
         const used = new Set();
         const result = [];
-        for (const ids of groups) {
+        for (const { messageIds: ids, ...relation } of groups) {
             const thread = ids
                 .map((id) => byId.get(id))
                 .filter((message) => Boolean(message) && !used.has(message.messageId));
@@ -652,7 +665,7 @@ export class ScanService {
                 continue;
             for (const message of thread)
                 used.add(message.messageId);
-            result.push({ messages: thread });
+            result.push({ messages: thread, ...relation });
         }
         for (const message of messages) {
             if (used.has(message.messageId))
@@ -836,7 +849,14 @@ export class ScanService {
         const taskHandled = new Set();
         const processed = [];
         let autoReplied = 0;
-        const groups = await this.groupPolledThreads(enriched, signal);
+        const groups = await this.groupPolledThreads(enriched.filter((m) => !failed.has(m.messageId)), signal);
+        if (signal.aborted)
+            throw signal.reason;
+        if (first && groups.length) {
+            const useful = groups.filter((group) => group.priorId || group.messages.some((m) => byId.get(m.messageId)?.relevant));
+            if (useful.length)
+                await this.options.matters?.observe(first.chat.id, useful);
+        }
         for (const group of groups) {
             const active = group.messages.filter((message) => !failed.has(message.messageId));
             if (active.length === 0)
@@ -899,7 +919,12 @@ export class ScanService {
                 }
                 else {
                     for (const [index, part] of taskParts.entries()) {
-                        await this.options.taskService.ensureTask(merged, part, "group_scan", taskOptions(index));
+                        const task = await this.options.taskService.ensureTask(merged, part, "group_scan", {
+                            ...taskOptions(index),
+                            ...(taskParts.length === 1 && group.sameTaskId ? { sameTaskId: group.sameTaskId } : {}),
+                        });
+                        if (task)
+                            await this.options.matters?.linkTask(merged.chat.id, merged.messageId, task);
                     }
                 }
                 for (const message of active) {
@@ -1045,11 +1070,14 @@ export class ScanService {
         const taskHint = classification.task ?? {
             title: truncate(message.text.replace(/\s+/g, " ").trim() || "待分析群媒体", 60),
         };
-        return this.options.taskService.ensureTask(message, { ...classification, task: taskHint }, "group_scan", {
+        const task = await this.options.taskService.ensureTask(message, { ...classification, task: taskHint }, "group_scan", {
             autoAnalyze: false,
             ...(options.isolated ? { isolated: true } : {}),
             ...(options.noMessageLink ? { noMessageLink: true } : {}),
         });
+        if (task)
+            await this.options.matters?.linkTask(message.chat.id, message.messageId, task);
+        return task;
     }
     appendContextForScan(message) {
         if (!this.options.config.context.enabled)

@@ -98,20 +98,21 @@ export async function segmentContextThreads(llm, input) {
     }
     try {
         const completion = await llm.complete([
-            { role: "system", content: threadSegmentSystem },
+            { role: "system", content: threadSegmentSystem + (input.matters?.length
+                    ? '\n每个 thread 另填 prior_id、same_task_id、relation_confidence(0到1)。只有明确延续 matters 中同一具体事项才填 prior_id；只有同一个执行目标且不是新增工作时才填该事项已有的 same_task_id。不确定留空。历史消息不能进入 message_ids。'
+                    : "") },
             {
                 role: "user",
                 content: JSON.stringify({
                     owner_id: input.ownerOpenId,
+                    matters: input.matters,
                     bot_id: input.botOpenId,
                     base: input.base ? describe(input.base) : null,
                     messages: input.messages.map((item) => describe(item, input.base)),
                     context: (input.context ?? []).slice(-12).map((item) => describe(item, input.base)),
                 }),
             },
-        ], undefined, input.base
-            ? { sessionKey: input.base.chat.id, chatId: input.base.chat.id }
-            : undefined);
+        ], input.signal, { sessionKey: (input.base ?? input.messages[0]).chat.id, chatId: (input.base ?? input.messages[0]).chat.id });
         const parsed = parseJsonLoose(completion.text);
         if (!Array.isArray(parsed?.threads))
             throw new Error("segment threads missing");
@@ -135,7 +136,12 @@ export async function segmentContextThreads(llm, input) {
             const actionability = typeof raw.actionability === "string" && actionabilities.has(raw.actionability)
                 ? raw.actionability
                 : undefined;
+            const prior = typeof raw.relation_confidence === "number" && raw.relation_confidence >= 0.85 && raw.relation_confidence <= 1
+                ? input.matters?.find((m) => m.id === raw.prior_id) : undefined;
+            const sameTask = prior?.tasks.find((task) => task.id === raw.same_task_id);
             threads.push({
+                ...(prior ? { priorId: prior.id } : {}),
+                ...(sameTask ? { sameTaskId: sameTask.id } : {}),
                 id: typeof raw.thread_id === "string" && raw.thread_id.trim() ? raw.thread_id.trim() : `thread_${index + 1}`,
                 title: typeof raw.title === "string" && raw.title.trim()
                     ? raw.title.trim()
