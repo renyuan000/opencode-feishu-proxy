@@ -60,6 +60,7 @@ import { CircuitBreakerLlmClient } from "./circuit-breaker-llm.js";
 import { classifyLlmCriticalError, type LlmErrorContext } from "./llm-error.js";
 import { cardKindForAction, shouldDeleteCardAfterAction, updateCardOrSend, type CardDeleteKind } from "./card-lifecycle.js";
 import { selectBurstExtensions, selectLateFollowups, selectMentionContext, mergeBurst } from "./burst.js";
+import { segmentContextThreads } from "./thread-segmenter.js";
 import { ProjectStore } from "./project-store.js";
 import { extractAbsolutePaths, isSensitivePath, KnownProjectsStore } from "./known-projects.js";
 import { ChatContextStore, type ContextMessage } from "./chat-context.js";
@@ -1568,6 +1569,8 @@ export class ProxyRuntime {
         return { enriched: mergeBurst(message, burst), burst };
       },
       collectFollowups: (message, knownIds) => this.collectLateFollowups(message, knownIds),
+      collectMentionThreads: (message, knownIds) => this.collectMentionThreads(message, knownIds),
+      handleExtraThreads: (threads, signal) => this.handleExtraMentionThreads(threads, signal),
       markProcessed: (message) => this.markProcessed(message),
       safeReply: (message, text) => this.safeReply(message, text),
       safeReplyResult: (message, text) => this.safeReplyResult(message, text),
@@ -1607,6 +1610,8 @@ export class ProxyRuntime {
         ),
       sendToOwner: (text, sourceMessageId) => this.sendToOwner(text, sourceMessageId),
       sendToApprover: (text) => this.sendToApprover(text),
+      collectMentionThreads: (message, knownIds) => this.collectMentionThreads(message, knownIds),
+      handleExtraThreads: (threads, signal) => this.handleExtraMentionThreads(threads, signal),
       sendDecisionCard: (message, intent, mode, analysis) =>
         this.sendMentionDecision(message, intent, mode, analysis),
       safeReply: (message, text) => this.safeReply(message, text),
@@ -1689,6 +1694,7 @@ export class ProxyRuntime {
       groupAutoReply: (message, classification, signal) =>
         this.autoReplyToGroupQuestion(message, classification, signal),
       attachRelatedFollowup: (message) => this.attachRelatedGroupFollowup(message),
+      groupByThreads: (messages, signal) => this.segmentPolledThreads(messages, signal),
       chatLabelFor: (chatId) => this.notificationService.fetchChatName(chatId),
     });
   }
@@ -2155,7 +2161,7 @@ export class ProxyRuntime {
     if (extras.length === 0) return sorted;
     const decision = await selectBurstExtensions(this.llm, message, extras);
     if (decision.usedFallback) {
-      this.logger.warn("related message grouping fell back; keeping same-sender block", {
+      this.logger.warn("related message grouping fell back; keeping messages separate", {
         base: message.messageId,
         candidates: extras.length,
       });
@@ -5907,11 +5913,11 @@ export class ProxyRuntime {
     return result;
   }
 
-  private async collectLateFollowups(
+  private async collectMentionThreads(
     message: IncomingMessage,
     knownIds: Set<string>,
-  ): Promise<IncomingMessage[]> {
-    if (!this.config.context.enabled) return [];
+  ): Promise<{ followups: IncomingMessage[]; extraThreads: IncomingMessage[][] }> {
+    if (!this.config.context.enabled) return { followups: [], extraThreads: [] };
     const maxMessages = this.config.context.burstMaxMessages;
     const maxChars = this.config.context.burstMaxChars;
     const recent = this.chatContext.recent(
@@ -5957,11 +5963,13 @@ export class ProxyRuntime {
     const linkedToBase = (item: ContextMessage): boolean =>
       (message.threadId && item.threadId === message.threadId) ||
       (item.replyToMessageId ? baseIds.has(item.replyToMessageId) : false);
-    // Messages before and after the base mention are equally valid context;
-    // whether they belong to the same matter is decided semantically by the LLM,
-    // not by their position or a time window. Position only bounds the payload.
+    // Messages before and after the base mention are equally valid candidates;
+    // grouping by matter is semantic (LLM), while position only bounds payload.
     const near = recent.filter(
-      (item) => !knownIds.has(item.messageId) && !baseIds.has(item.messageId),
+      (item) =>
+        !knownIds.has(item.messageId) &&
+        !baseIds.has(item.messageId) &&
+        !this.dedup.has(`${message.platform}:${item.messageId}`, message.chat.id),
     );
     const hard = near.filter(linkedToBase);
     const hardIds = new Set(hard.map((item) => item.messageId));
@@ -5982,41 +5990,188 @@ export class ProxyRuntime {
       chars += item.text.length;
     }
     chosen.sort((a, b) => a.at - b.at);
-    const candidates = chosen.map(toMessage);
     const hardMessages = hard.slice(0, maxMessages).map(toMessage);
-    if (candidates.length === 0) return hardMessages;
-    const candidateIds = new Set([...hard, ...chosen].map((item) => item.messageId));
+    if (chosen.length === 0) {
+      return { followups: hardMessages, extraThreads: [] };
+    }
+    // Linked messages (same thread / direct reply to base) are included as
+    // candidates with a strong-evidence hint; the segmenter still decides by
+    // matter so a thread that drifted to another topic is not force-merged.
+    const allCandidates = [...hard, ...chosen].sort((a, b) => a.at - b.at);
+    const byId = new Map(allCandidates.map((item) => [item.messageId, item]));
+    const candidateIds = new Set(allCandidates.map((item) => item.messageId));
     const surrounding = recent.filter(
       (item) => !candidateIds.has(item.messageId) && !baseIds.has(item.messageId),
     );
-    const context = [...surrounding].sort(
-      (a, b) =>
-        Math.abs(a.at - message.createdAt) - Math.abs(b.at - message.createdAt) ||
-        a.at - b.at,
-    ).slice(0, 12).sort((a, b) => a.at - b.at);
-    const decision = await selectMentionContext(
-      this.llm,
-      message,
-      candidates,
-      context.map(toMessage),
-      {
-        ...(ownerId ? { ownerOpenId: ownerId } : {}),
-        ...(botId ? { botOpenId: botId } : {}),
-      },
+    const context = [...surrounding]
+      .sort(
+        (a, b) =>
+          Math.abs(a.at - message.createdAt) - Math.abs(b.at - message.createdAt) ||
+          a.at - b.at,
+      )
+      .slice(0, 12)
+      .sort((a, b) => a.at - b.at);
+    const segmented = await segmentContextThreads(this.llm, {
+      base: message,
+      messages: allCandidates.map(toMessage),
+      context: context.map(toMessage),
+      ...(ownerId ? { ownerOpenId: ownerId } : {}),
+      ...(botId ? { botOpenId: botId } : {}),
+    });
+    if (segmented.usedFallback) {
+      this.logger.warn("mention thread segmentation fell back; keeping explicit links only", {
+        base: message.messageId,
+        candidates: allCandidates.length,
+      });
+    }
+    const baseThread = segmented.threads.find(
+      (thread) => thread.sameAsBase || thread.messageIds.includes(message.messageId),
     );
-    if (decision.usedFallback) {
-      this.logger.warn("mention context selection fell back; keeping reply chain only", {
+    const baseThreadIds = new Set(baseThread?.messageIds ?? []);
+    const followups = allCandidates
+      .filter((item) => baseThreadIds.has(item.messageId) && !baseIds.has(item.messageId))
+      .map(toMessage);
+    const extraThreads: IncomingMessage[][] = [];
+    for (const thread of segmented.threads) {
+      if (thread === baseThread || thread.sameAsBase || thread.messageIds.includes(message.messageId)) continue;
+      if (!thread.ownerRelated) continue;
+      const messages = thread.messageIds
+        .filter((id) => !baseIds.has(id) && !baseThreadIds.has(id))
+        .map((id) => byId.get(id))
+        .filter((item): item is ContextMessage => Boolean(item));
+      if (messages.length > 0) extraThreads.push(messages.map(toMessage));
+    }
+    if (extraThreads.length > 0) {
+      this.logger.info("mention context split into extra threads", {
         base: message.messageId,
-        candidates: candidates.length,
+        threads: extraThreads.map((thread) => thread.map((item) => item.messageId)),
       });
     }
-    if (decision.rejected.length > 0) {
-      this.logger.info("mention context rejected unrelated messages", {
-        base: message.messageId,
-        rejected: decision.rejected.map((item) => item.messageId),
+    return { followups, extraThreads };
+  }
+
+  private async segmentPolledThreads(
+    messages: IncomingMessage[],
+    _signal: AbortSignal,
+  ): Promise<string[][]> {
+    if (messages.length <= 1) return messages.map((message) => [message.messageId]);
+    const first = messages[0]!;
+    const ownerId = this.ownerOpenId();
+    const botId = this.config.platforms.feishu.botOpenId;
+    const toMessage = (item: ContextMessage): IncomingMessage => ({
+      platform: first.platform,
+      messageId: item.messageId,
+      chat: first.chat,
+      sender: {
+        platform: first.platform,
+        id: item.senderId,
+        ...(item.senderName ? { displayName: item.senderName } : {}),
+      },
+      senderType: "user",
+      text: item.text,
+      mentions: [
+        ...(item.mentionMe && ownerId ? [{ platform: first.platform, id: ownerId }] : []),
+        ...(item.mentionBot && botId ? [{ platform: first.platform, id: botId }] : []),
+      ],
+      ...(item.replyToMessageId ? { replyToMessageId: item.replyToMessageId } : {}),
+      ...(item.threadId ? { threadId: item.threadId } : {}),
+      ...(item.attachments
+        ? { attachments: item.attachments.map((attachment) => ({ ...attachment, messageId: attachment.messageId ?? item.messageId })) }
+        : {}),
+      createdAt: item.at,
+      rawType: "text",
+    });
+    const recent = this.chatContext
+      .recent(`${first.platform}:${first.chat.id}`, 80)
+      .filter((item) => !messages.some((message) => message.messageId === item.messageId))
+      .slice(-12)
+      .map(toMessage);
+    const segmented = await segmentContextThreads(this.llm, {
+      messages,
+      context: recent,
+      ...(ownerId ? { ownerOpenId: ownerId } : {}),
+      ...(botId ? { botOpenId: botId } : {}),
+    });
+    if (segmented.usedFallback) {
+      this.logger.warn("polled thread segmentation fell back; keeping messages separate", {
+        chatId: first.chat.id,
+        candidates: messages.length,
       });
+      return messages.map((message) => [message.messageId]);
     }
-    return [...hardMessages, ...decision.selected];
+    return segmented.threads.map((thread) => thread.messageIds);
+  }
+
+  private async collectLateFollowups(
+    message: IncomingMessage,
+    knownIds: Set<string>,
+  ): Promise<IncomingMessage[]> {
+    return (await this.collectMentionThreads(message, knownIds)).followups;
+  }
+
+  private async handleExtraMentionThreads(
+    threads: IncomingMessage[][],
+    signal: AbortSignal,
+  ): Promise<void> {
+    for (const thread of threads) {
+      if (thread.length === 0 || signal.aborted) continue;
+      const sorted = [...thread].sort((a, b) => a.createdAt - b.createdAt);
+      const first = sorted[0]!;
+      const messageIds = [
+        ...new Set(sorted.flatMap((item) => item.messageIds?.length ? item.messageIds : [item.messageId])),
+      ];
+      const mentions = new Map<string, IncomingMessage["mentions"][number]>();
+      const attachments = new Map<string, NonNullable<IncomingMessage["attachments"]>[number]>();
+      for (const item of sorted) {
+        for (const mention of item.mentions) mentions.set(mention.id, mention);
+        for (const attachment of item.attachments ?? []) {
+          attachments.set(`${attachment.kind}:${attachment.key ?? attachment.name ?? attachment.messageId ?? ""}`, attachment);
+        }
+      }
+      const link = sorted.find((item) => item.messageLink)?.messageLink;
+      const merged: IncomingMessage = {
+        ...first,
+        messageIds,
+        text: sorted
+          .map((item) => `${item.sender.displayName ?? item.sender.id}: ${item.text}`)
+          .join("\n"),
+        mentions: [...mentions.values()],
+        ...(attachments.size > 0 ? { attachments: [...attachments.values()] } : {}),
+        ...(link ? { messageLink: link } : {}),
+      };
+      try {
+        const classification = await this.intentService.classifyOne(merged, signal);
+        if (!classification?.relevant) continue;
+        if (classification.ownership === "external" && (classification.ownershipConfidence ?? 0) >= 0.6) {
+          continue;
+        }
+        if (
+          classification.actionability === "task" &&
+          classification.confidence >= this.config.filter.minTaskConfidence
+        ) {
+          await this.taskService.ensureTask(merged, classification, "mention_me", { isolated: true });
+        } else if (
+          classification.ownerAttention ||
+          classification.ownerUncertain ||
+          classification.actionability === "task"
+        ) {
+          await this.scanService.sendAttentionNotice(merged, classification);
+        } else {
+          continue;
+        }
+        for (const item of sorted) await this.markProcessed(item);
+        this.logger.info("split mention thread handled", {
+          messageIds,
+          actionability: classification.actionability,
+          chatId: merged.chat.id,
+        });
+      } catch (error) {
+        this.logger.warn("split mention thread handling failed", {
+          messageIds,
+          error: toErrorMessage(error),
+        });
+      }
+    }
   }
 
   private async waitForBurst(_message: IncomingMessage, signal: AbortSignal): Promise<void> {

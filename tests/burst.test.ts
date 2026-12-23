@@ -51,7 +51,7 @@ test("selects same-matter followups only", async () => {
   assert.equal(result.usedFallback, false);
 });
 
-test("falls back to keeping followups when the model fails", async () => {
+test("falls back to keeping messages separate when the model fails", async () => {
   const base = msg("m1", "@任元 表建好了", 1000);
   const followups = [msg("m2", "字段说明如下", 1010)];
   const failing: LlmClient = {
@@ -61,7 +61,8 @@ test("falls back to keeping followups when the model fails", async () => {
   };
   const result = await selectBurstExtensions(failing, base, followups);
   assert.equal(result.usedFallback, true);
-  assert.deepEqual(result.selected.map((item) => item.messageId), ["m2"]);
+  assert.deepEqual(result.selected, []);
+  assert.deepEqual(result.rejected.map((item) => item.messageId), ["m2"]);
 });
 
 test("late followups require same matter and owner relevance", async () => {

@@ -11,6 +11,7 @@ import type { BotIntent, IncomingMessage } from "./types.js";
 import { checkDirectReplySafety } from "./direct-reply-guard.js";
 import { autoReplyNotifyPolicy, formatAutoReplyBody } from "./auto-reply.js";
 import { sha256, toErrorMessage, truncate } from "./util.js";
+import { mergeBurst } from "./burst.js";
 
 export interface BotMentionFlowOptions {
   config: AppConfig;
@@ -50,6 +51,11 @@ export interface BotMentionFlowOptions {
     sentMessageId?: string;
     confidence?: number;
   }): Promise<void>;
+  collectMentionThreads?(
+    message: IncomingMessage,
+    knownIds: Set<string>,
+  ): Promise<{ followups: IncomingMessage[]; extraThreads: IncomingMessage[][] }>;
+  handleExtraThreads?(threads: IncomingMessage[][], signal: AbortSignal): Promise<void>;
   markProcessed(message: IncomingMessage): Promise<void>;
   rememberFromMention(message: IncomingMessage, intent: BotIntent, analysis?: string): void;
   rememberOwnerTarget(message: IncomingMessage): void;
@@ -62,8 +68,30 @@ export class BotMentionFlow {
 
   async handle(message: IncomingMessage, signal: AbortSignal): Promise<void> {
     const enrichment = await this.options.replyService.enrichWithQuoted(message);
-    const enriched = enrichment.message;
+    let enriched = enrichment.message;
     this.options.logger.info("bot mention handling", { messageId: message.messageId });
+    const knownIds = new Set([...(message.messageIds ?? []), message.messageId]);
+    const collected = this.options.collectMentionThreads
+      ? await this.options.collectMentionThreads(message, knownIds)
+      : { followups: [], extraThreads: [] as IncomingMessage[][] };
+    if (collected.extraThreads.length > 0 && this.options.handleExtraThreads) {
+      try {
+        await this.options.handleExtraThreads(collected.extraThreads, signal);
+      } catch (error) {
+        this.options.logger.warn("split bot mention threads handling failed", {
+          messageId: message.messageId,
+          error: toErrorMessage(error),
+        });
+      }
+    }
+    const followups = collected.followups;
+    if (followups.length > 0) {
+      enriched = mergeBurst(enriched, followups);
+    }
+    const markHandled = async (): Promise<void> => {
+      await this.options.markProcessed(message);
+      for (const followup of followups) await this.options.markProcessed(followup);
+    };
     if (!enrichment.found && this.expectsAttachment(message) && !this.missingContextNotified.has(message.messageId)) {
       this.missingContextNotified.add(message.messageId);
       await this.options.sendToOwner(
@@ -128,7 +156,7 @@ export class BotMentionFlow {
         ? `分析结果：\n${this.sanitize(privateText)}`
         : `分析结果生成失败：\n消息：${message.text.slice(0, 300)}\n原因：${decision.reason}`;
       const sent = await this.options.sendToOwner(text, message.messageId);
-      if (sent) await this.options.markProcessed(message);
+      if (sent) await markHandled();
       this.options.rememberOwnerTarget(message);
       await this.options.audit.append({
         actor: { system: true },
@@ -146,7 +174,7 @@ export class BotMentionFlow {
         messageId: message.messageId,
         reason: decision.reason,
       });
-      await this.options.markProcessed(message);
+      await markHandled();
       await this.options.audit.append({
         actor: { system: true },
         action: "bot_mention_skipped",
@@ -168,7 +196,7 @@ export class BotMentionFlow {
         : await this.sendOwnerDecisionCard(message, intent, mode, decision.analysis);
       if (notified) this.options.rememberOwnerTarget(message);
       this.options.rememberFromMention(message, intent, decision.analysis);
-      if (notified) await this.options.markProcessed(message);
+      if (notified) await markHandled();
       await this.options.audit.append({
         actor: { system: true },
         action:
@@ -212,7 +240,7 @@ export class BotMentionFlow {
           "收到，但这次没有生成有效回复；已记录，请稍后重试。",
         );
       }
-      await this.options.markProcessed(message);
+      await markHandled();
       await this.options.audit.append({
         actor: { system: true },
         action: "bot_mention_skipped",
@@ -242,7 +270,7 @@ export class BotMentionFlow {
           ].join("\n"),
           message.messageId,
         );
-        await this.options.markProcessed(message);
+        await markHandled();
         await this.options.audit.append({
           actor: { system: true },
           action: "bot_mention_blocked",
@@ -266,7 +294,7 @@ export class BotMentionFlow {
         : { ok: await this.options.safeReply(message, body) };
       const replied = sent.ok;
       this.options.rememberFromMention(message, intent, reply);
-      if (replied) await this.options.markProcessed(message);
+      if (replied) await markHandled();
       if (replied && message.chat.kind === "group") {
         void this.options.notifyAutoReply?.({
           message,

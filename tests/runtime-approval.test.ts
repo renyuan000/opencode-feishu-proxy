@@ -351,8 +351,15 @@ test("late same-sender followups are collectable for mention grouping", async ()
       async complete() {
         return {
           text: JSON.stringify({
-            results: [
-              { message_id: "m-followup", same_matter: true, owner_related: true, merge: true, reason: "补充同一事项" },
+            threads: [
+              {
+                thread_id: "t1",
+                title: "同一事项",
+                message_ids: ["m-base", "m-followup"],
+                owner_related: true,
+                same_as_base: true,
+                actionability: "task",
+              },
             ],
           }),
           usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
@@ -381,7 +388,7 @@ test("late same-sender followups are collectable for mention grouping", async ()
 test("late followups let the LLM classify surrounding messages by matter", async () => {
   const dir = await mkdtemp(join(tmpdir(), "atme-appr-"));
   try {
-    const payloads: Array<{ candidates?: Array<{ message_id?: string }> }> = [];
+    const payloads: Array<{ messages?: Array<{ message_id?: string }> }> = [];
     const merges: Record<string, boolean> = {
       "m-related-before": true,
       "m-after": true,
@@ -392,15 +399,29 @@ test("late followups let the LLM classify surrounding messages by matter", async
       async complete(messages: Array<{ role: string; content: string }>) {
         const user = JSON.parse(messages.find((item) => item.role === "user")?.content ?? "{}");
         payloads.push(user);
+        const ids = (user.messages ?? []).map((item: { message_id?: string }) => item.message_id ?? "");
+        const related = ids.filter((id: string) => merges[id] === true);
+        const unrelated = ids.filter((id: string) => merges[id] !== true);
         return {
           text: JSON.stringify({
-            results: (user.candidates ?? []).map((item: { message_id?: string }) => ({
-              message_id: item.message_id,
-              same_matter: merges[item.message_id ?? ""] === true,
-              owner_related: merges[item.message_id ?? ""] === true,
-              merge: merges[item.message_id ?? ""] === true,
-              reason: "mock decision",
-            })),
+            threads: [
+              {
+                thread_id: "base",
+                title: "当前事项",
+                message_ids: ["m-base", ...related],
+                owner_related: true,
+                same_as_base: true,
+                actionability: "task",
+              },
+              ...unrelated.map((id: string, index: number) => ({
+                thread_id: `other_${index}`,
+                title: id,
+                message_ids: [id],
+                owner_related: false,
+                same_as_base: false,
+                actionability: "noise",
+              })),
+            ],
           }),
           usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
           model: "test",
@@ -433,7 +454,7 @@ test("late followups let the LLM classify surrounding messages by matter", async
       ["m-related-before", "m-after"],
     );
     assert.deepEqual(
-      payloads[0]?.candidates?.map((item) => item.message_id)?.sort(),
+      payloads[0]?.messages?.map((item) => item.message_id)?.sort(),
       ["m-after", "m-old-topic", "m-related-before", "m-unrelated-after"],
     );
     await runtime.stop();
@@ -474,6 +495,174 @@ test("configured workspace project names keep project files relevant", async () 
       true,
     );
     assert.equal(rt.isFileRelevant(message, "其他团队前端页面截图.md", "登录页样式"), false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("mention thread candidates skip messages already processed by another path", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-mention-dedup-"));
+  try {
+    const adapter = new Fake();
+    const llm = {
+      async complete(messages: Array<{ role: string; content: string }>) {
+        const user = JSON.parse(messages.find((item) => item.role === "user")?.content ?? "{}");
+        const ids = (user.messages ?? []).map((item: { message_id?: string }) => item.message_id ?? "");
+        return {
+          text: JSON.stringify({
+            threads: [
+              {
+                thread_id: "base",
+                title: "current",
+                message_ids: ["m-base", ...ids],
+                owner_related: true,
+                same_as_base: true,
+                actionability: "task",
+              },
+            ],
+          }),
+          model: "test",
+          usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+        };
+      },
+    };
+    const runtime = new ProxyRuntime({
+      platform: adapter,
+      bridge: new Bridge(),
+      loaded: cfg(dir),
+      llm: llm as never,
+    });
+    await runtime.start();
+    const rt = runtime as any;
+    const baseAt = Date.now();
+    rt.chatContext.append(
+      "feishu:chat",
+      {
+        messageId: "m-old-processed",
+        senderId: "u1",
+        text: "旧消息已经由轮询处理过",
+        at: baseAt - 1000,
+        mentionMe: false,
+        mentionBot: false,
+      },
+      { platform: "feishu", chatId: "chat" },
+    );
+    rt.chatContext.append(
+      "feishu:chat",
+      {
+        messageId: "m-fresh",
+        senderId: "u1",
+        text: "这条还没处理",
+        at: baseAt - 500,
+        mentionMe: false,
+        mentionBot: false,
+      },
+      { platform: "feishu", chatId: "chat" },
+    );
+    rt.dedup.add("feishu:m-old-processed", "chat");
+    const base = mention("m-base", "元哥看下");
+    base.createdAt = baseAt;
+    const collected = await rt.collectMentionThreads(base, new Set([base.messageId]));
+    assert.deepEqual(
+      collected.followups.map((item: IncomingMessage) => item.messageId),
+      ["m-fresh"],
+    );
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("mention context splits an interleaved owner-related thread into its own task", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-mention-split-"));
+  try {
+    const adapter = new Fake();
+    const llm = {
+      async complete(messages: Array<{ role: string; content: string }>) {
+        const system = messages.find((item) => item.role === "system")?.content ?? "";
+        if (!system.includes("上下文分段器")) {
+          return { text: "{}", model: "test", usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 } };
+        }
+        return {
+          text: JSON.stringify({
+            threads: [
+              {
+                thread_id: "base",
+                title: "118 update.sh 卡死",
+                message_ids: ["m-base", "m-base-detail"],
+                owner_related: true,
+                same_as_base: true,
+                actionability: "task",
+              },
+              {
+                thread_id: "ledger",
+                title: "主动探测资产台账为空",
+                message_ids: ["m-ledger-1", "m-ledger-2"],
+                owner_related: true,
+                same_as_base: false,
+                actionability: "task",
+              },
+            ],
+          }),
+          model: "test",
+          usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+        };
+      },
+    };
+    const runtime = new ProxyRuntime({
+      platform: adapter,
+      bridge: new Bridge(),
+      loaded: cfg(dir),
+      llm: llm as never,
+    });
+    await runtime.start();
+    const rt = runtime as any;
+    const baseAt = Date.now();
+    const append = (messageId: string, text: string, at: number, senderId = "u1") => {
+      rt.chatContext.append(
+        "feishu:chat",
+        { messageId, senderId, text, at, mentionMe: false, mentionBot: false },
+        { platform: "feishu", chatId: "chat" },
+      );
+    };
+    append("m-ledger-1", "第一次主动扫描完没有资产台账", baseAt - 20_000, "u2");
+    append("m-base-detail", "脚本是从135上复制过来的", baseAt + 20_000, "u1");
+    append("m-ledger-2", "再执行一次就有了", baseAt + 40_000, "u2");
+    const base = mention("m-base", "元哥，118 上 update.sh 卡死");
+    base.createdAt = baseAt;
+
+    const collected = await rt.collectMentionThreads(base, new Set([base.messageId]));
+    assert.deepEqual(
+      collected.followups.map((item: IncomingMessage) => item.messageId),
+      ["m-base-detail"],
+    );
+    assert.deepEqual(
+      collected.extraThreads.map((thread: IncomingMessage[]) => thread.map((item) => item.messageId)),
+      [["m-ledger-1", "m-ledger-2"]],
+    );
+
+    rt.intentService.classifyOne = async (message: IncomingMessage) => ({
+      messageId: message.messageId,
+      relevant: true,
+      actionability: "task",
+      reason: "主动探测资产台账为空，属于 owner 负责链路",
+      confidence: 0.9,
+      keywordHit: false,
+      ownerAction: true,
+      task: {
+        title: "排查主动探测资产台账为空",
+        topic: "asd-forwarder-dedup-ledger",
+        project: "资产测绘",
+        acceptanceHint: "确认去重是否拦截主动探测资产",
+      },
+    });
+    await rt.handleExtraMentionThreads(collected.extraThreads, new AbortController().signal);
+    const tasks = await rt.tasks.list();
+    const created = tasks.find((task: any) => task.title === "排查主动探测资产台账为空");
+    assert.ok(created);
+    assert.deepEqual(created.messageIds, ["m-ledger-1", "m-ledger-2"]);
+    assert.ok(adapter.sent.some((item) => JSON.stringify(item.message).includes("排查主动探测资产台账为空")));
+    await runtime.stop();
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

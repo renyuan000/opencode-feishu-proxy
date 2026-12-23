@@ -195,7 +195,28 @@ test("runtime merges related group followup into active task and updates card in
   const dir = await mkdtemp(join(tmpdir(), "atme-related-"));
   try {
     const adapter = new Adapter();
-    const runtime = new ProxyRuntime({ platform: adapter, bridge: new Bridge(), loaded: runtimeConfig(dir) });
+    const llm = {
+      async complete(messages: Array<{ role: string; content: string }>) {
+        const user = JSON.parse(messages.find((item) => item.role === "user")?.content ?? "{}");
+        return {
+          text: JSON.stringify({
+            results: (user.followups ?? []).map((item: { message_id?: string }) => ({
+              message_id: item.message_id,
+              same_matter: true,
+              reason: "补充同一调试事项",
+            })),
+          }),
+          model: "test",
+          usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+        };
+      },
+    };
+    const runtime = new ProxyRuntime({
+      platform: adapter,
+      bridge: new Bridge(),
+      loaded: runtimeConfig(dir),
+      llm: llm as never,
+    });
     await runtime.start();
     const anyRuntime = runtime as any;
     const firstAt = Date.now() - 5000;

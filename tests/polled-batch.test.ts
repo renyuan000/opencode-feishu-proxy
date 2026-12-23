@@ -353,3 +353,85 @@ test("a failed mention does not skip plain messages in the same batch", async ()
   await assert.rejects(() => scan.handlePolledBatch([mention, plain] as never), /failed messages/);
   assert.deepEqual(processed, ["m2"]);
 });
+
+test("polled batch groups cross-sender messages of the same thread into one task", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-batch-thread-"));
+  try {
+    const adapter = new FakeAdapter();
+    const llm = {
+      async complete(messages: Array<{ role: string; content: string }>) {
+        const system = messages.find((item) => item.role === "system")?.content ?? "";
+        if (!system.includes("上下文分段器")) {
+          return { text: "{}", model: "test", usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 } };
+        }
+        return {
+          text: JSON.stringify({
+            threads: [
+              {
+                thread_id: "ledger",
+                title: "主动探测资产台账为空",
+                message_ids: ["m1", "m2"],
+                owner_related: true,
+                same_as_base: false,
+                actionability: "task",
+              },
+            ],
+          }),
+          model: "test",
+          usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+        };
+      },
+    };
+    const runtime = new ProxyRuntime({
+      platform: adapter,
+      bridge: new FakeBridge(),
+      loaded: makeConfig(dir),
+      llm: llm as never,
+    });
+    const runtimeAny = runtime as any;
+    runtimeAny.relevance = {
+      classify: async (messages: IncomingMessage[]) => ({
+        items: messages.map((message) => ({
+          messageId: message.messageId,
+          relevant: true,
+          actionability: "task",
+          ownerAction: true,
+          reason: "主动探测资产台账为空，属于 owner 负责链路",
+          confidence: 0.9,
+          keywordHit: true,
+          task: {
+            title: "排查主动探测资产台账为空",
+            topic: "asd-forwarder-dedup-ledger",
+            project: "资产测绘",
+            acceptanceHint: "确认去重是否拦截主动探测资产",
+          },
+        })),
+        stats: {
+          messages: messages.length,
+          batches: 1,
+          promptTokens: 0,
+          completionTokens: 0,
+          totalTokens: 0,
+          durationMs: 0,
+          model: "test",
+          failures: 0,
+          failedMessageIds: [],
+        },
+      }),
+    };
+    await runtime.start();
+    const first = { ...msg("m1", "第一次主动扫描完没有资产台账") };
+    first.sender = { platform: "feishu", id: "u1", displayName: "张雪" };
+    const second = { ...msg("m2", "再执行一次就有了") };
+    second.sender = { platform: "feishu", id: "u2", displayName: "东海忠" };
+    await runtime.ingestBatch([first, second]);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const tasks = await runtimeAny.tasks.list();
+    const created = tasks.find((task: any) => task.title === "排查主动探测资产台账为空");
+    assert.ok(created);
+    assert.deepEqual([...created.messageIds].sort(), ["m1", "m2"]);
+    await runtime.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

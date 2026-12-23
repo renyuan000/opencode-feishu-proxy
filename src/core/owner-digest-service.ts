@@ -20,9 +20,11 @@ type RetryEntry =
 
 interface DigestStateFile {
   version: 1;
-  uncertain: Record<string, { messages: IncomingMessage[]; items: Classification[] }>;
+  uncertain: Record<string, { messages: IncomingMessage[]; items: Classification[]; since?: number }>;
   retries: RetryEntry[];
 }
+
+const UNCERTAIN_ESCALATE_MS = 15 * 60_000;
 
 const MAX_RETRIES = 30;
 const MAX_UNCERTAIN_PER_CHAT = 50;
@@ -31,7 +33,7 @@ const RETRY_TTL_MS = 24 * 3600_000;
 export class OwnerDigestService {
   private readonly pendingUncertain = new Map<
     string,
-    { messages: IncomingMessage[]; items: Classification[] }
+    { messages: IncomingMessage[]; items: Classification[]; since?: number }
   >();
   private retries: RetryEntry[] = [];
   private loaded = false;
@@ -56,7 +58,11 @@ export class OwnerDigestService {
         if (!entry || !Array.isArray(entry.messages) || !Array.isArray(entry.items)) continue;
         const messages = entry.messages.slice(-MAX_UNCERTAIN_PER_CHAT);
         if (messages.length === 0) continue;
-        this.pendingUncertain.set(chatId, { messages, items: entry.items });
+        this.pendingUncertain.set(chatId, {
+          messages,
+          items: entry.items,
+          ...(typeof entry.since === "number" ? { since: entry.since } : {}),
+        });
       }
       this.retries = (data.retries ?? [])
         .filter(
@@ -160,6 +166,7 @@ ${section.detail ?? ""}`),
     const firstMessage = messages[0];
     const chatId = firstMessage?.chat.id ?? "unknown";
     const pending = this.pendingUncertain.get(chatId);
+    const pendingSince = pending?.since;
     const byId = new Map(
       [...(pending?.items ?? []), ...items].map((item) => [item.messageId, item]),
     );
@@ -178,11 +185,23 @@ ${section.detail ?? ""}`),
       const mentionedOwner = ownerId
         ? message.mentions.some((mention) => mention.id === ownerId)
         : false;
-      if (mentionedOwner || (item.ownerAttention === true && item.confidence >= minAttentionConfidence)) {
+      if (
+        mentionedOwner ||
+        ((item.ownerAttention === true || item.ownerAction === true) &&
+          item.confidence >= minAttentionConfidence)
+      ) {
         attention.push(message);
       } else if (item.ownerUncertain === true && item.confidence >= 0.5) {
         uncertain.push(message);
       }
+    }
+    const pendingStale =
+      pending && pending.messages.length > 0 &&
+      Date.now() - (pending.since ?? 0) >= UNCERTAIN_ESCALATE_MS;
+    if (pendingStale) {
+      // Uncertain items must not hang forever waiting for a later attention
+      // message; after the escalation window surface them to the owner.
+      attention.push(...pending.messages);
     }
     const uncertainCount = uncertain.length + (pending?.messages.length ?? 0);
     let highlighted: IncomingMessage[];
@@ -195,6 +214,7 @@ ${section.detail ?? ""}`),
       this.pendingUncertain.delete(chatId);
       this.schedulePersist();
     } else if (attention.length > 0 || pending) {
+      // pendingStale already promoted pending messages into attention above.
       highlighted = [
         ...new Map(
           [...(pending?.messages ?? []), ...attention, ...uncertain].map((message) => [
@@ -212,6 +232,7 @@ ${section.detail ?? ""}`),
           .slice(-MAX_UNCERTAIN_PER_CHAT)
           .map((message) => byId.get(message.messageId)!)
           .filter(Boolean),
+        since: pendingSince ?? Date.now(),
       });
       this.schedulePersist();
       return;
