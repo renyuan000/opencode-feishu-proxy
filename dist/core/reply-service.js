@@ -465,6 +465,29 @@ export class ReplyService {
             const confidence = typeof parsed.confidence === "number" && Number.isFinite(parsed.confidence)
                 ? Math.max(0, Math.min(1, parsed.confidence))
                 : undefined;
+            if (message.chat.kind === "group" && parsed.parts != null &&
+                (!Array.isArray(parsed.parts) || parsed.parts.length === 1 || parsed.parts.length > 8 ||
+                    (parsed.parts.length && !allowed.has(String(parsed.action))))) {
+                return { action: "need_decision", reason: "多事项结构异常，请人工确认", style };
+            }
+            if (message.chat.kind === "group" && Array.isArray(parsed.parts) && parsed.parts.length > 1) {
+                const parts = [];
+                const seen = new Set();
+                for (const part of parsed.parts) {
+                    const source = typeof part?.source === "string" ? part.source.trim() : "";
+                    const answer = typeof part?.reply === "string" ? part.reply.trim() : "";
+                    if (!source || seen.has(source) || !message.text.includes(source) ||
+                        !allowed.has(part.action) || (part.action === "answer" && (!answer || part.kind === "task"))) {
+                        return { action: "need_decision", reason: "多事项输出不完整或无法核对原文，请人工确认", style };
+                    }
+                    seen.add(source);
+                    parts.push({ source, action: part.action, kind: part.kind === "task" ? "task" : "question",
+                        reason: typeof part.reason === "string" ? part.reason : reason,
+                        ...(typeof part.analysis === "string" ? { analysis: part.analysis } : {}),
+                        ...(part.action === "answer" ? { reply: enforceReplyLength(answer, style, this.options.replyOptions) } : {}) });
+                }
+                return { action, reason, style, confidence, parts };
+            }
             if (action === "answer" && !reply) {
                 return { action: "no_reply", reason: `${reason} (empty reply)` };
             }
@@ -480,6 +503,9 @@ export class ReplyService {
             };
         }
         catch (error) {
+            if (message.chat.kind === "group" && /["']?parts["']?\s*:/.test(raw)) {
+                return { action: "need_decision", reason: "多事项解析失败，请人工确认", style };
+            }
             this.options.logger.warn("unified reply decision parse failed; using raw text", {
                 messageId: message.messageId,
                 error: toErrorMessage(error),
@@ -807,7 +833,7 @@ export class ReplyService {
             ...(unified
                 ? [
                     "这是一次合并决策+回复：请先判断是否需要回复；只输出严格 JSON，不要 Markdown 代码块，不要额外文字。",
-                    "当前请求含多个独立问题时，按原顺序逐项分析、逐项回答；不得混用证据或只回答第一项。若任一事项需要主人决策，保留审批边界，在 analysis 逐项列出已知结论和待确认事项。",
+                    '仅当前消息本身含 2 至 8 个独立事项时，在下方 JSON 增加 parts 数组，按原顺序覆盖每一项。每项格式 {"source":"逐字摘录当前消息的独立原文，不取历史或附件","action":"answer|need_decision|notify_owner|no_reply","kind":"question|task","reason":"理由","reply":"仅可发群的答案","analysis":"仅给主人"}。任务必须 need_decision；有待决项时顶层用 need_decision，禁止发群。不要混用证据。',
                     '{"action":"answer|no_reply|need_decision|notify_owner","kind":"question|task|reminder|notification|chat|other","reply":"最终群回复，只有 answer 才填","reason":"为什么这样处理","summary":"一句话摘要","analysis":"need_decision 时给主人的简短分析","confidence":0.0}',
                     "confidence 是 0-1 的置信度，表示你对 reply 正确性的把握。",
                     "用户明确 @机器人提问时，可以 action=answer 直接回答（包括只读查代码、报错排查、性能分析等技术问题）；只有当涉及修改代码/执行命令/承诺排期/需要主人决策时，才用 need_decision 或 notify_owner。",

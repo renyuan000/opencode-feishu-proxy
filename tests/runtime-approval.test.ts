@@ -165,6 +165,66 @@ function mention(id: string, text = "支付灰度什么时候上？"): IncomingM
   return { platform: "feishu", messageId: id, chat: { id: "chat", kind: "group" }, sender: { platform: "feishu", id: "u1", displayName: "李四" }, senderType: "user", text, mentions: [{ platform: "feishu", id: "me" }], createdAt: Date.now(), rawType: "text" };
 }
 
+test("bot splits owner decisions, keeps approval scopes independent and never publishes private analysis", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-bot-parts-"));
+  const adapter = new Fake();
+  const runtime = new ProxyRuntime({ platform: adapter, bridge: new Bridge(), loaded: cfg(dir) });
+  try {
+    await runtime.start();
+    const rt = runtime as any;
+    const message = mention("m-parts", "修复更新；修改脚本");
+    message.mentions = [{ platform: "feishu", id: "bot" }];
+    rt.replyService.draft = async () => JSON.stringify({ action: "need_decision", reason: "两件事",
+      parts: ["修复更新", "修改脚本"].map((source) => ({ source, action: "need_decision", kind: "task", analysis: "仅给主人" })) });
+    await rt.botMentionFlow.handle(message, new AbortController().signal);
+    assert.equal(adapter.replies.length, 0);
+    const entries = [...rt.mentionDecisions.values()] as any[];
+    assert.deepEqual(entries.map((e) => e.message.text), ["修复更新", "修改脚本"]);
+    assert.equal((await rt.tasks.list()).length, 0);
+    const inputs: any[] = [];
+    rt.taskService.ensureTask = async (...args: any[]) => { inputs.push(args); return undefined; };
+    for (const entry of entries) {
+      await rt.onMentionDecisionAction({ platform: "feishu", taskId: entry.id, action: "mention_task",
+        actor: { platform: "feishu", id: "me" } });
+    }
+    assert.equal(inputs.length, 2);
+    assert.notEqual(inputs[0][1].task.topic, inputs[1][1].task.topic);
+    assert.ok(inputs.every((args) => args[3].isolated && args[3].noMessageLink));
+  } finally {
+    await runtime.stop();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("bot publishes only answer parts and routes invalid split output to owner", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-bot-answer-"));
+  const adapter = new Fake();
+  const runtime = new ProxyRuntime({ platform: adapter, bridge: new Bridge(), loaded: cfg(dir) });
+  try {
+    await runtime.start();
+    const rt = runtime as any;
+    const parts = [
+      { source: "端口是多少", action: "answer", reply: "端口为 8080" },
+      { source: "通知负责人", action: "notify_owner", analysis: "内部信息" },
+    ];
+    rt.replyService.draft = async () => JSON.stringify({ action: "answer", reason: "分流", parts });
+    const message = mention("m-answer", "端口是多少？通知负责人");
+    message.mentions = [{ platform: "feishu", id: "bot" }];
+    await rt.botMentionFlow.handle(message, new AbortController().signal);
+    assert.equal(adapter.replies.length, 1);
+    assert.match(adapter.replies[0]!, /8080/);
+    assert.doesNotMatch(adapter.replies[0]!, /内部信息/);
+    assert.equal(rt.mentionDecisions.size, 1);
+    parts[1]!.source = "不存在的片段";
+    const invalid = await rt.replyService.respond(message, new AbortController().signal);
+    assert.equal(invalid.action, "need_decision");
+    assert.equal(invalid.reply, undefined);
+  } finally {
+    await runtime.stop();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("@me creates approval card, approval replies with label, wrong actor rejected", async () => {
   const dir = await mkdtemp(join(tmpdir(), "atme-appr-"));
   try {

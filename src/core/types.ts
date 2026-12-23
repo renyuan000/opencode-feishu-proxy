@@ -103,6 +103,7 @@ export type BotMessageKind =
   | "other";
 
 export interface BotIntent {
+  splitPart?: boolean;
   action: BotReplyAction;
   kind: BotMessageKind;
   style: "concise" | "detailed";

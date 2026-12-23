@@ -6645,7 +6645,14 @@ export class ProxyRuntime {
             result = "已忽略，未建任务";
         }
         else if (action.action === "mention_task") {
-            const task = await this.taskService.ensureTask(batch.message, undefined, "mention_bot", { autoAnalyze: true });
+            const split = batch.intent.splitPart === true;
+            const task = await this.taskService.ensureTask(batch.message, split ? {
+                messageId: batch.message.messageId, relevant: true, actionability: "task", ownerAction: true,
+                reason: batch.intent.reason, confidence: batch.intent.confidence, keywordHit: false,
+                task: { title: truncate(batch.message.text, 100), topic: `mention_${sha256(`${batch.message.messageId}:${batch.message.text}`).slice(0, 16)}` },
+            } : undefined, "mention_bot", { autoAnalyze: true, isolated: split, noMessageLink: split });
+            if (task && split)
+                await this.linkMentionTask(batch.message, task);
             result = task ? `已建任务并开始分析：${task.id}` : "建任务失败";
         }
         else {

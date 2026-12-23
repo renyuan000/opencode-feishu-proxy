@@ -11,6 +11,7 @@ export class BotMentionFlow {
     async handle(message, signal) {
         let outcome = "处理中";
         let noticeReason;
+        let splitOutcome = "";
         let noticeAnalysis;
         let noticeFollowups = [];
         let noticeExtraThreads = [];
@@ -79,6 +80,62 @@ export class BotMentionFlow {
             }
             noticeReason = decision.reason;
             noticeAnalysis = decision.analysis ?? decision.reply;
+            if (decision.parts?.length) {
+                const parts = decision.parts;
+                noticeAnalysis = parts.map((p, i) => `${i + 1}. ${p.source}：${p.analysis || p.reply || p.reason}`).join("\n");
+                if (parts.some((p) => !message.text.includes(p.source))) {
+                    decision = { action: "need_decision", reason: "拆分内容不在原始消息中，请人工确认" };
+                    noticeReason = decision.reason;
+                    noticeAnalysis = undefined;
+                }
+                else if (wantsPrivate) {
+                    decision = { ...decision, analysis: noticeAnalysis };
+                }
+                else {
+                    const allowPublic = decision.action === "answer" && !parts.some((p) => p.action === "need_decision");
+                    const answers = [];
+                    let sent = 0;
+                    let failed = 0;
+                    for (const part of parts) {
+                        if (signal.aborted)
+                            throw signal.reason;
+                        if (part.action === "no_reply")
+                            continue;
+                        if (part.action === "answer" && allowPublic) {
+                            answers.push(part.reply);
+                            continue;
+                        }
+                        const mode = part.action === "need_decision" || part.kind === "task" ? "decision" : "notify";
+                        const scoped = { ...message, text: part.source };
+                        const intent = { splitPart: true, action: mode === "decision" ? "need_decision" : "notify_owner",
+                            kind: part.kind ?? "question", style: decision.style ?? "concise", confidence: decision.confidence ?? 0,
+                            reason: part.reason, summary: part.source };
+                        const analysis = part.analysis || part.reply;
+                        try {
+                            const ok = this.options.sendDecisionCard
+                                ? await this.options.sendDecisionCard(scoped, intent, mode, analysis)
+                                : await this.sendOwnerDecisionCard(scoped, intent, mode, analysis);
+                            if (ok)
+                                sent++;
+                            else
+                                failed++;
+                        }
+                        catch {
+                            failed++;
+                        }
+                    }
+                    splitOutcome = `共 ${parts.length} 项，私聊成功 ${sent} 项，失败 ${failed} 项；`;
+                    if (failed || !answers.length) {
+                        if (trackProgress)
+                            await this.options.cancelAutoReply?.({ message, reason: "多事项已分流" });
+                        if (!failed)
+                            await markHandled();
+                        outcome = failed ? "未全部送达，未标记完成" : "无需公开回复";
+                        return;
+                    }
+                    decision = { ...decision, reply: answers.join("\n\n") };
+                }
+            }
             const intent = {
                 action: decision.action,
                 kind: decision.kind ?? "question",
@@ -275,7 +332,7 @@ export class BotMentionFlow {
                     message,
                     ...(noticeReason ? { reason: noticeReason } : {}),
                     ...(noticeAnalysis ? { analysis: noticeAnalysis } : {}),
-                    action: outcome,
+                    action: splitOutcome + outcome,
                     followups: noticeFollowups,
                     extraThreads: noticeExtraThreads,
                 });

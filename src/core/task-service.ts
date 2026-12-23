@@ -664,7 +664,7 @@ ${truncate(this.formatReport(analysis), 3800)}`,
       "failed",
       "expired",
     ];
-    const relatedTask = (await this.options.tasks.list()).find(
+    const relatedTask = options?.isolated ? undefined : (await this.options.tasks.list()).find(
       (item) =>
         !item.archivedAt &&
         item.chatId === message.chat.id &&

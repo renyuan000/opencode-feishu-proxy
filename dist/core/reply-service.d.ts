@@ -105,6 +105,9 @@ export interface ReplyServiceOptions {
     };
 }
 export interface UnifiedReply {
+    parts?: Array<Omit<UnifiedReply, "parts"> & {
+        source: string;
+    }>;
     action: "answer" | "no_reply" | "need_decision" | "notify_owner";
     reply?: string;
     reason: string;

@@ -61,6 +61,7 @@ export interface PrefilterResult {
 export type BotReplyAction = "answer" | "need_decision" | "notify_owner" | "no_reply";
 export type BotMessageKind = "question" | "task" | "reminder" | "notification" | "chat" | "other";
 export interface BotIntent {
+    splitPart?: boolean;
     action: BotReplyAction;
     kind: BotMessageKind;
     style: "concise" | "detailed";
