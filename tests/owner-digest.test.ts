@@ -77,7 +77,7 @@ test("owner digest persists uncertain items and retries failed notifications", a
       relevant: true,
       actionability: "fyi",
       reason: "不确定",
-      confidence: 0.6,
+      confidence: 0.7,
       keywordHit: true,
       ownerUncertain: true,
     };
@@ -123,7 +123,7 @@ test("owner digest persists uncertain items and retries failed notifications", a
       resolveSenderLabel: async () => "成员",
       rememberAttention: async () => "att_1",
     });
-    const attention: Classification = { ...uncertainItem, ownerAttention: true, ownerAction: true };
+    const attention: Classification = { ...uncertainItem, confidence: 0.9, ownerAttention: true, ownerAction: true };
     await third.send([message("m2")], [attention]);
     await third.flushPersist();
     assert.equal((third as any).retries.length, 1);
@@ -145,4 +145,91 @@ test("owner digest persists uncertain items and retries failed notifications", a
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("owner digest flushPending escalates stale uncertain items", async () => {
+  const notifications: NotificationView[] = [];
+  const service = new OwnerDigestService({
+    platform: {} as never,
+    sendOwnerNotification: async (view) => {
+      notifications.push(view);
+      return true;
+    },
+    sendToOwner: async () => false,
+    ownerOpenId: () => "owner",
+    groupLabel: async () => "产品群",
+    resolveSenderLabel: async () => "成员",
+    rememberAttention: async () => "att_stale",
+  });
+  const message: IncomingMessage = {
+    platform: "feishu",
+    messageId: "m1",
+    chat: { id: "chat", kind: "group", name: "产品群" },
+    sender: { platform: "feishu", id: "u1", displayName: "成员" },
+    senderType: "user",
+    text: "可能与我相关",
+    mentions: [],
+    createdAt: Date.now(),
+    rawType: "text",
+  };
+  const item: Classification = {
+    messageId: "m1",
+    relevant: true,
+    actionability: "fyi",
+    reason: "不确定",
+    confidence: 0.7,
+    keywordHit: true,
+    ownerUncertain: true,
+  };
+  await service.send([message], [item]);
+  assert.equal(notifications.length, 0);
+  assert.equal((service as any).pendingUncertain.size, 1);
+  const pending = (service as any).pendingUncertain.get("chat");
+  pending.since = Date.now() - 16 * 60_000;
+  const sent = await service.flushPending();
+  assert.equal(sent, 1);
+  assert.equal(notifications.length, 1);
+  assert.match(JSON.stringify(notifications[0]), /可能与我相关/);
+  assert.equal((service as any).pendingUncertain.size, 0);
+});
+
+test("owner digest drops low-confidence uncertain items instead of notifying later", async () => {
+  const notifications: NotificationView[] = [];
+  const service = new OwnerDigestService({
+    platform: {} as never,
+    sendOwnerNotification: async (view) => {
+      notifications.push(view);
+      return true;
+    },
+    sendToOwner: async () => false,
+    ownerOpenId: () => "owner",
+    groupLabel: async () => "产品群",
+    resolveSenderLabel: async () => "成员",
+    rememberAttention: async () => "att_low",
+  });
+  const message: IncomingMessage = {
+    platform: "feishu",
+    messageId: "m-low",
+    chat: { id: "chat", kind: "group", name: "产品群" },
+    sender: { platform: "feishu", id: "u1", displayName: "成员" },
+    senderType: "user",
+    text: "产品经理和前端讨论页面交互",
+    mentions: [],
+    createdAt: Date.now(),
+    rawType: "text",
+  };
+  const item: Classification = {
+    messageId: "m-low",
+    relevant: true,
+    actionability: "fyi",
+    reason: "不确定是否与我有关",
+    confidence: 0.55,
+    keywordHit: true,
+    ownerUncertain: true,
+  };
+  await service.send([message], [item]);
+  assert.equal((service as any).pendingUncertain.size, 0);
+  assert.equal(notifications.length, 0);
+  assert.equal(await service.flushPending(), 0);
+  assert.equal(notifications.length, 0);
 });

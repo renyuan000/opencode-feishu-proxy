@@ -130,6 +130,8 @@ const FilterSchema = z.object({
   primaryBlockAfter: z.number().int().min(1).optional(),
   minTaskConfidence: z.number().min(0).max(1).default(0.7),
   minReviewConfidence: z.number().min(0).max(1).default(0.5),
+  minAttentionConfidence: z.number().min(0).max(1).optional(),
+  minUncertainConfidence: z.number().min(0).max(1).optional(),
   profile: ProfileSchema.default({}),
 });
 

@@ -8,6 +8,7 @@ export interface OwnerDigestServiceOptions {
   sendToOwner(text: string): Promise<boolean>;
   ownerOpenId(): string | undefined;
   minAttentionConfidence?: number;
+  minUncertainConfidence?: number;
   groupLabel(chatId: string, fallback?: string): Promise<string>;
   resolveSenderLabel(message: IncomingMessage): Promise<string>;
   rememberAttention(message: IncomingMessage, classification: Classification): Promise<string>;
@@ -35,6 +36,7 @@ export class OwnerDigestService {
     string,
     { messages: IncomingMessage[]; items: Classification[]; since?: number }
   >();
+  private flushingPending = false;
   private retries: RetryEntry[] = [];
   private loaded = false;
   private persistChain: Promise<void> = Promise.resolve();
@@ -95,6 +97,41 @@ export class OwnerDigestService {
 
   async flushPersist(): Promise<void> {
     await this.persistChain.catch(() => undefined);
+  }
+
+  async flushPending(): Promise<number> {
+    await this.load();
+    if (this.flushingPending) return 0;
+    this.flushingPending = true;
+    let sent = 0;
+    try {
+      const now = Date.now();
+      for (const [chatId, entry] of [...this.pendingUncertain.entries()]) {
+        if (entry.messages.length === 0) continue;
+        if (now - (entry.since ?? 0) < UNCERTAIN_ESCALATE_MS) continue;
+        try {
+          const minUncertain = this.options.minUncertainConfidence ?? 0.65;
+          const eligible = entry.messages.filter((message) => {
+            const item = entry.items.find((candidate) => candidate.messageId === message.messageId);
+            return Boolean(item && item.ownerUncertain === true && item.confidence >= minUncertain);
+          });
+          if (eligible.length === 0) {
+            this.pendingUncertain.delete(chatId);
+            this.schedulePersist();
+            continue;
+          }
+          await this.send(eligible, entry.items.filter((item) =>
+            eligible.some((message) => message.messageId === item.messageId),
+          ));
+          if (!this.pendingUncertain.has(chatId)) sent += 1;
+        } catch {
+          // keep pending for the next sweep
+        }
+      }
+      return sent;
+    } finally {
+      this.flushingPending = false;
+    }
   }
 
   private async deliver(view: NotificationView, text: string): Promise<boolean> {
@@ -171,7 +208,8 @@ ${section.detail ?? ""}`),
       [...(pending?.items ?? []), ...items].map((item) => [item.messageId, item]),
     );
     const ownerId = this.options.ownerOpenId();
-    const minAttentionConfidence = this.options.minAttentionConfidence ?? 0.7;
+    const minAttentionConfidence = this.options.minAttentionConfidence ?? 0.75;
+    const minUncertainConfidence = this.options.minUncertainConfidence ?? 0.65;
     const lines: string[] = [];
     const related: IncomingMessage[] = [];
     const attention: IncomingMessage[] = [];
@@ -191,7 +229,11 @@ ${section.detail ?? ""}`),
           item.confidence >= minAttentionConfidence)
       ) {
         attention.push(message);
-      } else if (item.ownerUncertain === true && item.confidence >= 0.5) {
+      } else if (
+        item.ownerUncertain === true &&
+        item.confidence >= minUncertainConfidence &&
+        item.confidence < minAttentionConfidence
+      ) {
         uncertain.push(message);
       }
     }
