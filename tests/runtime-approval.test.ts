@@ -442,6 +442,43 @@ test("late followups let the LLM classify surrounding messages by matter", async
   }
 });
 
+test("configured workspace project names keep project files relevant", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atme-file-relevance-"));
+  try {
+    const loaded = cfg(dir);
+    loaded.config.platforms.feishu.groups = [
+      {
+        chatId: "chat",
+        name: "产品-资产测绘",
+        enabled: true,
+        workspace: {
+          root: dir,
+          projects: [
+            { name: "asd-engine", path: "worktrees/asd-engine.git", description: "流量采集与协议解析" },
+            { name: "asd-transform", path: "worktrees/asd-transform.git", description: "流分加工处理" },
+            { name: "asd-forwarder", path: "worktrees/asd-forwarder.git", description: "主动探测与转发服务" },
+          ],
+          docs: [],
+        },
+      } as never,
+    ];
+    const runtime = new ProxyRuntime({ platform: new Fake(), bridge: new Bridge(), loaded });
+    const rt = runtime as any;
+    const message = mention("m-file", "[文件]");
+    assert.equal(
+      rt.isFileRelevant(
+        message,
+        "关于主动探测资产事件被 `asd-forwarder` 去重拦截导致台账为空.md",
+        "第一次主动扫描完没有资产台账，再执行一次就有了",
+      ),
+      true,
+    );
+    assert.equal(rt.isFileRelevant(message, "其他团队前端页面截图.md", "登录页样式"), false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("fyi mention does not create a reply approval", async () => {
   const dir = await mkdtemp(join(tmpdir(), "atme-appr-"));
   try {
