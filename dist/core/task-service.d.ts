@@ -92,6 +92,8 @@ export declare class TaskService {
         autoAnalyze?: boolean;
         ownerDirect?: boolean;
         deliverable?: TaskRecord["deliverable"];
+        isolated?: boolean;
+        noMessageLink?: boolean;
     }): Promise<TaskRecord | undefined>;
     private notifyLongAnalysis;
     private isReportTask;

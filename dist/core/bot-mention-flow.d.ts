@@ -47,6 +47,11 @@ export interface BotMentionFlowOptions {
         sentMessageId?: string;
         confidence?: number;
     }): Promise<void>;
+    collectMentionThreads?(message: IncomingMessage, knownIds: Set<string>): Promise<{
+        followups: IncomingMessage[];
+        extraThreads: IncomingMessage[][];
+    }>;
+    handleExtraThreads?(threads: IncomingMessage[][], signal: AbortSignal): Promise<void>;
     markProcessed(message: IncomingMessage): Promise<void>;
     rememberFromMention(message: IncomingMessage, intent: BotIntent, analysis?: string): void;
     rememberOwnerTarget(message: IncomingMessage): void;

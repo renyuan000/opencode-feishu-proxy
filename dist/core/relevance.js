@@ -393,7 +393,8 @@ export class RelevanceService {
                         const anchor = batch.find((message) => message.messageId === item.messageId);
                         const continuation = anchor &&
                             this.hasBlockContinuation(anchor, batch, selectHistory(history, batch));
-                        if (!continuation) {
+                        const confidentOwnerSignal = (item.ownerAction === true || item.ownerAttention === true) && item.confidence >= 0.8;
+                        if (!continuation && !confidentOwnerSignal) {
                             item.ownerAction = false;
                             item.ownerAttention = false;
                             if (item.actionability === "task")
@@ -401,7 +402,7 @@ export class RelevanceService {
                             item.reason = `${item.reason}；消息明确 @ 别人且未发现同块补充，ownerAction/attention 已抑制`.trim();
                         }
                         else {
-                            item.reason = `${item.reason}；@别人后发现同块补充，保留 owner 判断`.trim();
+                            item.reason = `${item.reason}；${continuation ? "@别人后发现同块补充" : "模型高置信判断与 owner 有关"}，保留 owner 判断`.trim();
                         }
                     }
                 }
@@ -589,7 +590,9 @@ function buildPrompt(profile, messages, maxChars, meOpenId, botOpenId, history =
         "prefilter 是本地初筛提示，不是最终结论；你可以推翻它，但必须说明原因。",
         "layer 可选：web_ui, web_api, service, pg, kafka, engine, protocol, performance, deploy, unknown。",
         "同时输出 perf_target（性能压测目标）、kafka_role（producer/consumer/unknown）、protocol_family（如 http/dns/tls/iec104）。",
-        "输出格式：{\"results\":[{\"message_id\":\"...\",\"relevant\":true,\"actionability\":\"task\",\"owner_attention\":false,\"owner_action\":false,\"layer\":\"unknown\",\"perf_target\":null,\"kafka_role\":\"unknown\",\"protocol_family\":null,\"reason\":\"...\",\"confidence\":0.9,\"task\":{\"title\":\"...\",\"project\":\"...\",\"deadline\":null,\"requester\":\"...\",\"acceptance_hint\":\"...\"}}]}",
+        "一条消息里如果包含多个互不相关、且各自需要 owner 处理/回答的独立事项，必须用 tasks 数组分别输出，每个事项单独 title/topic/actionability/owner_action/owner_attention/reason/confidence；不要把它们硬挤成一个任务。没有多事项时 tasks 可省略。",
+        "task.topic 必须是该具体事项的稳定短标识（能概括事项主题，例如 asd-forwarder-主动探测去重），同一事项用相同 topic，不同事项用不同 topic；不要用群名、产品名或泛词。",
+        "输出格式：{\"results\":[{\"message_id\":\"...\",\"relevant\":true,\"actionability\":\"task\",\"owner_attention\":false,\"owner_action\":false,\"layer\":\"unknown\",\"perf_target\":null,\"kafka_role\":\"unknown\",\"protocol_family\":null,\"reason\":\"...\",\"confidence\":0.9,\"task\":{\"title\":\"...\",\"topic\":\"...\",\"project\":\"...\",\"deadline\":null,\"requester\":\"...\",\"acceptance_hint\":\"...\"},\"tasks\":[{\"title\":\"...\",\"topic\":\"...\",\"project\":\"...\",\"acceptance_hint\":\"...\",\"actionability\":\"task|question|fyi\",\"owner_action\":true,\"owner_attention\":false,\"reason\":\"...\",\"confidence\":0.9}]}]}",
     ].join("\n");
     const payload = {
         profile: {
@@ -676,8 +679,14 @@ export function parseClassification(raw, batch, options) {
             ? item.actionability
             : "noise";
         const confidence = clamp(Number(item.confidence ?? 0), 0, 1);
-        const relevant = Boolean(item.relevant) && actionability !== "noise";
+        const tasks = Array.isArray(item.tasks)
+            ? item.tasks
+                .map((raw) => normalizeTaskSplit(raw))
+                .filter((value) => Boolean(value))
+            : [];
         const task = normalizeTaskHint(item.task);
+        const splitActionable = tasks.some((split) => (split.actionability ?? actionability) !== "noise");
+        const relevant = (Boolean(item.relevant) && actionability !== "noise") || splitActionable;
         const ownership = item.ownership === "ours" || item.ownership === "external" || item.ownership === "unclear"
             ? item.ownership
             : undefined;
@@ -715,10 +724,16 @@ export function parseClassification(raw, batch, options) {
                 ? { protocolFamily: item.protocol_family.trim() }
                 : {}),
             ...(task ? { task } : {}),
+            ...(tasks.length > 0 ? { tasks } : {}),
         };
         if (classification.relevant) {
             const threshold = actionability === "task" ? options.minTaskConfidence : options.minReviewConfidence;
-            if (classification.confidence < threshold) {
+            const keepBySplit = tasks.length > 0 &&
+                tasks.some((split) => (split.confidence ?? classification.confidence) >=
+                    ((split.actionability ?? actionability) === "task"
+                        ? options.minTaskConfidence
+                        : options.minReviewConfidence));
+            if (classification.confidence < threshold && !keepBySplit) {
                 classification.relevant = false;
                 classification.reason = `${classification.reason} (below confidence threshold)`.trim();
             }
@@ -758,6 +773,45 @@ function normalizeTaskHint(value) {
         ...(typeof task.deadline === "number" ? { deadline: task.deadline } : {}),
     };
 }
+function normalizeTaskSplit(value) {
+    const hint = normalizeTaskHint(value);
+    if (!hint || !value || typeof value !== "object")
+        return undefined;
+    const task = value;
+    const actionability = typeof task.actionability === "string" && actionabilities.includes(task.actionability)
+        ? task.actionability
+        : undefined;
+    const confidence = typeof task.confidence === "number" && Number.isFinite(task.confidence)
+        ? clamp(task.confidence, 0, 1)
+        : undefined;
+    return {
+        ...hint,
+        ...(actionability ? { actionability } : {}),
+        ...(typeof task.owner_action === "boolean" ? { ownerAction: task.owner_action } : {}),
+        ...(typeof task.owner_attention === "boolean" ? { ownerAttention: task.owner_attention } : {}),
+        ...(typeof task.owner_uncertain === "boolean" ? { ownerUncertain: task.owner_uncertain } : {}),
+        ...(typeof task.reason === "string" ? { reason: task.reason } : {}),
+        ...(confidence !== undefined ? { confidence } : {}),
+    };
+}
+export function expandClassification(classification) {
+    const tasks = classification.tasks?.filter((task) => task.title.trim()) ?? [];
+    if (tasks.length === 0)
+        return [classification];
+    return tasks.map((split) => {
+        const { tasks: _tasks, ...rest } = classification;
+        return {
+            ...rest,
+            actionability: split.actionability ?? classification.actionability,
+            ...(split.ownerAction !== undefined ? { ownerAction: split.ownerAction } : {}),
+            ...(split.ownerAttention !== undefined ? { ownerAttention: split.ownerAttention } : {}),
+            ...(split.ownerUncertain !== undefined ? { ownerUncertain: split.ownerUncertain } : {}),
+            reason: split.reason ?? classification.reason,
+            ...(split.confidence !== undefined ? { confidence: split.confidence } : {}),
+            task: split,
+        };
+    });
+}
 function repairJsonLoose(value) {
     return value
         .replace(/([{,]\s*)([A-Za-z_][A-Za-z0-9_]*)(\s*:)/g, '$1"$2"$3')
@@ -793,6 +847,10 @@ export function makeDedupKey(input) {
         .toLowerCase()
         .replace(/\s+/g, "")
         .replace(/[，。！？、,.!?;；:：]/g, "");
-    return sha256([input.platform, input.chatId, input.project ?? "", input.requesterId, normalizedTitle].join("|")).slice(0, 32);
+    const normalizedTopic = (input.topic ?? "")
+        .toLowerCase()
+        .replace(/\s+/g, "")
+        .replace(/[，。！？、,.!?;；:：]/g, "");
+    return sha256([input.platform, input.chatId, input.project ?? "", input.requesterId, normalizedTitle, normalizedTopic].join("|")).slice(0, 32);
 }
 //# sourceMappingURL=relevance.js.map

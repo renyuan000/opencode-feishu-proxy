@@ -79,6 +79,14 @@ export interface TaskHint {
     requester?: string;
     acceptanceHint?: string;
 }
+export interface TaskSplit extends TaskHint {
+    actionability?: Actionability;
+    ownerAction?: boolean;
+    ownerAttention?: boolean;
+    ownerUncertain?: boolean;
+    reason?: string;
+    confidence?: number;
+}
 export interface Classification {
     messageId: string;
     relevant: boolean;
@@ -99,6 +107,7 @@ export interface Classification {
     protocolFamily?: string;
     prefilter?: PrefilterResult;
     task?: TaskHint;
+    tasks?: TaskSplit[];
 }
 export interface FilterStats {
     messages: number;

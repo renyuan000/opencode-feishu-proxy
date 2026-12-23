@@ -79,9 +79,9 @@ export async function selectBurstExtensions(llm, base, candidates) {
     }
     catch {
         return {
-            selected: candidates,
-            rejected: [],
-            reason: "grouping failed; keeping followups in the same task",
+            selected: [],
+            rejected: candidates,
+            reason: "grouping failed; keeping messages separate instead of force-merging",
             usedFallback: true,
         };
     }

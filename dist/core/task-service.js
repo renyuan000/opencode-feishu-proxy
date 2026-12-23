@@ -467,13 +467,16 @@ ${truncate(this.formatReport(analysis), 3800)}`);
     async ensureTask(message, classification, source, options) {
         const taskHint = classification?.task;
         const title = taskHint?.title ?? truncate(message.text.split("\n")[0] ?? message.text, 60);
-        const relatedRaw = (await this.options.relatedMergeMessages?.(message)) ?? [message];
+        const relatedRaw = options?.isolated
+            ? [message]
+            : (await this.options.relatedMergeMessages?.(message)) ?? [message];
         const relatedMessages = [...relatedRaw].sort((a, b) => a.createdAt - b.createdAt);
         const relatedIds = new Set(relatedMessages.map((item) => item.messageId));
         const dedupKey = makeDedupKey({
             platform: message.platform,
             chatId: message.chat.id,
             title,
+            ...(taskHint?.topic ? { topic: taskHint.topic } : {}),
             project: taskHint?.project,
             requesterId: message.sender.id,
         });
@@ -587,11 +590,16 @@ ${truncate(this.formatReport(analysis), 3800)}`);
             createdAt: now,
             updatedAt: now,
         };
-        const atomicSave = await this.options.tasks.saveWithLinks?.(task, task.messageIds);
+        const skipLinks = options?.noMessageLink === true;
+        const atomicSave = skipLinks
+            ? false
+            : await this.options.tasks.saveWithLinks?.(task, task.messageIds);
         if (atomicSave !== true) {
             await this.options.tasks.save(task);
-            for (const messageId of task.messageIds) {
-                await this.options.linkTaskMessage?.(task.chatId, messageId, task.id);
+            if (!skipLinks) {
+                for (const messageId of task.messageIds) {
+                    await this.options.linkTaskMessage?.(task.chatId, messageId, task.id);
+                }
             }
         }
         await this.options.audit.append({

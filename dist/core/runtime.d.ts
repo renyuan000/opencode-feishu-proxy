@@ -267,7 +267,10 @@ export declare class ProxyRuntime {
     private recentKey;
     private rememberRecent;
     private collectBurst;
+    private collectMentionThreads;
+    private segmentPolledThreads;
     private collectLateFollowups;
+    private handleExtraMentionThreads;
     private waitForBurst;
     private applyBurstGrouping;
     private attachRelatedGroupFollowup;

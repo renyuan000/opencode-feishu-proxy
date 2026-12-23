@@ -19,6 +19,11 @@ export interface MeMentionFlowOptions {
         burst: IncomingMessage[];
     }>;
     collectFollowups?(message: IncomingMessage, knownIds: Set<string>): Promise<IncomingMessage[]>;
+    collectMentionThreads?(message: IncomingMessage, knownIds: Set<string>): Promise<{
+        followups: IncomingMessage[];
+        extraThreads: IncomingMessage[][];
+    }>;
+    handleExtraThreads?(threads: IncomingMessage[][], signal: AbortSignal): Promise<void>;
     markProcessed(message: IncomingMessage): Promise<void>;
     safeReply(message: IncomingMessage, text: string): Promise<boolean>;
     safeReplyResult?(message: IncomingMessage, text: string): Promise<{

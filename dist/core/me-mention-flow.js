@@ -1,3 +1,4 @@
+import { expandClassification } from "./relevance.js";
 import { detectReplyDepth, detectReplyStyle, isAcknowledgementOnly } from "./reply-style.js";
 import { toErrorMessage, truncate } from "./util.js";
 import { isFastReplyEligible } from "./fast-reply.js";
@@ -28,7 +29,25 @@ export class MeMentionFlow {
             return;
         }
         let classification = await this.options.intentService.classifyOne(enriched, signal);
-        const late = (await this.options.collectFollowups?.(enriched, new Set(enriched.messageIds ?? [message.messageId]))) ?? [];
+        const knownIds = new Set([...(enriched.messageIds ?? []), message.messageId]);
+        const collected = this.options.collectMentionThreads
+            ? await this.options.collectMentionThreads(enriched, knownIds)
+            : {
+                followups: (await this.options.collectFollowups?.(enriched, knownIds)) ?? [],
+                extraThreads: [],
+            };
+        if (collected.extraThreads.length > 0 && this.options.handleExtraThreads) {
+            try {
+                await this.options.handleExtraThreads(collected.extraThreads, signal);
+            }
+            catch (error) {
+                this.options.logger.warn("split mention threads handling failed", {
+                    messageId: message.messageId,
+                    error: toErrorMessage(error),
+                });
+            }
+        }
+        const late = collected.followups;
         if (late.length > 0) {
             enriched = mergeBurst(enriched, late);
             burst = [...burst, ...late];
@@ -72,10 +91,17 @@ export class MeMentionFlow {
                 return;
             }
         }
-        if (classification?.actionability === "task" &&
-            classification.confidence >= this.options.config.filter.minTaskConfidence) {
-            const task = await this.options.taskService.ensureTask(enriched, classification, "mention_me");
-            if (task) {
+        const parts = classification ? expandClassification(classification) : [];
+        const taskParts = parts.filter((part) => part.actionability === "task" &&
+            part.confidence >= this.options.config.filter.minTaskConfidence);
+        if (taskParts.length > 0) {
+            let created = false;
+            for (const [index, part] of taskParts.entries()) {
+                const task = await this.options.taskService.ensureTask(enriched, part, "mention_me", { isolated: taskParts.length > 1, noMessageLink: index > 0 });
+                if (task)
+                    created = true;
+            }
+            if (created) {
                 await this.options.markProcessed(message);
                 for (const followup of burst)
                     await this.options.markProcessed(followup);

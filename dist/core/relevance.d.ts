@@ -135,11 +135,13 @@ export declare function parseClassification(raw: string, batch: IncomingMessage[
     items: Classification[];
     missingIds: string[];
 };
+export declare function expandClassification(classification: Classification): Classification[];
 export declare function parseJsonLoose(raw: string): any;
 export declare function makeDedupKey(input: {
     platform: string;
     chatId: string;
     title: string;
+    topic?: string;
     project?: string;
     requesterId: string;
 }): string;

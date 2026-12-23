@@ -1,4 +1,5 @@
 import { extractDocumentText } from "./document.js";
+import { expandClassification } from "./relevance.js";
 import { formatLocalTime, readJsonFile, toErrorMessage, truncate, writeJsonAtomic } from "./util.js";
 import { describeFilterFailure } from "./filter-error.js";
 import { OwnerDigestService } from "./owner-digest-service.js";
@@ -561,17 +562,21 @@ export class ScanService {
             return;
         }
         let handled = false;
-        if (classification.actionability === "task" &&
-            classification.ownerAction === true &&
-            classification.confidence >= this.options.config.filter.minTaskConfidence) {
+        const parts = expandClassification(classification);
+        const taskParts = parts.filter((part) => part.actionability === "task" &&
+            part.ownerAction === true &&
+            part.confidence >= this.options.config.filter.minTaskConfidence);
+        if (taskParts.length > 0) {
             if (this.hasMedia(message)) {
-                await this.queueMediaApproval(enriched, classification);
+                await this.queueMediaApproval(enriched, taskParts[0] ?? classification);
                 handled = true;
             }
             else {
-                const task = await this.options.taskService.ensureTask(enriched, classification, "group_scan");
-                if (task)
-                    handled = true;
+                for (const [index, part] of taskParts.entries()) {
+                    const task = await this.options.taskService.ensureTask(enriched, part, "group_scan", { isolated: taskParts.length > 1, noMessageLink: index > 0 });
+                    if (task)
+                        handled = true;
+                }
             }
         }
         else {
@@ -590,6 +595,67 @@ export class ScanService {
     }
     groupAutoReplyBudget() {
         return this.options.config.reply.groupAutoReply?.maxPerBatch ?? 1;
+    }
+    async groupPolledThreads(messages, signal) {
+        if (messages.length <= 1 || !this.options.groupByThreads) {
+            return messages.map((message) => ({ messages: [message] }));
+        }
+        let groups = [];
+        try {
+            groups = await this.options.groupByThreads(messages, signal);
+        }
+        catch (error) {
+            this.options.logger.warn("polled thread grouping failed; keeping messages separate", {
+                error: toErrorMessage(error),
+            });
+            return messages.map((message) => ({ messages: [message] }));
+        }
+        const byId = new Map(messages.map((message) => [message.messageId, message]));
+        const used = new Set();
+        const result = [];
+        for (const ids of groups) {
+            const thread = ids
+                .map((id) => byId.get(id))
+                .filter((message) => Boolean(message) && !used.has(message.messageId));
+            if (thread.length === 0)
+                continue;
+            for (const message of thread)
+                used.add(message.messageId);
+            result.push({ messages: thread });
+        }
+        for (const message of messages) {
+            if (used.has(message.messageId))
+                continue;
+            result.push({ messages: [message] });
+        }
+        return result;
+    }
+    mergeThreadMessages(messages) {
+        if (messages.length === 1)
+            return messages[0];
+        const sorted = [...messages].sort((a, b) => a.createdAt - b.createdAt);
+        const first = sorted[0];
+        const messageIds = [...new Set(sorted.flatMap((item) => (item.messageIds?.length ? item.messageIds : [item.messageId])))];
+        const mentions = new Map();
+        const attachments = new Map();
+        for (const item of sorted) {
+            for (const mention of item.mentions)
+                mentions.set(mention.id, mention);
+            for (const attachment of item.attachments ?? []) {
+                attachments.set(`${attachment.kind}:${attachment.key ?? attachment.name ?? attachment.messageId ?? ""}`, attachment);
+            }
+        }
+        const link = sorted.find((item) => item.messageLink)?.messageLink;
+        return {
+            ...first,
+            messageIds,
+            text: sorted
+                .map((item) => `${item.sender.displayName ?? item.sender.id}: ${item.text}`)
+                .join("\n"),
+            mentions: [...mentions.values()],
+            ...(attachments.size > 0 ? { attachments: [...attachments.values()] } : {}),
+            ...(link ? { messageLink: link } : {}),
+        };
     }
     async handlePolledBatchJob(messages, signal) {
         if (!this.options.filterEnabled) {
@@ -737,42 +803,73 @@ export class ScanService {
         const byId = new Map(items.map((item) => [item.messageId, item]));
         const failed = new Set(stats.failedMessageIds);
         let autoReplied = 0;
-        for (const message of enriched) {
-            if (failed.has(message.messageId))
+        const groups = await this.groupPolledThreads(enriched, signal);
+        for (const group of groups) {
+            const active = group.messages.filter((message) => !failed.has(message.messageId));
+            if (active.length === 0)
                 continue;
-            const item = byId.get(message.messageId);
-            if (!item?.relevant) {
-                await this.options.markProcessed(message);
+            const groupItems = active
+                .map((message) => byId.get(message.messageId))
+                .filter((item) => Boolean(item?.relevant));
+            for (const message of active) {
+                if (byId.get(message.messageId)?.relevant)
+                    this.appendContextForScan(message);
+            }
+            if (groupItems.length === 0) {
+                for (const message of active)
+                    await this.options.markProcessed(message);
                 continue;
             }
-            this.appendContextForScan(message);
-            if (item.ownership === "external" &&
-                (item.ownershipConfidence ?? 0) >= 0.6) {
-                this.options.logger.info("ignored external ownership", {
-                    messageId: message.messageId,
-                    chatId: message.chat.id,
-                    reason: item.ownershipReason ?? item.reason,
-                });
-                await this.options.markProcessed(message);
+            const external = groupItems.every((item) => item.ownership === "external" && (item.ownershipConfidence ?? 0) >= 0.6);
+            if (external) {
+                for (const message of active) {
+                    const item = byId.get(message.messageId);
+                    this.options.logger.info("ignored external ownership", {
+                        messageId: message.messageId,
+                        chatId: message.chat.id,
+                        reason: item?.ownershipReason ?? item?.reason,
+                    });
+                    await this.options.markProcessed(message);
+                }
                 continue;
             }
-            if (item.actionability === "task" &&
-                item.ownerAction === true &&
-                item.confidence >= this.options.config.filter.minTaskConfidence) {
-                if (this.hasMedia(message)) {
-                    await this.queueMediaApproval(message, item);
+            const merged = this.mergeThreadMessages(active);
+            const parts = groupItems.flatMap((item) => expandClassification(item));
+            const seenParts = new Set();
+            const taskParts = parts.filter((part) => {
+                if (part.actionability !== "task" ||
+                    part.ownerAction !== true ||
+                    part.confidence < this.options.config.filter.minTaskConfidence) {
+                    return false;
+                }
+                const key = `${part.task?.topic ?? ""}|${part.task?.title ?? ""}`;
+                if (seenParts.has(key))
+                    return false;
+                seenParts.add(key);
+                return true;
+            });
+            if (taskParts.length > 0) {
+                const hasMediaAny = active.some((message) => this.hasMedia(message));
+                if (hasMediaAny) {
+                    await this.queueMediaApproval(merged, taskParts[0] ?? groupItems[0]);
                 }
                 else {
-                    await this.options.taskService.ensureTask(message, item, "group_scan");
+                    for (const [index, part] of taskParts.entries()) {
+                        await this.options.taskService.ensureTask(merged, part, "group_scan", {
+                            isolated: taskParts.length > 1 || active.length > 1,
+                            noMessageLink: index > 0,
+                        });
+                    }
                 }
             }
             else if (this.options.groupAutoReply &&
                 autoReplied < this.groupAutoReplyBudget()) {
-                const replied = await this.options.groupAutoReply(message, item, signal);
+                const replied = await this.options.groupAutoReply(merged, groupItems[0], signal);
                 if (replied)
                     autoReplied += 1;
             }
-            await this.options.markProcessed(message);
+            for (const message of active)
+                await this.options.markProcessed(message);
         }
         await this.ownerDigest.send(enriched, items);
         this.options.logger.info("polled batch classified", {
