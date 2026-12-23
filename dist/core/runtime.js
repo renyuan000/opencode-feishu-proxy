@@ -5771,13 +5771,20 @@ export class ProxyRuntime {
     }
     isFileRelevant(message, fileName, content) {
         const profile = this.groupKnowledge.get(message.chat.id);
-        const responsibility = this.config.platforms.feishu.groups.find((group) => group.chatId === message.chat.id)?.responsibility;
+        const group = this.config.platforms.feishu.groups.find((item) => item.chatId === message.chat.id);
+        const responsibility = group?.responsibility;
         const terms = [
             profile?.product ?? "",
             ...(profile?.features ?? []),
             ...(profile?.dependsOn ?? []),
+            ...(profile?.ownerKeywords ?? []),
             ...(responsibility?.summary ? [responsibility.summary] : []),
             ...(responsibility?.owns ?? []),
+            ...(group?.ownerFocus?.keywords ?? []),
+            ...(group?.workspace?.projects ?? []).flatMap((project) => [
+                project.name,
+                project.description ?? "",
+            ]),
         ]
             .flatMap((value) => value.split(/[\s,，。；;、:：/]+/))
             .map((value) => value.trim().toLowerCase())
